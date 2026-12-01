@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-07-27  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — on Apple, daily unlock uses a device-only biometric Keychain item and the wrapped header syncs via iCloud Keychain; watchOS is dormant; SQLCipher via CommonCrypto is evaluated.
 
 ## Context
 

@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-05-03  
 **Decision makers**: @kafkade  
+**Clarified by**: [ADR-012](012-iphone-mac-first-product-direction.md) — consistent with ADR-001: the encrypted vault is the authority, and this SQLite (SQLCipher) model is its internal canonical form.
 
 ## Context
 

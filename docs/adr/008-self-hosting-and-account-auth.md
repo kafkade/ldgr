@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-06-26  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — the server and two-secret accounts are dormant during the iPhone + Mac alpha (CloudKit transport) and remain the design for the post-alpha server path.
 
 ## Context
 
