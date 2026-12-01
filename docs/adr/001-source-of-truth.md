@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-05-03  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — positioning is "privacy-first double-entry bookkeeping with hledger-compatible interchange"; the encrypted vault is the authority and its SQLCipher working store holds the canonical rows (ADR-004). Plain-text workflows move to a future companion (D-04).
 
 ## Context
 

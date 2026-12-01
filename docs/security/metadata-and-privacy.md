@@ -10,6 +10,11 @@ Scope: the self-hosted sync server, its operational logging and transport, and t
 local storage exceptions relevant to that boundary. Third-party blob transports and
 hosting providers can collect additional metadata under their own policies.
 
+> **Alpha re-baseline (2026-12-01):** the server is dormant during the iPhone + Mac alpha
+> ([ADR-012](../adr/012-iphone-mac-first-product-direction.md)). The alpha's CloudKit records
+> (counts, sizes, timing, record names) and iCloud Keychain items will be inventoried here when
+> ADR-013 lands.
+
 ## 1. Where zero knowledge ends
 
 The client encrypts vault items and canonical sync batches with AES-256-GCM.

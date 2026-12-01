@@ -1,6 +1,11 @@
 # ldgr Roadmap
 
 > **Zero-knowledge bookkeeping.**
+>
+> **Re-baselined (2026-12-01).** The active target is a personal alpha for iPhone and Mac — see
+> [ADR-012](adr/012-iphone-mac-first-product-direction.md) and [release-alpha.md](release-alpha.md),
+> which govern scope and platform priority wherever this roadmap disagrees. The phases below are
+> kept as history and long-term vision; CLI, server, web, watch and market-data work is dormant.
 
 Each phase produces a usable, shippable product increment. Phases are sequential — each builds on the previous — but individual issues within a phase may be worked in parallel.
 

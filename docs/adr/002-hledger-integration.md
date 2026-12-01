@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-05-03  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — in the iPhone + Mac alpha, journal import is one-way and export happens only on explicit user action behind a plaintext warning; the desktop `--via-hledger` path is dormant with the CLI.
 
 ## Context
 

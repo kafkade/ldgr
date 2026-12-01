@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-05-03  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — platform priority is iPhone + Mac (one multiplatform SwiftUI target over UniFFI); CLI, web/WASM and watchOS are dormant.
 
 ## Context
 
