@@ -73,12 +73,8 @@ impl RawHttpSender for RouterTransport {
             .body(Body::from(request.body))
             .map_err(|e| ServerSyncError::Transport(e.to_string()))?;
 
-        let response = self
-            .router
-            .clone()
-            .oneshot(http_req)
-            .await
-            .map_err(|e| ServerSyncError::Transport(e.to_string()))?;
+        // The router's error type is `Infallible`.
+        let Ok(response) = self.router.clone().oneshot(http_req).await;
 
         let status = response.status().as_u16();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -101,7 +97,10 @@ async fn register_and_login_handshake_is_accepted() {
         .register("alice", b"correct horse battery staple")
         .await
         .expect("register should succeed");
-    assert!(!reg.user_id.is_empty());
+    assert!(
+        !reg.user_id.is_empty(),
+        "expected `reg.user_id` to be non-empty"
+    );
 
     // Login: full SRP-6a init/verify handshake against the real server.
     client

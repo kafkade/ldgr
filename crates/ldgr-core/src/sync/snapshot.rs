@@ -130,7 +130,11 @@ mod tests {
             ..Default::default()
         };
         let ids: Vec<String> = (1..=3).map(|i| format!("snap_{i}")).collect();
-        assert!(snapshots_to_prune(&ids, &policy).is_empty());
+        let to_prune = snapshots_to_prune(&ids, &policy);
+        assert!(
+            to_prune.is_empty(),
+            "expected nothing to prune: {to_prune:?}"
+        );
     }
 
     #[test]

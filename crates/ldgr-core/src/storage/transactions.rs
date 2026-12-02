@@ -941,7 +941,7 @@ mod tests {
 
         let txn = create_transaction(&conn, &sample_transaction(&checking, &food)).unwrap();
 
-        assert!(!txn.id.is_empty());
+        assert!(!txn.id.is_empty(), "expected `txn.id` to be non-empty");
         assert_eq!(txn.date, "2024-01-15");
         assert_eq!(txn.status, TransactionStatus::Cleared);
         assert_eq!(txn.description, "Whole Foods");

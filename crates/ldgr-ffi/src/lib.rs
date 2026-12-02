@@ -7,6 +7,9 @@
 #![allow(unsafe_code)]
 // UniFFI requires owned String params at the FFI boundary.
 #![allow(clippy::needless_pass_by_value)]
+// The UniFFI-generated scaffolding embeds its metadata in large `const` arrays
+// we don't control, and it must stay at the crate root.
+#![allow(clippy::large_const_arrays)]
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -1081,7 +1084,10 @@ mod tests {
         let recovery_key = vault
             .create_vault("test-pw".to_string(), "Test Vault".to_string())
             .unwrap();
-        assert!(!recovery_key.is_empty());
+        assert!(
+            !recovery_key.is_empty(),
+            "expected `recovery_key` to be non-empty"
+        );
         assert!(vault.is_unlocked());
         assert_eq!(vault.vault_name().unwrap(), "Test Vault");
 
@@ -1093,7 +1099,7 @@ mod tests {
                 Some("USD".to_string()),
             )
             .unwrap();
-        assert!(!acct_id.is_empty());
+        assert!(!acct_id.is_empty(), "expected `acct_id` to be non-empty");
 
         let acct_id2 = vault
             .add_account(
@@ -1127,7 +1133,7 @@ mod tests {
                 ],
             )
             .unwrap();
-        assert!(!tx_id.is_empty());
+        assert!(!tx_id.is_empty(), "expected `tx_id` to be non-empty");
 
         // List transactions
         let txns = vault.list_transactions().unwrap();
@@ -1390,8 +1396,14 @@ mod tests {
             .export_pending_batch()
             .unwrap()
             .expect("device A has pending events to export");
-        assert!(!batch.ciphertext.is_empty());
-        assert!(!batch.event_ids.is_empty());
+        assert!(
+            !batch.ciphertext.is_empty(),
+            "expected `batch.ciphertext` to be non-empty"
+        );
+        assert!(
+            !batch.event_ids.is_empty(),
+            "expected `batch.event_ids` to be non-empty"
+        );
         assert_eq!(batch.device_id, vault_a.sync_status().unwrap().device_id);
 
         // B ingests the blob and applies the events.

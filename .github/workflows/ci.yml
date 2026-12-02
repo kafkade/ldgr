@@ -13,6 +13,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  # Must equal `channel` in rust-toolchain.toml (checked in "Detect changes").
+  # dtolnay/rust-toolchain doesn't read that file, so jobs pass this explicitly.
+  RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
   # ── Change detection ──────────────────────────────────────────────────────────
@@ -67,8 +70,16 @@ jobs:
             web:
               - 'apps/web/**'
               - 'crates/ldgr-wasm/**'
+              - 'rust-toolchain.toml'
             infra:
               - 'infra/market-proxy/**'
+      - name: Check the CI toolchain matches rust-toolchain.toml
+        run: |
+          PINNED=$(sed -nE 's/^channel = "([^"]+)"/\1/p' rust-toolchain.toml)
+          if [ "$PINNED" != "$RUST_TOOLCHAIN" ]; then
+            echo "::error::rust-toolchain.toml pins '$PINNED' but ci.yml RUST_TOOLCHAIN is '$RUST_TOOLCHAIN'"
+            exit 1
+          fi
       - name: Compute gating applicability
         id: apply
         env:
@@ -103,7 +114,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
       # ldgr-core with every feature (incl. test-vectors); ldgr-ffi with its
       # default features, i.e. without the dormant server-sync client.
@@ -117,8 +130,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p ldgr-core --all-features --all-targets -- -D warnings
@@ -131,8 +145,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
       - run: cargo fmt -p ldgr-core -p ldgr-ffi -p uniffi-bindgen -- --check
 
@@ -143,8 +158,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
@@ -173,6 +189,9 @@ jobs:
           fi
           echo "Resolved MSRV: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # rust-toolchain.toml pins a newer toolchain; this overrides it for the
+          # rest of the job (cache key, both checks).
+          echo "RUSTUP_TOOLCHAIN=$VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
@@ -190,6 +209,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Pinned so the audit tool doesn't float; audit-check uses it if present.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -204,8 +226,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-watchos,aarch64-apple-watchos-sim
 
       - uses: Swatinem/rust-cache@v2
@@ -319,8 +342,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
@@ -337,8 +361,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
