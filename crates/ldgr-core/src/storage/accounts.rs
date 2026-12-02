@@ -703,7 +703,7 @@ mod tests {
         let conn = setup();
         let acct = create_account(&conn, &sample_account()).unwrap();
 
-        assert!(!acct.id.is_empty());
+        assert!(!acct.id.is_empty(), "expected `acct.id` to be non-empty");
         assert_eq!(acct.name, "Assets:Checking:Chase");
         assert_eq!(acct.account_type, AccountType::Asset);
         assert_eq!(acct.commodity.as_deref(), Some("USD"));

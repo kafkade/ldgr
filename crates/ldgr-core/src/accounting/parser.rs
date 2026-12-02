@@ -747,7 +747,11 @@ mod tests {
         let journal = parse_journal(input).unwrap();
         let amt = journal.transactions[0].postings[0].amount.as_ref().unwrap();
         assert_eq!(amt.quantity, Decimal::new(100, 0));
-        assert!(amt.commodity.is_empty());
+        assert!(
+            amt.commodity.is_empty(),
+            "expected `amt.commodity` to be empty: {:?}",
+            amt.commodity
+        );
     }
 
     // --- Balance assertions ---

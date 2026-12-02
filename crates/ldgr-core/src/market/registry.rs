@@ -134,10 +134,16 @@ mod tests {
         let meta = reg.list_all();
 
         for m in &meta {
-            assert!(!m.id.is_empty());
-            assert!(!m.display_name.is_empty());
-            assert!(!m.description.is_empty());
-            assert!(!m.url.is_empty());
+            assert!(!m.id.is_empty(), "expected `m.id` to be non-empty");
+            assert!(
+                !m.display_name.is_empty(),
+                "expected `m.display_name` to be non-empty"
+            );
+            assert!(
+                !m.description.is_empty(),
+                "expected `m.description` to be non-empty"
+            );
+            assert!(!m.url.is_empty(), "expected `m.url` to be non-empty");
         }
 
         let yahoo = meta.iter().find(|m| m.id == "yahoo-finance").unwrap();

@@ -242,12 +242,12 @@ impl Painter {
         let total = self.pages.len();
         let footer = self.footer.clone();
         let y = MARGIN_B * 0.5;
-        for i in 0..total {
+        for (i, page) in self.pages.iter_mut().enumerate() {
             let title_bytes = encode(&footer);
             let page_str = format!("Page {} of {}", i + 1, total);
             let page_bytes = encode(&page_str);
             let page_x = content_right() - courier_width_pt(&page_str, SIZE_FOOTER);
-            let content = &mut self.pages[i].content;
+            let content = &mut page.content;
 
             content.begin_text();
             content.set_font(Name(FONT_REGULAR), SIZE_FOOTER);

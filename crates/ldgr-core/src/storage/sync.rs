@@ -438,7 +438,7 @@ mod tests {
             1,
         )
         .unwrap();
-        assert!(!id.is_empty());
+        assert!(!id.is_empty(), "expected `id` to be non-empty");
 
         let events = pending_events(&conn).unwrap();
         assert_eq!(events.len(), 1);
@@ -528,7 +528,7 @@ mod tests {
         let id1 = device_id(&conn).unwrap();
         let id2 = device_id(&conn).unwrap();
         assert_eq!(id1, id2); // idempotent
-        assert!(!id1.is_empty());
+        assert!(!id1.is_empty(), "expected `id1` to be non-empty");
     }
 
     #[test]

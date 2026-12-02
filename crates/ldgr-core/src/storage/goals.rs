@@ -737,7 +737,10 @@ mod tests {
         let conn = setup();
         let g = create_goal(&conn, &sample_goal()).unwrap();
 
-        assert!(!g.goal.id.is_empty());
+        assert!(
+            !g.goal.id.is_empty(),
+            "expected `g.goal.id` to be non-empty"
+        );
         assert_eq!(g.goal.name, "Emergency Fund");
         assert_eq!(g.goal.goal_type, GoalType::EmergencyFund);
         assert_eq!(g.goal.target_amount, Decimal::new(10000, 0));

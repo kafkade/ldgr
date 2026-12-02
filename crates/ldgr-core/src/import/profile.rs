@@ -185,7 +185,10 @@ mod tests {
         ];
 
         let (candidates, errors) = apply_profile(&rows, &test_profile());
-        assert!(errors.is_empty());
+        assert!(
+            errors.is_empty(),
+            "expected `errors` to be empty: {errors:?}"
+        );
         assert_eq!(candidates.len(), 2);
 
         assert_eq!(candidates[0].date, "2024-01-15");
@@ -234,7 +237,7 @@ mod tests {
         ];
         let (candidates, errors) = apply_profile(&rows, &test_profile());
         assert!(candidates.is_empty());
-        assert!(!errors.is_empty());
+        assert!(!errors.is_empty(), "expected `errors` to be non-empty");
     }
 
     #[test]
@@ -247,7 +250,10 @@ mod tests {
         profile.date_format = "%Y-%m-%d".into();
 
         let (candidates, errors) = apply_profile(&rows, &profile);
-        assert!(errors.is_empty());
+        assert!(
+            errors.is_empty(),
+            "expected `errors` to be empty: {errors:?}"
+        );
         assert_eq!(candidates[0].date, "2024-01-15");
     }
 }

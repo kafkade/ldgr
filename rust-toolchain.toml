@@ -1,0 +1,8 @@
+# Pinned so a new Rust release can't break CI or local checks unannounced.
+# Bump deliberately in its own PR, together with RUST_TOOLCHAIN in
+# .github/workflows/ci.yml (CI fails if the two differ). The MSRV is separate:
+# `rust-version` in Cargo.toml, checked by the MSRV job.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

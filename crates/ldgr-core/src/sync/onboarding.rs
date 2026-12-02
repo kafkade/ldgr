@@ -221,7 +221,10 @@ mod tests {
     #[test]
     fn initiation_produces_valid_qr() {
         let init = initiate_onboarding("192.168.1.100:8080");
-        assert!(!init.qr_payload.public_key.is_empty());
+        assert!(
+            !init.qr_payload.public_key.is_empty(),
+            "expected `init.qr_payload.public_key` to be non-empty"
+        );
         assert_eq!(init.qr_payload.connection, "192.168.1.100:8080");
         assert_eq!(init.qr_payload.verification_code.len(), 6);
     }

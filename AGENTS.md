@@ -112,7 +112,9 @@ Unsupported features (includes, automated or periodic transactions, lot notation
 
 ## Build & Test
 
-Toolchain: Rust 1.95 (MSRV, `rust-version` in `Cargo.toml`), edition 2024.
+Toolchain: Rust 1.100.1, pinned in `rust-toolchain.toml` (rustup picks it up automatically), edition
+2024. MSRV is 1.95 (`rust-version` in `Cargo.toml`, checked by the MSRV CI job). Bump the pin in its
+own PR, together with `RUST_TOOLCHAIN` in `.github/workflows/ci.yml` — CI fails if they differ.
 
 ```sh
 cargo build                                  # whole workspace (incl. dormant crates until containment lands)

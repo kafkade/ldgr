@@ -766,7 +766,10 @@ mod tests {
             .unwrap()
             .expect("a pending batch");
         assert_eq!(exported.device_id, "dev_a");
-        assert!(!exported.event_ids.is_empty());
+        assert!(
+            !exported.event_ids.is_empty(),
+            "expected `exported.event_ids` to be non-empty"
+        );
 
         let b = vault();
         let outcome =
