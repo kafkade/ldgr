@@ -8,6 +8,14 @@ members = [
     "crates/ldgr-wasm",
     "crates/uniffi-bindgen",
 ]
+# Plain `cargo build` / `cargo test` cover only the crates the iPhone + Mac alpha
+# ships (ADR-012 D-11). Dormant crates (CLI, server, WASM) stay workspace members:
+# use `--workspace` or `-p <crate>` to build them.
+default-members = [
+    "crates/ldgr-core",
+    "crates/ldgr-ffi",
+    "crates/uniffi-bindgen",
+]
 exclude = [
     "examples/ldgr-provider-example",
 ]

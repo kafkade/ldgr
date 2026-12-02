@@ -8,8 +8,12 @@ import LdgrSwift
 /// transport uploads/downloads opaque blobs, and the vault applies downloaded
 /// blobs (`ingestBatch`, which persists conflicts for review). The network seam
 /// is the injected ``SyncTransport`` — a real ``ServerSyncTransport`` when the
-/// user has configured + authenticated a server, otherwise ``MockSyncTransport``
-/// (the default, used for previews and tests).
+/// user has configured + authenticated a server, otherwise ``NoSyncTransport``.
+///
+/// Self-hosted server sync is dormant in alpha builds (ADR-012 D-11): unless the
+/// app is compiled with `LDGR_SERVER_SYNC`, the transport is always
+/// ``NoSyncTransport`` and ``sync(client:)`` does nothing, so pending changes stay
+/// pending until the iCloud transport lands.
 @MainActor
 @Observable
 final class SyncManager {
@@ -33,8 +37,9 @@ final class SyncManager {
         func fetchRemoteBatches(since: String?) async throws -> (blobs: [Data], cursor: String?)
     }
 
-    /// No-op transport for previews/tests — never produces or consumes data.
-    struct MockSyncTransport: SyncTransport {
+    /// Transport used when sync is unavailable — never produces or consumes data.
+    /// ``sync(client:)`` refuses to run with it, so it can't mark events synced.
+    struct NoSyncTransport: SyncTransport {
         func push(batchId: String, ciphertext: Data) async throws {}
 
         func fetchRemoteBatches(since: String?) async throws -> (blobs: [Data], cursor: String?) {
@@ -45,27 +50,28 @@ final class SyncManager {
     private var transport: SyncTransport
     private var vaultId: String?
 
-    init(transport: SyncTransport = MockSyncTransport(), vaultId: String? = nil) {
+    init(transport: SyncTransport = NoSyncTransport(), vaultId: String? = nil) {
         self.transport = transport
         self.vaultId = vaultId
-        self.isServerConfigured = !(transport is MockSyncTransport)
+        self.isServerConfigured = !(transport is NoSyncTransport)
     }
 
     // MARK: - Configuration
 
     /// Rebuild the transport from persisted ``ServerConfig`` + the Keychain
-    /// session token. Falls back to ``MockSyncTransport`` when the server is not
+    /// session token. Falls back to ``NoSyncTransport`` when the server is not
     /// fully configured or the user is not signed in.
     ///
     /// Call this on appear and after a successful sign-in / sign-out.
     func configure(client: LdgrClient) {
+        #if LDGR_SERVER_SYNC
         let config = ServerConfigStore.load()
         guard config.isComplete,
               let baseURL = config.baseURLValue,
               let token = KeychainManager.retrieveServerAuthToken(),
               let deviceId = try? client.syncStatus().deviceId
         else {
-            transport = MockSyncTransport()
+            transport = NoSyncTransport()
             vaultId = nil
             isServerConfigured = false
             return
@@ -79,6 +85,11 @@ final class SyncManager {
         )
         vaultId = config.vaultId
         isServerConfigured = true
+        #else
+        transport = NoSyncTransport()
+        vaultId = nil
+        isServerConfigured = false
+        #endif
     }
 
     // MARK: - Status
@@ -110,7 +121,9 @@ final class SyncManager {
     /// (excluding our own device) and ingest each — ingest persists any
     /// conflicts into the vault, which ``refreshStatus(client:)`` then surfaces.
     func sync(client: LdgrClient) async {
-        guard !isSyncing else { return }
+        // Never export with no real transport: the push would "succeed" without
+        // uploading anything and the events would be marked synced and lost.
+        guard !isSyncing, isServerConfigured, !(transport is NoSyncTransport) else { return }
         isSyncing = true
         defer { isSyncing = false }
 
@@ -160,13 +173,23 @@ final class SyncManager {
     // MARK: - Pull cursor (per-vault, persisted)
 
     private var currentCursor: String? {
-        get { vaultId.flatMap { ServerConfigStore.sinceCursor(vaultId: $0) } }
+        get {
+            #if LDGR_SERVER_SYNC
+            vaultId.flatMap { ServerConfigStore.sinceCursor(vaultId: $0) }
+            #else
+            nil
+            #endif
+        }
         set {
+            #if LDGR_SERVER_SYNC
             guard let vaultId else { return }
             ServerConfigStore.setSinceCursor(newValue, vaultId: vaultId)
+            #endif
         }
     }
 }
+
+#if LDGR_SERVER_SYNC
 
 /// Real network transport backed by the authenticated ``LdgrSyncClient``.
 ///
@@ -217,3 +240,4 @@ struct ServerSyncTransport: SyncManager.SyncTransport {
         return (blobs, cursor)
     }
 }
+#endif

@@ -18,6 +18,10 @@ struct SyncStatusIndicator: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.caption)
+                } else if !syncManager.isServerConfigured {
+                    Image(systemName: "icloud.slash")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
                 } else if status.pendingEventCount > 0 {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .foregroundStyle(.blue)
@@ -38,6 +42,7 @@ struct SyncStatusIndicator: View {
         if status.unresolvedConflictCount > 0 {
             return "\(status.unresolvedConflictCount) conflicts need review"
         }
+        if !syncManager.isServerConfigured { return "Sync off" }
         if status.pendingEventCount > 0 {
             return "\(status.pendingEventCount) changes pending sync"
         }

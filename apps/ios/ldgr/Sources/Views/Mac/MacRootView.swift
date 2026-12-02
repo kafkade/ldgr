@@ -120,7 +120,7 @@ struct MacRootView: View {
                 Image(systemName: "arrow.triangle.2.circlepath")
             }
             .buttonStyle(.borderless)
-            .disabled(syncManager.isSyncing)
+            .disabled(syncManager.isSyncing || !syncManager.isServerConfigured)
             .help("Sync Now (⌘R)")
         }
         .padding(.horizontal, 12)
@@ -129,6 +129,7 @@ struct MacRootView: View {
 
     private var syncFooterText: String {
         if syncManager.isSyncing { return "Syncing…" }
+        if !syncManager.isServerConfigured { return "Sync off" }
         guard let status = syncManager.status else { return "Not synced" }
         if status.unresolvedConflictCount > 0 {
             return "\(status.unresolvedConflictCount) conflicts"
@@ -185,7 +186,7 @@ struct MacRootView: View {
             importJournal: { showImporter = true },
             lock: { lockVault() },
             sync: { Task { await syncManager.sync(client: client) } },
-            canSync: !syncManager.isSyncing
+            canSync: !syncManager.isSyncing && syncManager.isServerConfigured
         )
     }
 

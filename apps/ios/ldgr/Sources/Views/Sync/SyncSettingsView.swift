@@ -11,6 +11,7 @@ struct SyncSettingsView: View {
     let client: LdgrClient
     let syncManager: SyncManager
 
+    #if LDGR_SERVER_SYNC
     // Server connection form (non-secret fields are persisted; secrets are not).
     @State private var baseURL = ""
     @State private var username = ""
@@ -28,6 +29,7 @@ struct SyncSettingsView: View {
 
     /// Whether this device already holds an account Secret Key (existing device).
     private var hasSecretKey: Bool { KeychainManager.hasSecretKey() }
+    #endif
 
     var body: some View {
         List {
@@ -43,18 +45,22 @@ struct SyncSettingsView: View {
         }
         .navigationTitle("Sync")
         .task {
+            #if LDGR_SERVER_SYNC
             loadConfig()
+            #endif
             syncManager.configure(client: client)
             await syncManager.refreshStatus(client: client)
         }
         .refreshable {
             await syncManager.refreshStatus(client: client)
         }
+        #if LDGR_SERVER_SYNC
         .sheet(item: $presentedKit) { wrapper in
             EmergencyKitView(kit: wrapper.kit) {
                 presentedKit = nil
             }
         }
+        #endif
         .alert(
             "Sync Error",
             isPresented: Binding(
@@ -120,13 +126,23 @@ struct SyncSettingsView: View {
             .disabled(syncManager.isSyncing || !syncManager.isServerConfigured)
 
             if !syncManager.isServerConfigured {
+                #if LDGR_SERVER_SYNC
                 Text("Sign in to a sync server below to enable syncing.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                #else
+                Text("Sync between your iPhone and Mac through iCloud is coming in a later alpha build. Your changes stay on this device until then.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                #endif
             }
         }
     }
 
+    #if !LDGR_SERVER_SYNC
+    // Self-hosted server sync is dormant in alpha builds (ADR-012 D-11).
+    private var serverSection: some View { EmptyView() }
+    #else
     @ViewBuilder
     private var serverSection: some View {
         Section("Sync Server") {
@@ -265,6 +281,7 @@ struct SyncSettingsView: View {
         }
         .disabled(!canSubmit || !enabled || isAuthenticating)
     }
+    #endif
 
     private var conflictsSection: some View {
         Section("Conflicts (\(syncManager.conflicts.count))") {
@@ -295,6 +312,7 @@ struct SyncSettingsView: View {
         }
     }
 
+    #if LDGR_SERVER_SYNC
     // MARK: - Form helpers
 
     private var canSubmit: Bool {
@@ -512,8 +530,10 @@ struct SyncSettingsView: View {
         serverInfo = nil
         syncManager.configure(client: client)
     }
+    #endif
 }
 
+#if LDGR_SERVER_SYNC
 /// Wraps an ``EmergencyKit`` so it can drive a `.sheet(item:)` presentation.
 private struct IdentifiableEmergencyKit: Identifiable {
     let id = UUID()
@@ -530,3 +550,4 @@ private enum SyncSettingsError: LocalizedError {
         }
     }
 }
+#endif

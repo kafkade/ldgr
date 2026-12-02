@@ -107,7 +107,7 @@ ldgr lock
 
 ## Self-Hosted Sync Server
 
-> The server is dormant during the iPhone + Mac alpha, which syncs through CloudKit instead. Images published so far keep working, but no new ones are published.
+> The server is dormant during the iPhone + Mac alpha. Alpha app builds don't include the server client and keep data on each device until iCloud (CloudKit) sync lands. Images published so far keep working, but no new ones are published.
 
 The optional sync server (`crates/ldgr-server/`) is an encrypted blob relay — it
 stores and serves encrypted blobs but never decrypts them.

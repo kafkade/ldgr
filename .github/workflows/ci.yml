@@ -21,15 +21,23 @@ jobs:
   # ── Change detection ──────────────────────────────────────────────────────────
   # Determines which component groups were modified so downstream jobs can skip
   # irrelevant work on PRs. Push-to-main always runs everything.
+  #
+  # Gating jobs cover what the iPhone + Mac alpha ships (ADR-012 D-11,
+  # docs/release-alpha.md N-07). Dormant surfaces (CLI, server, WASM bindings,
+  # web, market proxy) run in non-gating "Dormant:" jobs that the CI aggregate
+  # does not depend on.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      swift: ${{ steps.filter.outputs.swift }}
-      docs: ${{ steps.filter.outputs.docs }}
+      # Gating applicability, computed once (push -> true) and validated: each is
+      # exactly "true" or "false"; anything else is "invalid" and fails CI.
+      run-rust: ${{ steps.apply.outputs.rust }}
+      run-apple: ${{ steps.apply.outputs.apple }}
+      run-docs: ${{ steps.apply.outputs.docs }}
+      dormant-rust: ${{ steps.filter.outputs.dormant-rust }}
       web: ${{ steps.filter.outputs.web }}
       infra: ${{ steps.filter.outputs.infra }}
     steps:
@@ -38,19 +46,27 @@ jobs:
         id: filter
         with:
           filters: |
-            rust:
-              - 'crates/**'
-              - 'Cargo.*'
-              - 'tests/**'
-              - 'rust-toolchain.toml'
-            swift:
-              - 'apps/ios/**'
-              - 'bindings/swift/**'
+            rust: &rust
+              - 'crates/ldgr-core/**'
               - 'crates/ldgr-ffi/**'
-              - 'rust-toolchain.toml'
+              - 'crates/uniffi-bindgen/**'
+              - 'tests/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain*'
+              - '.github/workflows/ci.yml'
+            apple:
+              - *rust
+              - 'bindings/swift/**'
+              - 'apps/ios/**'
             docs:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
+            dormant-rust:
+              - *rust
+              - 'crates/ldgr-cli/**'
+              - 'crates/ldgr-server/**'
+              - 'crates/ldgr-wasm/**'
             web:
               - 'apps/web/**'
               - 'crates/ldgr-wasm/**'
@@ -64,13 +80,33 @@ jobs:
             echo "::error::rust-toolchain.toml pins '$PINNED' but ci.yml RUST_TOOLCHAIN is '$RUST_TOOLCHAIN'"
             exit 1
           fi
+      - name: Compute gating applicability
+        id: apply
+        env:
+          EVENT: ${{ github.event_name }}
+          RUST: ${{ steps.filter.outputs.rust }}
+          APPLE: ${{ steps.filter.outputs.apple }}
+          DOCS: ${{ steps.filter.outputs.docs }}
+        run: |
+          flag() {
+            if [ "$EVENT" = "push" ]; then echo true
+            elif [ "$1" = "true" ] || [ "$1" = "false" ]; then echo "$1"
+            else echo invalid
+            fi
+          }
+          {
+            echo "rust=$(flag "$RUST")"
+            echo "apple=$(flag "$APPLE")"
+            echo "docs=$(flag "$DOCS")"
+          } >> "$GITHUB_OUTPUT"
 
-  # ── Rust checks ───────────────────────────────────────────────────────────────
+  # ── Rust checks (shipped crates) ──────────────────────────────────────────────
 
   test:
     name: Test
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    # Any shipped input, including Apple-only changes (release-alpha N-07).
+    if: needs.changes.outputs.run-apple == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -82,12 +118,15 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-features
+      # ldgr-core with every feature (incl. test-vectors); ldgr-ffi with its
+      # default features, i.e. without the dormant server-sync client.
+      - run: cargo test -p ldgr-core --all-features
+      - run: cargo test -p ldgr-ffi -p uniffi-bindgen
 
   clippy:
     name: Clippy
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run-rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -96,12 +135,13 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - run: cargo clippy -p ldgr-core --all-features --all-targets -- -D warnings
+      - run: cargo clippy -p ldgr-ffi -p uniffi-bindgen --all-targets -- -D warnings
 
   fmt:
     name: Formatting
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run-rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -109,12 +149,12 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
-      - run: cargo fmt --all -- --check
+      - run: cargo fmt -p ldgr-core -p ldgr-ffi -p uniffi-bindgen -- --check
 
   wasm:
-    name: WASM build
+    name: WASM core build
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run-rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -125,40 +165,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: wasm
-
-      # Verify ldgr-core itself stays WASM-compilable
+      # Keeps ldgr-core free of dependencies that would break wasm32 (cheap).
+      # The wasm-pack bundle and its size budget are in the dormant job below.
       - name: Build ldgr-core for WASM
         run: cargo build -p ldgr-core --target wasm32-unknown-unknown --no-default-features --features core,sync
-
-      # Build the wasm-bindgen package with optimizations
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-      - name: Build ldgr-wasm (core + sync)
-        run: wasm-pack build crates/ldgr-wasm --target web --release -- --no-default-features --features core,sync
-
-      # Enforce 2 MB compressed budget (per ADR-005)
-      - name: Check bundle size
-        run: |
-          WASM_FILE="crates/ldgr-wasm/pkg/ldgr_wasm_bg.wasm"
-          RAW_SIZE=$(stat -c%s "$WASM_FILE")
-          gzip -k "$WASM_FILE"
-          GZ_SIZE=$(stat -c%s "${WASM_FILE}.gz")
-          BUDGET=2097152  # 2 MB
-
-          echo "Raw WASM size:        $(( RAW_SIZE / 1024 )) KB ($RAW_SIZE bytes)"
-          echo "Compressed WASM size: $(( GZ_SIZE / 1024 )) KB ($GZ_SIZE bytes)"
-          echo "Budget:               $(( BUDGET / 1024 )) KB ($BUDGET bytes)"
-
-          if [ "$GZ_SIZE" -gt "$BUDGET" ]; then
-            echo "::error::WASM bundle exceeds 2 MB compressed budget ($GZ_SIZE bytes > $BUDGET bytes)"
-            exit 1
-          fi
-          echo "✅ Bundle is within budget"
 
   msrv:
     name: MSRV
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run-rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -174,21 +189,23 @@ jobs:
           fi
           echo "Resolved MSRV: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # rust-toolchain.toml pins a newer toolchain; this overrides it for the
+          # rest of the job (cache key, both checks).
+          echo "RUSTUP_TOOLCHAIN=$VERSION" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
-      # rust-toolchain.toml pins a newer toolchain; RUSTUP_TOOLCHAIN overrides it.
-      - run: cargo check --workspace --all-features
-        env:
-          RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
+      - run: cargo check -p ldgr-core --all-features
+      - run: cargo check -p ldgr-ffi -p uniffi-bindgen
 
+  # Audits the whole lockfile (shipped and dormant crates): security stays gating.
   audit:
     name: Security audit
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run-rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -204,7 +221,7 @@ jobs:
   swift:
     name: Swift (Apple platforms)
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.swift == 'true'
+    if: needs.changes.outputs.run-apple == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -258,21 +275,124 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+      # Default (alpha) build: the self-hosted server client is compiled out of
+      # both the XCFramework and the app (ADR-012 D-11).
+      - name: Build iOS app (ldgr, Simulator)
+        working-directory: apps/ios
+        run: |
+          xcodebuild build \
+            -project ldgr.xcodeproj \
+            -scheme ldgr \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Verify the server client is not in the shipped artifacts
+        run: |
+          set -euo pipefail
+          BINDINGS=bindings/swift/Sources/LdgrFFI/ldgr.swift
+          test -s "$BINDINGS"
+          if grep -Eq '(class|protocol) (LdgrSyncClient|FfiHttpSender)\b' "$BINDINGS"; then
+            echo "::error::Generated Swift bindings contain the dormant server-sync client"
+            exit 1
+          fi
+          count=0
+          for lib in bindings/swift/Frameworks/ldgr_ffiFFI.xcframework/*/libldgr_ffi.a; do
+            test -f "$lib"
+            # Apple's nm can't parse some Rust std objects (newer LLVM bitcode)
+            # and exits non-zero; the ldgr_ffi objects do parse. Reading is proven
+            # by finding the UniFFI symbols below, so nm's exit status is ignored.
+            syms=$(nm -gU "$lib" 2>/dev/null || true)
+            if ! grep -q "uniffi_ldgr_ffi_fn" <<<"$syms"; then
+              echo "::error::$lib: no UniFFI symbols read"
+              exit 1
+            fi
+            if grep -Eqi "ldgrsyncclient|ffihttpsender" <<<"$syms"; then
+              echo "::error::$lib exports the dormant server-sync client"
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          if [ "$count" -lt 3 ]; then
+            echo "::error::expected at least 3 XCFramework slices, found $count"
+            exit 1
+          fi
+          echo "Checked $count slices: no server-sync client"
+
   # ── Documentation ─────────────────────────────────────────────────────────────
 
   markdownlint:
     name: Markdown lint
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.docs == 'true'
+    if: needs.changes.outputs.run-docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: npx markdownlint-cli2 "**/*.md"
 
-  # ── Web ──────────────────────────────────────────────────────────────────────
+  # ── Dormant surfaces (non-gating) ─────────────────────────────────────────────
+  # Not in the CI aggregate's `needs`: failures are visible but don't block
+  # merges (ADR-012 D-11). Revive by moving a job back into the aggregate.
+
+  dormant-rust:
+    name: "Dormant: CLI, server, WASM bindings"
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.dormant-rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dormant
+      - run: cargo fmt -p ldgr-cli -p ldgr-server -p ldgr-wasm -- --check
+      - run: cargo clippy -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features --all-targets -- -D warnings
+      # Includes the server e2e tests, which enable ldgr-ffi's server-sync feature.
+      - run: cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features
+
+  wasm-bundle:
+    name: "Dormant: WASM bundle size"
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-bundle
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Build ldgr-wasm (core + sync)
+        run: wasm-pack build crates/ldgr-wasm --target web --release -- --no-default-features --features core,sync
+      # Enforce 2 MB compressed budget (per ADR-005)
+      - name: Check bundle size
+        run: |
+          WASM_FILE="crates/ldgr-wasm/pkg/ldgr_wasm_bg.wasm"
+          RAW_SIZE=$(stat -c%s "$WASM_FILE")
+          gzip -k "$WASM_FILE"
+          GZ_SIZE=$(stat -c%s "${WASM_FILE}.gz")
+          BUDGET=2097152  # 2 MB
+
+          echo "Raw WASM size:        $(( RAW_SIZE / 1024 )) KB ($RAW_SIZE bytes)"
+          echo "Compressed WASM size: $(( GZ_SIZE / 1024 )) KB ($GZ_SIZE bytes)"
+          echo "Budget:               $(( BUDGET / 1024 )) KB ($BUDGET bytes)"
+
+          if [ "$GZ_SIZE" -gt "$BUDGET" ]; then
+            echo "::error::WASM bundle exceeds 2 MB compressed budget ($GZ_SIZE bytes > $BUDGET bytes)"
+            exit 1
+          fi
+          echo "✅ Bundle is within budget"
 
   web:
-    name: Web (Next.js)
+    name: "Dormant: Web (Next.js)"
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
@@ -305,10 +425,8 @@ jobs:
         working-directory: apps/web
         run: npm run build
 
-  # ── Infra (Cloudflare Worker) ─────────────────────────────────────────────────
-
   market-proxy:
-    name: Market proxy (Worker)
+    name: "Dormant: Market proxy (Worker)"
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
@@ -333,16 +451,65 @@ jobs:
         run: npx wrangler deploy --dry-run --outdir dist
 
   # ── Summary gate ──────────────────────────────────────────────────────────────
-  # Single required status check for branch protection. Downstream jobs may be
-  # skipped (path filters) — that is OK; only failures or cancellations block.
+  # The single required status check for branch protection (kafkade/github-infra
+  # repos/ldgr/main.tf requires a check named `CI` — keep this name). Depends only
+  # on gating jobs. Fails closed: change detection must succeed, every applicable
+  # gating job must succeed, and a skip is accepted only when its applicability
+  # (computed in `changes`; push -> true) is exactly "false".
   ci:
     name: CI
     if: always()
-    needs: [changes, test, clippy, fmt, wasm, msrv, audit, swift, markdownlint, web, market-proxy]
+    needs: [changes, test, clippy, fmt, wasm, msrv, audit, swift, markdownlint]
     runs-on: ubuntu-latest
     steps:
-      - name: Fail if any dependency failed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
-      - name: All checks passed
-        run: echo "All CI checks passed"
+      - name: Verify gating jobs
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          F_RUST: ${{ needs.changes.outputs.run-rust }}
+          F_APPLE: ${{ needs.changes.outputs.run-apple }}
+          F_DOCS: ${{ needs.changes.outputs.run-docs }}
+          R_TEST: ${{ needs.test.result }}
+          R_CLIPPY: ${{ needs.clippy.result }}
+          R_FMT: ${{ needs.fmt.result }}
+          R_WASM: ${{ needs.wasm.result }}
+          R_MSRV: ${{ needs.msrv.result }}
+          R_AUDIT: ${{ needs.audit.result }}
+          R_SWIFT: ${{ needs.swift.result }}
+          R_MDLINT: ${{ needs.markdownlint.result }}
+        run: |
+          set -u
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::Detect changes: $CHANGES"
+            exit 1
+          fi
+          fail=0
+          check() {
+            local name="$1" filter="$2" result="$3" applicable
+            if [ "$filter" = "true" ]; then
+              applicable=yes
+            elif [ "$filter" = "false" ]; then
+              applicable=no
+            else
+              echo "::error::$name: unknown applicability '$filter'"
+              fail=1
+              return
+            fi
+            if [ "$applicable" = "yes" ] && [ "$result" != "success" ]; then
+              echo "::error::$name: applicable but $result"
+              fail=1
+            elif [ "$applicable" = "no" ] && [ "$result" != "skipped" ] && [ "$result" != "success" ]; then
+              echo "::error::$name: $result"
+              fail=1
+            else
+              echo "$name: $result"
+            fi
+          }
+          check "Test" "$F_APPLE" "$R_TEST"
+          check "Clippy" "$F_RUST" "$R_CLIPPY"
+          check "Formatting" "$F_RUST" "$R_FMT"
+          check "WASM core build" "$F_RUST" "$R_WASM"
+          check "MSRV" "$F_RUST" "$R_MSRV"
+          check "Security audit" "$F_RUST" "$R_AUDIT"
+          check "Swift (Apple platforms)" "$F_APPLE" "$R_SWIFT"
+          check "Markdown lint" "$F_DOCS" "$R_MDLINT"
+          exit "$fail"

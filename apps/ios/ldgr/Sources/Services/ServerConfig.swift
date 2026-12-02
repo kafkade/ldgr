@@ -1,5 +1,8 @@
 import Foundation
 
+// Self-hosted server sync is dormant in alpha builds (ADR-012 D-11).
+#if LDGR_SERVER_SYNC
+
 /// Non-secret server-sync configuration, persisted in `UserDefaults`.
 ///
 /// The user's server password is **never** stored here (or anywhere on disk) —
@@ -76,3 +79,4 @@ enum ServerConfigStore {
         }
     }
 }
+#endif

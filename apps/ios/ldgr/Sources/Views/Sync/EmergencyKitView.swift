@@ -6,6 +6,9 @@ import LdgrSwift
 import UIKit
 #endif
 
+// Self-hosted server sync is dormant in alpha builds (ADR-012 D-11).
+#if LDGR_SERVER_SYNC
+
 /// Shown **once** after a successful two-secret sign-up (ADR-008).
 ///
 /// The Emergency Kit is the only artefact that lets the user sign in on a new
@@ -205,3 +208,4 @@ struct EmergencyKitView: View {
         #endif
     }
 }
+#endif

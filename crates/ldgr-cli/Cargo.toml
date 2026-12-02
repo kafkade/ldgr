@@ -9,6 +9,8 @@ repository.workspace = true
 keywords.workspace = true
 categories = ["command-line-utilities", "finance"]
 readme = "../../README.md"
+# Dormant during the iPhone + Mac alpha (ADR-012): not released or published.
+publish = false
 
 [[bin]]
 name = "ldgr"

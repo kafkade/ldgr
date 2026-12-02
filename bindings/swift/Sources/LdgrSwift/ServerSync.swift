@@ -1,3 +1,8 @@
+// Self-hosted server sync is dormant in alpha builds (ADR-012 D-11). Compiled
+// only with LDGR_SERVER_SYNC, against an XCFramework built with
+// LDGR_FFI_FEATURES=server-sync.
+#if LDGR_SERVER_SYNC
+
 /// Idiomatic Swift layer for ldgr's **server-sync** FFI surface (issue #200).
 ///
 /// The heavy lifting (SRP-6a auth, endpoint routing, blob handling) lives in
@@ -285,27 +290,6 @@ public enum LdgrSync {
 }
 
 // MARK: - Idiomatic session wrapper
-
-/// An account-scoped Argon2id salt and parameters for two-secret auth
-/// (ADR-008 + #296).
-///
-/// `MK_auth` is derived from the master password with exactly these values.
-/// Generated once at sign-up (``LdgrSync/generateAccountKdf()``), decoupled from
-/// any vault, and carried in the Emergency Kit / returned by the server at
-/// `login/init`. Pass it to the 2SKD session methods.
-public struct KdfParams: Sendable {
-    public let salt: Data
-    public let memoryCostKib: UInt32
-    public let iterations: UInt32
-    public let parallelism: UInt32
-
-    public init(salt: Data, memoryCostKib: UInt32, iterations: UInt32, parallelism: UInt32) {
-        self.salt = salt
-        self.memoryCostKib = memoryCostKib
-        self.iterations = iterations
-        self.parallelism = parallelism
-    }
-}
 
 /// Discovery metadata from `GET /server/info` (ADR-008).
 ///
@@ -610,3 +594,5 @@ public final class LdgrSyncSession: @unchecked Sendable {
         }
     }
 }
+
+#endif

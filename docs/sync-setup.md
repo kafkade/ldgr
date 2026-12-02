@@ -1,5 +1,10 @@
 # Cross-Client Sync Setup (Self-Hosted ldgr-server)
 
+> **Dormant during the iPhone + Mac alpha.** Alpha builds of the app don't include the server
+> client; they keep data on each device until iCloud sync lands (#379)
+> ([ADR-012](adr/012-iphone-mac-first-product-direction.md)). This guide describes the dormant
+> server path, which is planned to return after the alpha.
+
 This guide walks an end user through standing up their own **ldgr-server**, creating
 an account, registering more than one device, syncing a transaction between two
 clients, reviewing conflicts, and understanding what the server can and cannot see.

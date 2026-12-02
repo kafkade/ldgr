@@ -12,6 +12,13 @@ publish = false
 crate-type = ["cdylib", "staticlib", "lib"]
 name = "ldgr_ffi"
 
+[features]
+# Self-hosted server sync client (SRP, two-secret accounts, HTTP sender seam).
+# Dormant during the iPhone + Mac alpha (ADR-012 D-11): off by default so the
+# shipped XCFramework and its generated Swift bindings don't contain it. Enabled
+# by the dormant ldgr-server e2e tests and by `LDGR_FFI_FEATURES=server-sync`.
+server-sync = []
+
 [dependencies]
 ldgr-core = { path = "../ldgr-core", features = ["full"] }
 uniffi.workspace = true
