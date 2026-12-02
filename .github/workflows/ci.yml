@@ -209,12 +209,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Pinned so the audit tool doesn't float; audit-check uses it if present.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cargo-audit
+      # Pinned so the audit tool doesn't float. Run directly rather than through
+      # rustsec/audit-check, which also posts a check run and fails on pushes
+      # where the workflow token can't write checks. Exits non-zero only on
+      # vulnerabilities; "unmaintained" warnings are reported but allowed.
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Audit Cargo.lock
+        run: cargo audit --file Cargo.lock
 
   # ── Swift / iOS / macOS ───────────────────────────────────────────────────────
 
