@@ -1,4 +1,11 @@
-# ldgr
+<!-- markdownlint-disable MD033 MD041 -->
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/assets/ldgr-lockup-horizontal-night.svg">
+    <img alt="ldgr" src="brand/assets/ldgr-lockup-horizontal-paper.svg" width="300">
+  </picture>
+</h1>
+<!-- markdownlint-enable MD033 MD041 -->
 
 **Zero-knowledge bookkeeping.**
 
@@ -228,6 +235,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow details.
 - [Market Data](docs/market-data.md) — providers, caching, privacy, proxy configuration, and self-hosting
 - [Architecture & Roadmap](docs/ldgr-architecture.md) — full system design, ADRs, data model
 - [Roadmap](docs/roadmap.md) — phased development plan
+- [Brand guidelines](brand/brand-guidelines.md) — logo, app icon, colours, and lockups
 - [ADRs](docs/adr/) — architecture decision records, including [ADR-008: Self-Hosting + Two-Secret Account Auth](docs/adr/008-self-hosting-and-account-auth.md)
 
 ## License
