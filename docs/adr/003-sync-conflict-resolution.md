@@ -3,7 +3,8 @@
 **Status**: Accepted  
 **Date**: 2026-05-03  
 **Decision makers**: @kafkade  
-**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — the alpha transport is the user's CloudKit private database (iCloud **Drive** stays excluded); records gain an authenticated, ordered envelope; conflicts use per-entity causal revisions and synced resolutions; QR pairing and automatic compaction are not in the alpha. User review of conflicts stands.
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — the alpha transport is the user's CloudKit private database (iCloud **Drive** stays excluded); records gain an authenticated, ordered envelope; conflicts use per-entity causal revisions and synced resolutions; QR pairing and automatic compaction are not in the alpha. User review of conflicts stands.  
+**Amended by**: [ADR-013](013-alpha-vault-key-custody-and-cloudkit-sync.md) (proposed) — the event model gains per-entity revisions, ordered producer streams and a single seed; ADR-013 is the alpha sync protocol.
 
 ## Context
 

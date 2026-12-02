@@ -1,0 +1,583 @@
+# ADR-013: Alpha Vault Format v2, Key Custody and CloudKit Sync Protocol
+
+**Status**: Proposed — requires owner approval before any affected code (ADR-012 D-14)
+**Date**: 2026-12-01
+**Decision makers**: @kafkade
+**Implements**: [ADR-012](012-iphone-mac-first-product-direction.md) D-05, D-07, D-08, D-09, D-14;
+[release-alpha.md](../release-alpha.md) R-02, R-12, R-14…R-18, N-01, N-02, N-11, N-12
+**Amends**: ADR-001 (vault container layout), ADR-003 (event model, conflict detection, pairing,
+compaction), ADR-004 (revision log and sync tables), ADR-010 (database key derivation)
+**Issue**: #357
+
+> This ADR fixes the state machines, security invariants, failure behavior and test gates.
+> Byte-exact encodings, padding overheads, the pinned strength-estimator version, test vectors and
+> the CloudKit schema live in `docs/security/vault-format-spec.md` (v2) and
+> `docs/sync-blob-format.md` (v2), written with the code. Layouts below are informative; where a
+> spec disagrees with this ADR before the format freeze, this ADR is corrected, not silently
+> overridden.
+
+## Context
+
+The alpha keeps the master password and the recovery key as the roots of a vault key (VK), shares
+a *wrapped* vault header between the owner's iPhone and Mac through iCloud Keychain, and syncs
+through the owner's CloudKit private database (ADR-012). The current formats were designed for a
+single-file vault and a server relay:
+
+- **Vault v1** (`crypto/vault.rs`) is one file, `vault.ldgr`: salt, Argon2 parameters, a
+  password-wrapped VK, a recovery-wrapped VK, encrypted metadata and an item list (empty on Apple;
+  the ledger lives in the SQLCipher `vault.db`). The header has **no vault id, revision or epoch**,
+  and both wraps use constant AAD, so an old header for the same VK stays valid forever and can't
+  be told apart from the current one.
+- The **database key** is `HKDF(VK, info = "ldgr-sqlcipher-key-v1")` with no vault binding.
+- **Sync batches** are `encrypt_item(VK, json(EventBatch))` with constant AAD
+  (`sync/framing.rs`); nothing binds a record to its vault, producer, sequence or name, and the
+  batch id is minted after sealing, so a retry produces a different batch.
+- **Ingest** skips a whole batch when the local vector clock dominates it (`sync/conflicts.rs`), so
+  a later batch can hide an earlier unseen one. Conflicts are detected only against *unsent* local
+  events and a remote change applies only if its `version` is strictly greater
+  (`storage/transactions.rs`), so two devices that both upload before pulling can each drop the
+  other's concurrent edit.
+- **Snapshots** (`sync/snapshot.rs`) hold plaintext state and index batches by event count.
+- **Synced entity kinds** are Transaction, Account, Price, Budget and Goal; the alpha also needs
+  commodities, import rules and CSV profiles (R-08, R-11).
+- Active account names are unique in SQLite (`storage/schema.rs`), so valid concurrent renames can
+  violate the index during ingest before a conflict is recorded.
+
+No real vaults exist (ADR-012 D-14), so this ADR defines new formats rather than migrations.
+
+## Decision
+
+### 1. Vault package (format v2)
+
+A vault is a directory `<local-instance-id>.ldgrvault/` containing:
+
+| File | Content |
+| --- | --- |
+| `header` | The binary `VaultHeader` (§2). Written atomically: temp file, `fsync`, rename, directory `fsync`. |
+| `header.pending` | Present only during a header change (§7). |
+| `vault.db` (+ `-wal`, `-shm`) | SQLCipher 4 database, raw 32-byte key (no SQLCipher PBKDF2), keyed per §3. |
+| `staging/` | Adoption, restore and seed work files (§8, §12). |
+
+`local_instance_id` is 16 random bytes created with the package. It names the package and the
+device Keychain item (§5), so a restored copy of a vault never collides with the original on the
+same device. v1 single-file vaults (`vault.ldgr`) are refused with `VaultNeedsReset`; the app leaves
+them untouched and offers an explicit reset (R-03). There is no v1 → v2 migration.
+
+### 2. Header v2 and the manifest
+
+The header carries: magic and versions (`format_version` = 2, `min_compatible_version` = 2);
+`vault_id` (16 random bytes, never reused); `created_at`; `key_epoch` (= 1 in the alpha);
+`header_revision` (u64, +1 per committed change); `commit_id` and `parent_commit_id` (16 random
+bytes; zero parent for revision 1); a **password slot** and a **recovery slot**; and
+`manifest_mac`.
+
+- **Slots.** Each slot has a `role`, the `created_revision` at which it was made, a nonce and the
+  AES-256-GCM-wrapped VK; the password slot also has the KDF id (`argon2id-v0x13`), `m`, `t`, `p`
+  and a 32-byte salt. Wrap AAD = `"ldgr/v2/slot" ‖ role ‖ vault_id ‖ key_epoch ‖
+  created_revision ‖ format_version` (plus, for the password slot, `‖ kdf_id ‖ m ‖ t ‖ p ‖ salt`).
+  Binding a wrap to its *creation* revision means a password change re-creates only the password
+  slot and a recovery-key reset only the recovery slot.
+- **Manifest.** `manifest_mac` = HMAC-SHA256 under the header MAC key (§3) over a canonical
+  *logical* manifest: every header field except the slot bytes, plus for each slot a commitment
+  `role ‖ created_revision ‖ SHA-256(slot bytes)`. The manifest is the same however the header is
+  transported. A **recovery-only projection** carries the password slot's commitment but not its
+  bytes; wherever slot bytes are present, the reader recomputes their commitment and checks it.
+  "Bytes omitted" (projection) is distinct from "slot absent", which is invalid: a v2 header always
+  has both roots.
+- **Unlock** = unwrap a slot → candidate VK → verify the manifest → only then use the VK (open the
+  store, install Keychain items). Every failure — wrong secret, tampered slot, bad MAC, missing
+  commitment — is the single error `InvalidVaultOrCredentials`.
+
+### 3. Key derivation
+
+All HKDF is HKDF-SHA256; `‖` is concatenation with u16 big-endian length prefixes for
+variable-length strings.
+
+| Key | Derivation |
+| --- | --- |
+| Password MK | `Argon2id(password, salt, m, t, p)`, 32 bytes. Password = UTF-8 after Unicode NFC normalization, 1–1,024 bytes. |
+| Password wrap key | `HKDF(ikm = MK, salt = vault_id, info = "ldgr/v2/password-wrap")` |
+| Recovery wrap key | `HKDF(ikm = recovery key, salt = vault_id, info = "ldgr/v2/recovery-wrap")` |
+| Header MAC key | `HKDF(VK, salt = vault_id, info = "ldgr/v2/header-mac" ‖ key_epoch)` |
+| Database key | `HKDF(VK, salt = vault_id, info = "ldgr/v2/sqlcipher" ‖ key_epoch)` |
+| Sync root key | `HKDF(VK, salt = vault_id, info = "ldgr/v2/sync" ‖ key_epoch)` |
+| Producer record key | `HKDF(sync root, salt = producer_id, info = "ldgr/v2/producer")` |
+| Seed record key | `HKDF(sync root, salt = seed_id, info = "ldgr/v2/seed")` |
+
+### 4. Passphrase policy, KDF bounds and recovery key
+
+- **Policy** (enforced in Rust at creation and password change): at least 12 characters after NFC,
+  and a `zxcvbn` score ≥ 3 with the vault name as user dictionary. The estimator version is pinned
+  in the format spec and frozen with it.
+- **Argon2id candidate floor:** `m = 128 MiB`, `t = 3`, `p = 1…4`. Before M1 vault creation, a
+  signed build on the weakest supported iPhone (A13-class) and Mac measures latency and peak RSS
+  under foreground memory pressure; the measured floor and per-platform targets (~0.5–1 s) are
+  recorded here by amendment. Open refuses parameters below the floor.
+- **Pre-authentication ceiling** (checked before any KDF work, because parameters are unauthenticated
+  until the MAC verifies): `m ≤ 256 MiB` on iOS and `m ≤ 1 GiB` on macOS, `t ≤ 10`, `p ≤ 8`; parser
+  lengths are bounded. A header created on a Mac uses parameters within the iOS ceiling so both
+  devices can open it.
+- **Recovery key:** 256 bits, 52 Crockford Base32 characters in groups (unchanged). Entry tolerates
+  case, separators, `O→0` and `I/L→1`. Creating or resetting it requires **full** re-entry before
+  commit.
+
+### 5. Key custody on Apple
+
+| Where | What | Protection |
+| --- | --- | --- |
+| Keychain `device:<local_instance_id>` | VK | `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`; `SecAccessControl` = `[.biometryCurrentSet, .or, .devicePasscode]` (device password on Macs without Touch ID). Mac uses the Data Protection keychain (`kSecUseDataProtectionKeychain`). |
+| Keychain `header:<vault_id>:<commit_id>` | complete header (wrapped slots only) | `kSecAttrSynchronizable`, `AfterFirstUnlock`. One item per commit; superseded items are deleted once the newer commit is adopted locally. |
+| CloudKit `Header` record | recovery-only projection of the current header | §9. No password-derived material. |
+| Package `header` file | complete header, or recovery-only (§6) | File protection §8. |
+
+The device item is written only after a key has opened the vault and the manifest verified, and is
+never deleted because an open failed. A biometry change invalidates it, so the next unlock uses the
+master password (or the recovery key) and recreates it. VK crosses the FFI only as session-key bytes
+to and from the Keychain; Rust zeroizes its FFI buffers on success and error, and Swift holds its
+copies only for the call (Swift buffers aren't reliably zeroizable).
+
+### 6. Header adoption and freshness
+
+- **Pins.** An enrolled device pins `(header_revision, commit_id)` in SQLCipher `sync_state` and in
+  a device-only Keychain attribute. The effective pin is the higher revision of the two; equal
+  revisions with different commits are an integrity error (sync paused). A device never opens a
+  header below its effective pin.
+- **Clean device, master password.** It reads the CloudKit `Header` record, then uses only the iCloud
+  Keychain item for that exact `commit_id` whose manifest equals the CloudKit record's manifest. If
+  that item hasn't arrived, it shows **"Vault setup hasn't synced to this device yet"** and offers
+  the recovery key; it never reveals that a password matched a retired header, and never picks "the
+  highest revision it can find".
+- **Clean device, recovery key.** It unwraps the CloudKit projection's recovery slot and verifies the
+  manifest. The device is then **recovery-only**: it installs the projection as its package header,
+  writes the device Keychain item, and works normally (biometric unlock, sync, backup). It can't
+  unlock with the master password until it has the complete header: when the matching Keychain item
+  arrives it upgrades silently; otherwise the user can set a new master password, which is an
+  ordinary header change (§7) committing a new password slot for every device. Setting a password is
+  the only header change a recovery-only device can make (it can't build a complete header for a
+  recovery-key reset until it has one). A backup taken while recovery-only restores **only** with the
+  recovery key (R-12).
+- **Limits (documented).** A clean device has no independent proof that the CloudKit record is the
+  latest: an attacker who controls the owner's CloudKit (recovery path), or CloudKit and iCloud
+  Keychain (password path), can present an older consistent header — which still requires the
+  matching old credential. A tail of sync records deleted before a device ever saw them is likewise
+  undetectable; a gap or deletion a device *has* observed is detected (§11).
+- **Enrollment stops** — no create, no join — when the zone has records but no valid `Header`, the
+  header's `vault_id` doesn't match the zone, the iCloud account changed, or a fork is seen. A
+  CloudKit encryption-key or zone reset is never permission to seed (§12).
+
+### 7. Header changes (password change, recovery-key reset)
+
+- **Preconditions (sync on).** A header change on a synced vault needs the synchronizable Keychain
+  write of the complete candidate to succeed *before* the CAS; when iCloud Keychain is off or
+  failing, the change is unavailable (shown as such) rather than committed without it. A successful
+  write only means the item is queued for iCloud Keychain — it isn't proof of propagation; other
+  devices wait in "hasn't synced" (§6) until it arrives. A recovery-only device may only set a new
+  master password (§6), and only once iCloud Keychain is available. With sync off, header changes are
+  local rewraps and need neither CloudKit nor iCloud Keychain.
+- **Commit point** (sync on) is a CloudKit save of the **fetched** `Header` record — with its server
+  change tag — using `.ifServerRecordUnchanged`. There is no create fallback: if the record has been
+  deleted between fetch and save, the change fails and the vault goes to `PausedIntegrity`. Changes
+  require being online; offline, the action is unavailable rather than queued.
+- **Sequence:** build the candidate (new slot, revision + 1, new `commit_id`, `parent_commit_id` =
+  base) → write `header.pending` (candidate + base commit) → write the Keychain item
+  `header:<vault_id>:<new commit_id>` → CAS-save → promote `header.pending` to `header`, raise both
+  pins, delete the superseded Keychain item. A recovery-key reset confirms full re-entry locally
+  *before* the CAS, so there is exactly one commit.
+- **Lost CAS:** fetch the winner and verify it; discard the candidate and its Keychain item; tell
+  the user another device changed the vault setup. Never retry over the winner automatically.
+- **Recovery after a crash or ambiguous save.** On launch, a leftover `header.pending` is resolved by
+  fetching and verifying the CloudKit record: its commit is the candidate → promote; it is the
+  base → the save didn't land → discard; it is a different verified commit → discard and adopt the
+  winner; it is missing, unreadable or invalid → keep `header.pending`, keep opening with the
+  current `header` (never a lower pin), pause header changes, and retry later.
+- **Sync off:** the same steps without the CAS; there is no second device.
+- **No VK rotation in the alpha.** Older headers and backups stay unlockable with the credentials
+  current when they were made; a password change protects future copies only. Compromise recovery
+  is §14.
+
+### 8. Local protection
+
+- **iOS:** the whole package — `header`, `vault.db`, `-wal`, `-shm`, journals, `staging/` — uses
+  `NSFileProtectionComplete` (sync is foreground-only). On leaving the foreground the app stops
+  starting new work and asks for a background-task assertion to finish the current SQLite
+  transaction; if the assertion expires or protected data becomes unavailable, the transaction is
+  aborted (SQLite rolls back) and the work deferred. On lock the store actor cancels work, closes the
+  store and clears keys. Tests lock the device during a write and during adoption.
+- **Mac:** App Sandbox container; Data Protection keychain.
+- **Backups:** `staging/` is excluded from iCloud Backup and Time Machine; the ciphertext store may
+  be included.
+- **SQLCipher guard:** every open checks `PRAGMA cipher_version` is non-empty (plain SQLite silently
+  ignores `PRAGMA key`); CI and a signed build also scan the store's bytes.
+
+### 9. CloudKit layout
+
+- **Private database.** One custom zone per vault, `ldgr-<vault_id hex>`, and a registry zone
+  `ldgr-registry` with one record, `active` (§12). The alpha supports **one synced vault per iCloud
+  account**.
+- **Records** (deterministic names; ingest checks name ↔ envelope fields):
+
+| Type | Name | Content |
+| --- | --- | --- |
+| `Registry` | `active` (registry zone) | `vault_id`, `state` (`preparing` / `active` / `replacing`), `seed_id`; sealed with that vault's seed key once a seed exists |
+| `Header` | `header` | recovery-only projection of the current header |
+| `SeedPart` | `s-<seed_id>-<part 08x>` | sealed checkpoint part |
+| `Seed` | `seed` | sealed seed descriptor, written last |
+| `Batch` | `b-<producer_id hex>-<seq 016x>` | sealed event batch |
+| `Retired` | `retired` | sealed (old vault's key) retirement notice: successor `vault_id`, snapshot frontier (§14) |
+
+- Each record stores its bytes in one ordinary `Data` field. **No `encryptedValues`:** CloudKit's
+  encrypted fields depend on iCloud Keychain material and can become unreadable after a Keychain
+  reset, which would defeat recovery with the recovery key alone (R-17). ldgr's envelope is already
+  end-to-end encrypted and authenticated.
+- No references, no queries; zones are fetched with change tokens.
+
+### 10. Record envelope (v2, informative)
+
+```text
+magic "LDS2" | env_version | kind (batch | seed-part | seed | registry) | vault_id | key_epoch |
+producer_or_seed_id | seq | part | part_count | schema_version | deps (producer_id, seq)* |
+nonce | ciphertext+tag            -- ciphertext = AEAD(len ‖ plaintext ‖ padding)
+```
+
+- AES-256-GCM with the producer (or seed) record key and a random nonce; **AAD = `"ldgr/v2/record"`
+  ‖ every field before `nonce`**. The plaintext length is **inside** the ciphertext, so only the
+  padding bucket is visible; the reader checks the decrypted length fits the bucket.
+- **Padding:** power-of-two buckets from 1 KiB to 512 KiB of padded plaintext. A single entity change
+  that can't fit (e.g. a transaction with thousands of postings) is refused at write time; batches
+  split at entity boundaries.
+- **`deps`** are delivery prerequisites (§11), distinct from each revision's authorship basis (§13).
+- **Bounds:** at most 64 dependency entries (never truncated — a device that would exceed it
+  refuses to seal and reports, which can't happen with the alpha's two devices); `part_count ≤
+  1,024`; a reassembled seed ≤ 512 MiB.
+- **AEAD budget:** each producer or seed key has a persisted seal counter, incremented in SQLite
+  *before* sealing (so abandoned seals count); at 2^31 the producer rotates (§11). Byte-identical
+  retries don't seal again.
+
+### 11. Producers, ordering and idempotency
+
+- **Producer id** = 16 random bytes bound to one package instance and its counters (`sync_state`).
+- **Sealing** assigns the next `seq` and stores the sealed bytes in
+  `sync_outbox_batches(seq, bytes, sha256, state)` in the same SQLite transaction that consumes the
+  pending changes. Retries upload the identical bytes.
+- **Create-only, contiguous publication.** Batch records are saved create-only (the save fails if
+  the record exists), so no install can overwrite a published batch. Batch `n + 1` is uploaded only
+  after `n` is durable: a successful save, or an ambiguous save resolved by fetching the record —
+  identical bytes → durable; absent → retry the same bytes; different bytes or "already exists" with
+  other bytes → `ConflictingReuse` (two installs share a producer id): sync pauses and the install
+  rotates (below).
+- **Continuity check before every upload session:** fetch the highest published `seq` for this
+  producer. If it is ahead of the local counter, or holds bytes this install didn't seal, the
+  install has lost continuity (restore, reinstall, copied package): rotate to a new producer id and
+  **re-seal the unpublished changes** under it, in their original order. Revision ids, parents and
+  authorship bases (§13) don't depend on the producer stream, so resealing changes no revision
+  identity or reference; their delivery dependencies are recomputed from the bases, so work the
+  author published under the old producer id becomes an explicit dependency. Already published
+  records stay as they are.
+- **Rotation** also happens after restore, adoption and at the AEAD budget. Before a planned
+  rotation, the old producer's sealed batches are published first.
+- **Dependencies** (delivery prerequisites) = the union of the batch's revisions' authorship bases,
+  resolved as in §13: records the author **verified and applied** from other producers, and its own
+  records published under earlier producer ids — all durable in CloudKit. The current producer's own
+  earlier batches are implicit by contiguity. Nothing depends on another device's unpublished work.
+- **Inbox.** Fetched records go to `sync_inbox` (ciphertext); the CloudKit change token is committed
+  only after they're durably staged. A record applies when it verifies, its `seq` =
+  applied[producer] + 1, and every dependency is applied; otherwise it waits.
+- **Duplicates:** `sync_seen(producer, seq, sha256)` — same hash → no-op; different hash →
+  `ConflictingReuse`, sync paused, never applied.
+- **Own echoes** are checked against `sync_outbox_batches.sha256` and mark the batch acknowledged;
+  the device's own changes were applied when authored, so its own frontier advances without
+  re-applying anything.
+- **Atomic progress.** Applied frontier, revisions and projection commit in one SQLite transaction.
+- **Lost change token** → full zone refetch; idempotent by the rules above.
+- **Missing published record** (a gap that never fills after refetch): sync pauses for records that
+  depend on it; the app shows which device's changes are missing and offers a non-destructive
+  rescue (encrypted backup, or §14 from current local state). The sequence is never skipped.
+  Unpublished changes on a wiped device are lost unless they were backed up — documented.
+
+### 12. Registry, seeding, joining and restore
+
+- **Discovery is account-scoped.** Enabling sync lists `ldgr-*` zones and reads the registry
+  before anything else.
+- **Seed (first device; its local vault may be empty or populated).** Seeding is allowed only when
+  the registry record is **absent** and there are no vault zones — or, for a replacement (§14), when
+  the registry is `replacing` by this device. In a replacement, steps 1 and 5 are skipped: §14 owns
+  the single commit point.
+  0. **Cutover**, one SQLite transaction before any upload: choose `seed_id`, record the seed boundary
+     (every revision and outbox entry up to now belongs to the seed; later local changes go to batches
+     from `seq` 1 with an empty basis), and persist both. A crash resumes from this record, and an
+     edit during preparation lands after the boundary, so nothing is replayed or omitted.
+  1. Create-only save of `Registry/active` = `{vault_id, state: preparing}` (a concurrent seeder loses
+     and sees "Another device is setting up sync").
+  2. Create the vault zone, write the complete header to the synchronizable Keychain item
+     `header:<vault_id>:<commit_id>` (§5), and save the `Header` record. As for header changes (§7),
+     the Keychain write must succeed first; if iCloud Keychain is unavailable, sync can't be enabled
+     yet (shown as such), so a password-path join never waits for an item that was never written.
+  3. Build the checkpoint in Rust from exactly the boundary's state — canonical rows with their
+     revision graph (revision ids unchanged), tombstones and open conflicts — seal every `SeedPart`
+     and the `Seed` descriptor (`seed_id`, `part_count`, SHA-256 over the ordered part ciphertexts,
+     seeding producer id), and persist all sealed bytes in `staging/` **before** any upload. After a
+     crash the same bytes are uploaded; nothing is resealed.
+  4. Save the parts create-only, then, after every part is durable, the descriptor. An ambiguous save
+     is resolved by fetching and comparing bytes, as for batches (§11).
+  5. CAS-update `Registry/active` to `{vault_id, state: active, seed_id}`, sealed with the seed key so
+     it's authenticated.
+  Every step is resumable; a crash leaves `preparing`, which only the device whose local vault
+  matches can resume. **All producer frontiers start at zero after the seed**; every batch is newer
+  than the boundary.
+- **Join (second device):** requires an empty local vault (a populated one is refused without data
+  loss) and an `active` registry whose authenticated `seed_id` equals the zone's authenticated `Seed`
+  descriptor; adopt the header (§6) → download every part and verify it against the descriptor → build the store in `staging/` → validate (§13), check row counts and the manifest →
+  swap in → frontiers at zero → install the device Keychain item → apply batches. Each step records
+  completion in `staging/` and resumes after termination.
+- **Missing, corrupt or stale registry** is not an empty account. A device seeds only when the
+  record is absent *and* no vault zones exist. Otherwise it never auto-seeds: it goes to
+  `NeedsRepair`, where an enrolled device whose header verifies against exactly one zone can
+  conditionally replace the record (fetched record + `.ifServerRecordUnchanged`, or create-only when
+  absent); anything else needs an explicit user decision.
+- **A different remote vault:** if the registry names another vault, the device offers to join it
+  (empty local vault only) or keep its local vault unsynced; it never seeds a second vault.
+- **Restore** (R-12) produces a detached vault: new `local_instance_id`, a persistent `detached`
+  marker in `sync_state`, new producer id, no zone binding. It can't enable sync on the source
+  vault's zone; publishing restored data uses §14. Deleting and reseeding a zone under the **same**
+  vault id is not allowed: stale peers would mistake the replacement for their original zone.
+
+### 13. Revisions, conflicts and projection
+
+- **Synced entity kinds:** Account, Transaction (with its postings, atomic), Commodity, Price,
+  ImportRule, CsvProfile. Budget and Goal stay defined for dormant clients but aren't produced by the
+  alpha. Import dedup identity travels in the Transaction payload.
+- **Revision** = full entity state + revision id + `parents` + **authorship basis**. Revision ids are
+  random 128-bit ids minted with the write, independent of producer ids and batch `seq`, so resealing
+  (§11) and seeding (§12) never rename a revision. The **authorship basis** is persisted with the
+  write: the seed, the applied frontier of every *other* producer, and the author's own local
+  revision prefix (every revision this install wrote before it, published or not). At sealing time
+  the basis is resolved to delivery dependencies (§11): other producers' frontiers, the author's own
+  revisions already published under a **previous** producer id as explicit `(old producer, seq)`
+  entries, and the author's unpublished revisions as earlier batches of the current stream. The
+  revision log
+  `entity_revisions` (no pruning in the alpha) is kept separately from the canonical tables, which
+  are a **deterministic projection** of it.
+- **Parent validation.** Every parent must be a revision of the same entity that is already known:
+  from the seed, from a record within the authorship basis, from this producer's earlier batches, or
+  earlier in the same batch. Otherwise the batch is an integrity error. A known revision id arriving with different
+  content is an integrity error too.
+- **Heads.** Each entity keeps its set of maximal revisions. One head → fast-forward; several →
+  conflict. **Conflict identity** = SHA-256(entity kind ‖ entity id ‖ sorted head ids), the same on
+  every device.
+- **Provisional head** for registers and reports = the head with the greatest revision id in byte
+  order (deterministic; no sender-chosen clock). It is marked conflicted, and totals that include it
+  are flagged unresolved (R-16).
+- **Resolution** = a new revision whose `parents` are **all** current heads (keep one, keep another,
+  or edit), synced like any change. Concurrent resolutions are themselves concurrent heads → a new
+  conflict with a new identity.
+- **Deletes** are tombstone revisions; delete vs concurrent edit is a conflict.
+- **Validation happens twice, with one function** (per-commodity balance; referenced accounts and
+  commodities exist; bounds), used for local writes, ingest, resolutions and seed install:
+  1. **Against the revision's authorship basis** — the state the author had: the seed, records within
+     the basis, and the author's own earlier revisions. Not the state when the batch was sealed: a
+     posting written offline before the device ingested a concurrent account deletion is valid. A
+     revision invalid against its basis is
+     malformed — a bug or a compromised device holding VK — and its batch is **quarantined**: kept in
+     the inbox, the producer's frontier doesn't advance, sync pauses for dependants with a clear
+     message, rescue as in §11. Nothing is dropped silently.
+  2. **Against the resulting projection.** Violations that only arise from *concurrency* — a posting
+     to an account deleted concurrently, two accounts renamed to the same name — are not errors: the
+     projection keeps the data and raises a flagged conflict.
+- **Account names.** Identity is the account id; a rename is a field edit. Reprojection after any
+  account change atomically recomputes every account whose old or new full name is involved, setting
+  or clearing **collision** flags; the active-name unique index covers only unflagged rows. Local
+  writes check names against *all* active rows, flagged or not. The user resolves a collision by
+  renaming (merging accounts is deferred). Hierarchy comes from colon-separated names, so cycles
+  can't occur.
+- **Accounts and postings.** Deleting an account that postings reference is refused locally;
+  concurrently it projects as archived and flagged. A posting concurrent with an archive is kept and
+  flagged.
+- **Order independence** is a test gate: collision create/resolve and delete/posting, each in both
+  delivery orders, must end in the same projection — including a posting authored offline and sealed
+  after its device ingested a concurrent deletion of the account, and a posting whose account was
+  created and published under the author's previous producer id (a reference straddling rotation).
+
+### 14. Move to a new vault (compromise recovery and publishing a restore)
+
+Replacement is a **snapshot** operation, resumable from a replacement record persisted locally at
+the start. Rust copies a verified ledger store-to-store into a new vault: new VK, `vault_id`, slots
+(new recovery key; master password re-entered or changed), `local_instance_id` and producer id. The
+**registry CAS in step 5 is the single commit point**; before it, the old vault remains the active
+one.
+
+**Snapshot source and authorization.**
+
+- From an **enrolled device** (compromise recovery), the source is its own store after fetching and
+  applying everything in the old zone; it is already authorized for the old vault.
+- From a **detached restore** with **no remote vault** in the account, there is nothing to replace:
+  the copy is moved to a new vault and seeded normally (§12) — no old zone, key or registry claim.
+- From a **detached restore** while an **active vault exists**, the source is the detached package
+  only; it never attaches to the old zone. Writing `replacing` or `Retired` needs the active vault's
+  key, so the user must first authorize to that vault (master password or recovery key, verified
+  against its CloudKit header per §6). The old zone is inspected for its per-producer frontier, and
+  the user confirms that changes published there after the backup won't be in the new vault.
+
+With sync on:
+
+1. Conditionally update the registry to `{old vault_id, state: replacing, operation_id}`, sealed with
+   the old seed key so old peers can verify it. `operation_id` is 16 random bytes identifying this
+   replacement; commit and cancel are conditional on the exact claim (record change tag **and**
+   `operation_id`). Peers that see it stop uploading to the old zone, keep new changes
+   pending, and show "Another device is replacing this vault". `Replacing` is not terminal: any
+   enrolled device can cancel that exact claim (conditional update back to `active`), and a cancelled
+   or abandoned replacement leaves the old vault active. A device whose claim was cancelled while it
+   was offline finds a different registry state on its next read and abandons its operation without
+   cleanup.
+2. Take the snapshot from the source above and record the old zone's per-producer frontier.
+3. Seed the new zone from the snapshot (§12 replacement variant: parts, descriptor and the new
+   header's Keychain item staged and verified; no activation).
+4. Re-check the old zone: records beyond the recorded frontier mean a peer published during the
+   switch. They're listed, and the user decides whether to restart from step 2 or continue without
+   them.
+5. **Commit:** conditionally update the registry, on the exact claim, to
+   `{new vault_id, state: active, seed_id: new}`. **No cleanup follows an ambiguous result** (timeout,
+   network loss): both zones are kept until a verified registry read establishes the outcome. If the
+   read shows the new vault, the commit happened; if it shows this exact claim still `replacing`, the
+   commit can be retried or cancelled; anything else means the claim's outcome is unknown, because the
+   registry only proves what is active *now* (A→B may have committed and then been replaced by B→C).
+   Once a commit has been **attempted**, the new zone is never deleted automatically: it is kept
+   (and listed to the user) unless there is durable proof it never committed — a definite rejection of
+   the CAS by CloudKit. The commit-attempt marker is persisted locally **before** the CAS is sent, and a
+   rejected *retry* is not proof that an earlier timed-out attempt failed. Without an attempted commit, a cancelled or lost claim may delete its own
+   unactivated zone. In every case the vault the registry names stays active.
+6. After the commit, save the `Retired` notice in the old zone (sealed with the old key: successor
+   `vault_id` and the snapshot frontier) so old peers can verify the replacement without the new
+   key. A crash between steps 5 and 6 resumes at step 6; peers already treat a registry naming
+   another vault as replaced.
+
+Old peers that see the registry naming another vault, or a verified `Retired` notice **after** that
+registry change, go to `Replaced`: they stop syncing, keep their old vault as a detached copy so
+pending or later changes aren't lost, and offer to join the successor as a new, empty enrollment, or
+to export those changes. The new vault is an ordinary `active` vault; clean devices join it normally
+(§12).
+
+The old zone is **never deleted automatically** — only on explicit user action, with a warning that
+names any device whose changes postdate the snapshot. The old VK is never used again but can't be
+revoked from copies made before. Fallback if this isn't ready: encrypted backup → restore →
+export/import (documented). Tests include a stale peer uploading during replacement, a failed commit
+CAS, a commit that succeeds server-side but returns a timeout, the same timeout followed by a second
+replacement (A→B→C) before the first device reconnects, cancel-and-restart while the first
+device is offline, a crash immediately after a successful commit, and a crash at every other step.
+
+### 15. Version safety
+
+An unknown `env_version`, `kind`, or a `schema_version` newer than this build keeps the record in the
+inbox, pauses sync, and shows "Update ldgr to keep syncing". Local data stays intact; later records
+from that producer wait behind it (§11).
+
+### 16. Enrollment state machine
+
+Rust owns the decisions; Swift feeds observations (account status, zone list, registry, `Header`,
+Keychain items) and performs side effects.
+
+```text
+SyncOff (incl. detached restores: enabling sync offers §14 instead)
+ └─ enable → CheckingAccount
+      ├─ no iCloud account / restricted ─────────────────────────────→ AccountUnavailable
+      ├─ account differs from the enrolled one ──────────────────────→ AccountChanged (no upload, no delete)
+      ├─ registry absent & no vault zones ────────────────────────────→ Seeding → Enrolled
+      ├─ registry missing/corrupt/stale & vault zones exist ─────────→ NeedsRepair
+      ├─ registry preparing (other device) ──────────────────────────→ WaitingForSeed
+      ├─ registry preparing (this vault) ────────────────────────────→ Seeding (resume)
+      ├─ registry active = this vault & enrolled ────────────────────→ Enrolled
+      ├─ registry active & local vault empty
+      │     → AwaitingHeader ("hasn't synced") → AwaitingCredential (password | recovery key)
+      │     → Adopting [header ✓ parts ✓ built ✓ validated ✓ swapped ✓ key ✓] → Enrolled
+      ├─ registry active = other vault & local vault populated ─────→ RefusedDifferentVault
+      └─ records without Header, id mismatch, fork ──────────────────→ PausedIntegrity
+      ├─ registry replacing (other device) ─────────────────────────→ PausedReplacing (cancelable)
+      ├─ registry replacing (this device) ───────────────────────────→ Replacing (resume §14)
+      ├─ registry active = other vault & this vault was enrolled ───→ Replaced (§14)
+Enrolled ⇄ PausedVersion | PausedIntegrity | Quarantined | AccountChanged | Replaced (§14)
+```
+
+A missing Keychain item never means "new vault".
+
+### 17. FFI and Swift split
+
+- **Rust:** header encode/decode, slots, manifest, KDF and policy, envelopes, producers, outbox,
+  inbox, ordering, seed build/verify/install, revisions, projection, conflicts, validation, the
+  enrollment state machine, §14.
+- **Swift:** Keychain items and access control, CloudKit (zones, records, change tokens, CAS saves),
+  `LAContext`, file protection and backup exclusion, staging directories, background-task
+  assertions.
+- **Across the FFI for sync:** record names and envelope bytes only; plaintext never crosses for
+  sync. The store actor (N-11) owns cancellation and key clearing on lock.
+
+### 18. What Apple can observe
+
+CloudKit and iCloud Keychain see: the zone names (vault ids); record names (producer ids, sequence
+numbers, seed id, part numbers and count); the envelope's authenticated header fields, including
+**dependency lists** (which producers' sequence numbers a batch builds on), `schema_version` and
+`key_epoch`; record counts; **padded** sizes (bucket); timing; Keychain item names (vault id, commit
+ids); the registry pointer; and the iCloud account. They don't see amounts, payees, account names,
+commodities, exact plaintext lengths, keys or credentials. The wrapped password slot is in iCloud
+Keychain (end-to-end encrypted by Apple) and on devices; offline guessing against it needs that
+material plus the Argon2id cost (§4). The threat model and privacy inventory are updated in #384.
+
+### 19. Freeze criteria
+
+The formats in §§2, 3, 9, 10 and 13 freeze (ADR-012 D-14) when all of these pass:
+
+1. **Vectors** for header v2 (complete and recovery-only), slots, manifest, every derived key and the
+   record envelope, generated and checked in CI.
+2. **Convergence fixtures** (R-15/R-16) in both delivery orders, plus: lost change token, ambiguous
+   save, continuity loss with pending edits (reseal keeps revision ids and parents), a copied install
+   racing the continuity check (create-only refusal), a consumer waiting on a quarantined predecessor,
+   an offline posting sealed after a concurrent account deletion, a reference straddling rotation, an
+   edit during seed preparation, a crash after a seed part save and after the descriptor save,
+   a stale peer uploading during replacement, CAS race
+   and delete-before-save on a header change, `header.pending` recovery in each outcome, concurrent
+   seed, registry missing/stale/repair, interrupted adoption at every step, collision and
+   delete/posting order independence, and §14.
+3. **Signed two-device runs** on the owner's iPhone and Mac: seed, join, offline edits on both,
+   password change propagating, recovery-key-only recovery with iCloud Keychain unavailable
+   (relaunch, backup and offline restore with the recovery key, all while Keychain is unavailable;
+   then setting a new password once it returns), iCloud sign-out, lock during a write.
+4. **Measurements:** the Argon2id floor (§4), and replay time and storage on an import-heavy 10-year
+   fixture (N-09) with the full revision log and a single seed.
+
+## Consequences
+
+**Positive:**
+
+- Every sync record is bound to its vault, producer, sequence and name; reordering, duplicates,
+  retries and lost tokens can't lose or double-apply data, and observed gaps are never skipped.
+- Concurrent edits are detected from revision history, projection is order-independent, and
+  resolutions converge across devices.
+- Enrolled devices can't be rolled back to old headers, header changes have one exact commit point,
+  and recovery with the recovery key works from CloudKit alone.
+
+**Negative:**
+
+- Much more machinery than v1: revision log, projection, inbox, outbox, registry, staged adoption.
+- Header changes need connectivity when sync is on; a recovery-only device can't use the master
+  password until the complete header arrives or a new password is set.
+- A device wiped before uploading loses its unpublished changes; a missing published record pauses
+  dependants until rescued.
+- No VK rotation; compromise recovery means moving to a new vault.
+- The revision log grows without pruning in the alpha.
+
+**Neutral:**
+
+- The dormant server path can adopt the v2 envelope later (ADR-008 and ADR-011 stay valid).
+- Budget and Goal entity kinds remain for dormant clients.
+
+## Alternatives considered
+
+- **Keep v1 and wrap it:** rejected — constant-AAD wraps and batches can't be bound after the fact.
+- **CloudKit `encryptedValues`:** rejected — depends on iCloud Keychain material and can block
+  recovery with the recovery key alone.
+- **Vector clocks only:** rejected — no causal delivery and no ancestry, the root of the stale-drop
+  bug.
+- **Lamport-ordered provisional heads:** rejected — the clock is sender-chosen; revision-id order is
+  deterministic and can't be skewed.
+- **Last-writer-wins:** rejected by ADR-003 and ADR-012 D-08 for accounting data.
+- **Raw VK in iCloud Keychain (brega/toku "Model A"):** rejected by the owner (ADR-012 D-05).
+- **Periodic checkpoints and pruning:** deferred past the alpha; one seed and a full log are simpler
+  to reason about at alpha volume.

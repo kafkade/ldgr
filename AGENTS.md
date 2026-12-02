@@ -75,8 +75,9 @@ VK → HKDF("ldgr-sqlcipher-key-v1") → SQLCipher database key
 
 - All key types implement `Zeroize`/`ZeroizeOnDrop`; `Debug` impls redact secrets.
 - Domain separation via AAD tags (`"ldgr-vault-wrap-v1"`, `"ldgr-item-wrap-v1"`,
-  `"ldgr-recovery-wrap-v1"`). The alpha protocol (ADR-013) will bind sync records to vault, key
-  epoch, producer and sequence — don't add new constant-AAD formats.
+  `"ldgr-recovery-wrap-v1"`). The alpha protocol ([ADR-013](docs/adr/013-alpha-vault-key-custody-and-cloudkit-sync.md),
+  proposed) binds sync records to vault, key epoch, producer and sequence — don't add new
+  constant-AAD formats.
 - Size-bucket padding before encryption (512 B / 2 KB / 8 KB / 32 KB).
 - Apple key custody (ADR-012 D-05): device-only biometric Keychain item for daily unlock; only the
   *wrapped* header may sync through iCloud Keychain; the password-wrapped slot never goes to
