@@ -268,7 +268,10 @@ mod tests {
         let padded = pad_to_bucket(b"");
         assert_eq!(padded.len(), 512);
         let unpadded = unpad(&padded).unwrap();
-        assert!(unpadded.is_empty());
+        assert!(
+            unpadded.is_empty(),
+            "expected `unpadded` to be empty: {unpadded:?}"
+        );
     }
 
     #[test]
@@ -323,7 +326,10 @@ mod tests {
         let vk = VaultKey::generate();
         let envelope = encrypt_item(&vk, b"").unwrap();
         let decrypted = decrypt_item(&vk, &envelope).unwrap();
-        assert!(decrypted.is_empty());
+        assert!(
+            decrypted.is_empty(),
+            "expected `decrypted` to be empty: {decrypted:?}"
+        );
     }
 
     #[test]

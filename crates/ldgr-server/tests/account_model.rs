@@ -456,7 +456,7 @@ async fn migration_upgrades_legacy_db_with_defaults_and_preserves_auth() {
     // 4. The legacy account still authenticates through the real handshake.
     let h = Harness::from_parts(db, base_config());
     let token = h.login("legacy", b"legacy-pw").await.expect("legacy login");
-    assert!(!token.is_empty());
+    assert!(!token.is_empty(), "expected `token` to be non-empty");
 
     // 5. Re-opening the already-migrated DB is idempotent (no errors).
     drop(h);

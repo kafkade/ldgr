@@ -709,7 +709,7 @@ mod tests {
         let conn = setup();
         let p = create_price(&conn, &sample_price()).unwrap();
 
-        assert!(!p.id.is_empty());
+        assert!(!p.id.is_empty(), "expected `p.id` to be non-empty");
         assert_eq!(p.commodity, "AAPL");
         assert_eq!(p.currency, "USD");
         assert_eq!(p.price, Decimal::new(18550, 2));
@@ -784,11 +784,8 @@ mod tests {
     #[test]
     fn list_prices_empty() {
         let conn = setup();
-        assert!(
-            list_prices(&conn, &ListOptions::default())
-                .unwrap()
-                .is_empty()
-        );
+        let prices = list_prices(&conn, &ListOptions::default()).unwrap();
+        assert!(prices.is_empty(), "expected no prices: {prices:?}");
     }
 
     #[test]
@@ -921,11 +918,8 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            list_prices(&conn, &ListOptions::default())
-                .unwrap()
-                .is_empty()
-        );
+        let prices = list_prices(&conn, &ListOptions::default()).unwrap();
+        assert!(prices.is_empty(), "expected no prices: {prices:?}");
 
         // Visible with include_deleted, version bumped, deleted flag set.
         let opts = ListOptions {

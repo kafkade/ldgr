@@ -102,12 +102,8 @@ impl FfiHttpSender for RouterSender {
         // Rebuild the router against the shared state so token/session/blob
         // state persists between calls.
         let router = api::router(self.state.clone());
-        let resp = router
-            .oneshot(req)
-            .await
-            .map_err(|e| FfiSyncError::Transport {
-                message: e.to_string(),
-            })?;
+        // The router's error type is `Infallible`.
+        let Ok(resp) = router.oneshot(req).await;
 
         let status = resp.status().as_u16();
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -243,8 +239,14 @@ async fn ffi_single_secret_full_round_trip() {
         .export_pending_batch()
         .expect("export pending batch")
         .expect("device A has pending events to export");
-    assert!(!exported.ciphertext.is_empty());
-    assert!(!exported.event_ids.is_empty());
+    assert!(
+        !exported.ciphertext.is_empty(),
+        "expected `exported.ciphertext` to be non-empty"
+    );
+    assert!(
+        !exported.event_ids.is_empty(),
+        "expected `exported.event_ids` to be non-empty"
+    );
 
     let put = c
         .put_batch(
