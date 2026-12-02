@@ -3,7 +3,8 @@
 **Status**: Accepted  
 **Date**: 2026-07-27  
 **Decision makers**: @kafkade  
-**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — on Apple, daily unlock uses a device-only biometric Keychain item and the wrapped header syncs via iCloud Keychain; watchOS is dormant; SQLCipher via CommonCrypto is evaluated.
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — on Apple, daily unlock uses a device-only biometric Keychain item and the wrapped header syncs via iCloud Keychain; watchOS is dormant; SQLCipher via CommonCrypto is evaluated.  
+**Amended by**: [ADR-013](013-alpha-vault-key-custody-and-cloudkit-sync.md) (proposed) — the database key is derived with the vault id as salt (`ldgr/v2/sqlcipher`).
 
 ## Context
 
