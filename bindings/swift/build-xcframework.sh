@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # build-xcframework.sh — Build XCFramework for Apple platforms from the ldgr-ffi Rust crate.
 #
-# Produces slices for: iOS (device), iOS simulator (arm64+x86_64), macOS (arm64+x86_64),
-# watchOS (device), and watchOS simulator (arm64).
+# Produces slices for: iOS (device), iOS simulator (arm64+x86_64) and macOS
+# (arm64+x86_64), for iOS 26 / macOS 26. SQLCipher uses Apple's CommonCrypto
+# (docs/validations/apple-xcframework-sqlcipher.md). watchOS is dormant (ADR-012).
 #
 # Prerequisites:
-#   - Xcode (with iOS, macOS and watchOS SDKs)
+#   - Xcode 26 or later (iOS and macOS SDKs)
 #   - Rust targets: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios \
-#                                     aarch64-apple-darwin x86_64-apple-darwin \
-#                                     aarch64-apple-watchos aarch64-apple-watchos-sim
+#                                     aarch64-apple-darwin x86_64-apple-darwin
 #   - uniffi-bindgen workspace crate (crates/uniffi-bindgen)
 #
 # Usage:
@@ -42,19 +42,26 @@ if [[ -n "${LDGR_FFI_FEATURES:-}" ]]; then
 fi
 
 # ── Deployment targets ──────────────────────────────────────────────────────────
-# Pin a minimum OS version for every Apple slice. This is REQUIRED now that
-# ldgr-ffi links SQLCipher's vendored OpenSSL (issues #295/#315): those C objects
-# are built for the host SDK and reference `___chkstk_darwin`, a libSystem
-# stack-probe symbol that only exists from iOS 12 / watchOS 5 onward. Without an
-# explicit target, cargo/rustc default to the ancient iOS 10.0 baseline, where
-# that symbol is undefined and the link fails ("Undefined symbols:
-# ___chkstk_darwin"). These values match the minimums declared in Package.swift
-# so the framework links against the same floor the Swift package advertises, and
-# each is overridable via `${VAR:-default}`. Each `cargo build --target` reads the
-# env var matching its platform at link time.
-export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
-export WATCHOS_DEPLOYMENT_TARGET="${WATCHOS_DEPLOYMENT_TARGET:-10.0}"
+# Must match Package.swift and apps/ios/project.yml. The C objects (SQLCipher) are
+# compiled against these too; without them cc defaults to an ancient baseline.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-26.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}"
+
+# ── SQLCipher backend ───────────────────────────────────────────────────────────
+# libsqlite3-sys selects CommonCrypto only when no OpenSSL location is configured
+# and SQLite is bundled. Clear everything that could switch the shipped build to
+# OpenSSL, a system SQLite or different SQLCipher defines.
+# NUL-delimited so a continuation line of a multi-line value can't look like a name.
+while IFS= read -r -d '' entry; do
+    name="${entry%%=*}"
+    case "$name" in
+        OPENSSL_DIR|OPENSSL_LIB_DIR|OPENSSL_INCLUDE_DIR|OPENSSL_STATIC|\
+        *_OPENSSL_DIR|*_OPENSSL_LIB_DIR|*_OPENSSL_INCLUDE_DIR|\
+        LIBSQLITE3_SYS_*|SQLCIPHER_*|LIBSQLITE3_FLAGS)
+            echo "▸ Unsetting $name for a deterministic CommonCrypto SQLCipher build"
+            unset "$name" ;;
+    esac
+done < <(/usr/bin/env -0)
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║  ldgr — Building XCFramework ($PROFILE)         ║"
@@ -71,8 +78,6 @@ RUST_TARGETS=(
     x86_64-apple-ios
     aarch64-apple-darwin
     x86_64-apple-darwin
-    aarch64-apple-watchos
-    aarch64-apple-watchos-sim
 )
 if command -v rustup >/dev/null 2>&1; then
     echo "▸ Ensuring Rust targets are installed…"
@@ -96,22 +101,14 @@ cargo build -p ldgr-ffi --target aarch64-apple-darwin $CARGO_FLAGS
 echo "▸ Building for x86_64-apple-darwin (macOS Intel)…"
 cargo build -p ldgr-ffi --target x86_64-apple-darwin $CARGO_FLAGS
 
-echo "▸ Building for aarch64-apple-watchos (watchOS device)…"
-cargo build -p ldgr-ffi --target aarch64-apple-watchos $CARGO_FLAGS
-
-echo "▸ Building for aarch64-apple-watchos-sim (watchOS simulator)…"
-cargo build -p ldgr-ffi --target aarch64-apple-watchos-sim $CARGO_FLAGS
 
 DEVICE_LIB="$REPO_ROOT/target/aarch64-apple-ios/$PROFILE/libldgr_ffi.a"
 SIM_ARM_LIB="$REPO_ROOT/target/aarch64-apple-ios-sim/$PROFILE/libldgr_ffi.a"
 SIM_X86_LIB="$REPO_ROOT/target/x86_64-apple-ios/$PROFILE/libldgr_ffi.a"
 MAC_ARM_LIB="$REPO_ROOT/target/aarch64-apple-darwin/$PROFILE/libldgr_ffi.a"
 MAC_X86_LIB="$REPO_ROOT/target/x86_64-apple-darwin/$PROFILE/libldgr_ffi.a"
-WATCH_LIB="$REPO_ROOT/target/aarch64-apple-watchos/$PROFILE/libldgr_ffi.a"
-WATCH_SIM_LIB="$REPO_ROOT/target/aarch64-apple-watchos-sim/$PROFILE/libldgr_ffi.a"
 
-for lib in "$DEVICE_LIB" "$SIM_ARM_LIB" "$SIM_X86_LIB" "$MAC_ARM_LIB" "$MAC_X86_LIB" \
-           "$WATCH_LIB" "$WATCH_SIM_LIB"; do
+for lib in "$DEVICE_LIB" "$SIM_ARM_LIB" "$SIM_X86_LIB" "$MAC_ARM_LIB" "$MAC_X86_LIB"; do
     if [[ ! -f "$lib" ]]; then
         echo "ERROR: Expected library not found: $lib"
         exit 1
@@ -170,23 +167,17 @@ rm -rf "$OUT_DIR/ldgr_ffiFFI.xcframework"
 DEVICE_HEADERS="$OUT_DIR/headers-device"
 SIM_HEADERS="$OUT_DIR/headers-sim"
 MAC_HEADERS="$OUT_DIR/headers-macos"
-WATCH_HEADERS="$OUT_DIR/headers-watchos"
-WATCH_SIM_HEADERS="$OUT_DIR/headers-watchos-sim"
-rm -rf "$DEVICE_HEADERS" "$SIM_HEADERS" "$MAC_HEADERS" "$WATCH_HEADERS" "$WATCH_SIM_HEADERS"
-mkdir -p "$DEVICE_HEADERS" "$SIM_HEADERS" "$MAC_HEADERS" "$WATCH_HEADERS" "$WATCH_SIM_HEADERS"
+rm -rf "$DEVICE_HEADERS" "$SIM_HEADERS" "$MAC_HEADERS"
+mkdir -p "$DEVICE_HEADERS" "$SIM_HEADERS" "$MAC_HEADERS"
 
 if [[ -n "${HEADER:-}" && -f "$HEADER" ]]; then
     cp "$HEADER" "$DEVICE_HEADERS/"
     cp "$HEADER" "$SIM_HEADERS/"
     cp "$HEADER" "$MAC_HEADERS/"
-    cp "$HEADER" "$WATCH_HEADERS/"
-    cp "$HEADER" "$WATCH_SIM_HEADERS/"
     if [[ -n "${MODULEMAP:-}" && -f "$MODULEMAP" ]]; then
         cp "$MODULEMAP" "$DEVICE_HEADERS/module.modulemap"
         cp "$MODULEMAP" "$SIM_HEADERS/module.modulemap"
         cp "$MODULEMAP" "$MAC_HEADERS/module.modulemap"
-        cp "$MODULEMAP" "$WATCH_HEADERS/module.modulemap"
-        cp "$MODULEMAP" "$WATCH_SIM_HEADERS/module.modulemap"
     fi
 fi
 
@@ -197,14 +188,10 @@ xcodebuild -create-xcframework \
     -headers "$SIM_HEADERS" \
     -library "$MAC_LIB" \
     -headers "$MAC_HEADERS" \
-    -library "$WATCH_LIB" \
-    -headers "$WATCH_HEADERS" \
-    -library "$WATCH_SIM_LIB" \
-    -headers "$WATCH_SIM_HEADERS" \
     -output "$OUT_DIR/ldgr_ffiFFI.xcframework"
 
 # Clean up temp dirs
-rm -rf "$DEVICE_HEADERS" "$SIM_HEADERS" "$MAC_HEADERS" "$WATCH_HEADERS" "$WATCH_SIM_HEADERS"
+rm -rf "$DEVICE_HEADERS" "$SIM_HEADERS" "$MAC_HEADERS"
 
 echo ""
 echo "✓ XCFramework built: $OUT_DIR/ldgr_ffiFFI.xcframework"

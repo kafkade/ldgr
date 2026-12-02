@@ -111,4 +111,18 @@ final class LdgrSwiftTests: XCTestCase {
         // A freshly created (already encrypted) vault does not need migration.
         XCTAssertFalse(try client.needsMigration())
     }
+
+    /// The shipped XCFramework must use SQLCipher's CommonCrypto provider
+    /// (docs/validations/apple-xcframework-sqlcipher.md), not OpenSSL.
+    func testStoreUsesCommonCrypto() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let client = try LdgrClient(path: tmpDir.path)
+        _ = try await client.createVault(password: "test123", name: "Provider Check")
+        XCTAssertEqual(try client.storageCipherProvider(), "commoncrypto")
+        client.close()
+    }
 }

@@ -27,7 +27,7 @@ use ldgr_core::storage::journal_import;
 use ldgr_core::storage::schema;
 use ldgr_core::storage::sync as sync_storage;
 use ldgr_core::storage::transactions::{self, NewPosting, NewTransaction, TransactionStatus};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use zeroize::Zeroizing;
 
 uniffi::include_scaffolding!("ldgr");
@@ -240,16 +240,84 @@ fn open_encrypted_db(
     session_key: &[u8; 32],
 ) -> Result<Connection, LdgrError> {
     let conn = Connection::open(path)?;
+    ensure_sqlcipher(&conn)?;
     let db_key = derive_db_key(session_key)?;
     let pragma = db_key.to_pragma_hex();
     let stmt = Zeroizing::new(format!("PRAGMA key = \"{}\";", pragma.as_str()));
-    conn.execute_batch(&stmt)?;
+    // Fixed message: the raw error could include the statement, i.e. the key.
+    conn.execute_batch(&stmt)
+        .map_err(|_| LdgrError::StorageError("failed to key the encrypted working store".into()))?;
+    ensure_keyed(&conn, "main")?;
     // Force a page read so a wrong key (or an unmigrated plaintext store) fails
     // now with a clear error rather than at the first query.
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
         r.get::<_, i64>(0)
     })?;
     Ok(conn)
+}
+
+/// Refuse to continue unless the linked `SQLite` is `SQLCipher`.
+///
+/// Plain `SQLite` (for example the system `libsqlite3` linked into an app by
+/// mistake) answers `PRAGMA cipher_version` with no row and silently ignores
+/// `PRAGMA key`, which would write the ledger in plaintext.
+fn ensure_sqlcipher(conn: &Connection) -> Result<(), LdgrError> {
+    let version: Option<String> = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .optional()
+        .map_err(probe_failed)?;
+    match version {
+        Some(v) if !v.is_empty() => Ok(()),
+        _ => Err(sqlcipher_inactive()),
+    }
+}
+
+fn sqlcipher_inactive() -> LdgrError {
+    LdgrError::StorageError(
+        "SQLCipher is not active (another SQLite library was linked); \
+         refusing to open the working store without encryption"
+            .into(),
+    )
+}
+
+/// Verify a key is in effect for `schema` (`main` or an attached database):
+/// `SQLCipher` reports `cipher_status = 1` only when a codec context exists and
+/// has no error.
+fn ensure_keyed(conn: &Connection, schema: &str) -> Result<(), LdgrError> {
+    let status: Option<String> = conn
+        .query_row(&format!("PRAGMA {schema}.cipher_status"), [], |r| r.get(0))
+        .optional()
+        .map_err(probe_failed)?;
+    if status.as_deref() == Some("1") {
+        Ok(())
+    } else {
+        Err(not_keyed())
+    }
+}
+
+/// A probe query itself failed (I/O, corruption…). Reported separately from
+/// "inactive"/"not keyed"; the `SQLite` result code is safe to include, the
+/// message isn't needed (these statements carry no key material anyway).
+fn probe_failed(e: rusqlite::Error) -> LdgrError {
+    let code = e
+        .sqlite_error_code()
+        .map_or_else(|| "unknown".to_string(), |c| format!("{c:?}"));
+    LdgrError::StorageError(format!(
+        "could not check the working store's encryption ({code})"
+    ))
+}
+
+fn not_keyed() -> LdgrError {
+    LdgrError::StorageError("the encrypted working store is not keyed; refusing to continue".into())
+}
+
+/// Remove a store this call created (and its journal files) after a failure.
+fn remove_store_files(db_path: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut p = db_path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(std::path::PathBuf::from(p));
+    }
 }
 
 pub struct LdgrVault {
@@ -281,8 +349,11 @@ impl LdgrVault {
     /// Returns the recovery key as a human-readable string.
     /// The caller MUST present this to the user — it cannot be retrieved later.
     pub fn create_vault(&self, password: String, name: String) -> Result<String, LdgrError> {
-        // Ensure directory exists
         std::fs::create_dir_all(&self.vault_dir)?;
+
+        // Serialize creation across handles and processes. The lock is released
+        // when `_lock` drops (also on error).
+        let _lock = CreationLock::acquire(&self.vault_dir)?;
 
         if self.vault_path.exists() {
             return Err(LdgrError::Conflict(
@@ -290,18 +361,79 @@ impl LdgrVault {
             ));
         }
 
+        // Files of an interrupted creation are identified by the pending marker,
+        // written before anything else. Without a header nothing can open them
+        // (the vault key was never saved), so they're safe to discard. A
+        // `vault.db` WITHOUT the marker isn't ours: fail closed, leave it alone.
+        let marker = self.vault_dir.join(".create.pending");
+        let staged_db = self.vault_dir.join("vault.db.creating");
+        if marker.exists() {
+            // The staging name stays linked until commit, so the interrupted
+            // attempt's `vault.db` (if any) is provably the same file.
+            if self.db_path.exists() {
+                if !same_file(&staged_db, &self.db_path) {
+                    return Err(LdgrError::Conflict(
+                        "a working store exists without a vault header; not overwriting it"
+                            .to_string(),
+                    ));
+                }
+                remove_store_files(&self.db_path);
+            }
+            remove_store_files(&staged_db);
+        } else if self.db_path.exists() {
+            return Err(LdgrError::Conflict(
+                "a working store exists without a vault header; not overwriting it".to_string(),
+            ));
+        }
+
         // Use mobile Argon2 params for iOS
         let (vault, recovery_key) =
             crypto::create_vault(password.as_bytes(), &name, &Argon2Params::mobile())?;
-
-        // Serialize and write vault file atomically
         let vault_bytes = serialize_vault(&vault)?;
-        atomic_write(&self.vault_path, &vault_bytes)?;
-
-        // Create and initialize the encrypted SQLite (SQLCipher) database
         let session_key = vault.export_session_key();
+
+        std::fs::write(&marker, b"")?;
+        // Undo only what this attempt provably created: the final name is removed
+        // only while it is still the same file as our staging link.
+        let abort = |e: LdgrError| {
+            if same_file(&staged_db, &self.db_path) {
+                remove_store_files(&self.db_path);
+            }
+            remove_store_files(&staged_db);
+            let _ = std::fs::remove_file(&marker);
+            e
+        };
+
+        // 1. Build and key the store under a staging name, so a build without
+        //    SQLCipher (or any failure) never leaves a vault behind.
+        remove_store_files(&staged_db);
+        open_encrypted_db(&staged_db, &session_key)
+            .and_then(|conn| schema::initialize(&conn).map_err(Into::into))
+            .map_err(abort)?;
+        // 2. Link it into place without replacing anything (the staging name stays
+        //    until commit, proving ownership), and reopen it there.
+        #[cfg(test)]
+        BEFORE_STORE_PUBLISH.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(&self.db_path);
+            }
+        });
+        let conn = publish_store(&staged_db, &self.db_path)
+            .and_then(|()| open_encrypted_db(&self.db_path, &session_key))
+            .map_err(abort)?;
+        // 3. Publish the header LAST: once it exists, the vault is complete, so an
+        //    unlock that sees the header always finds the finished store.
+        if let Err(e) = publish_new_file(&self.vault_path, &vault_bytes) {
+            drop(conn);
+            return Err(abort(e));
+        }
+        // The vault is complete. Drop the staging link with the store closed:
+        // Windows can't delete a link to a file SQLite holds open. If reopening
+        // fails now, the vault is intact and can simply be unlocked.
+        drop(conn);
+        let _ = std::fs::remove_file(&staged_db);
+        let _ = std::fs::remove_file(&marker);
         let conn = open_encrypted_db(&self.db_path, &session_key)?;
-        schema::initialize(&conn)?;
 
         let recovery_string = encode_recovery_key(&recovery_key);
 
@@ -485,6 +617,19 @@ impl LdgrVault {
         match &*state {
             VaultState::Locked => Err(LdgrError::VaultLocked),
             VaultState::Unlocked { vault, .. } => Ok(vault.metadata().name.clone()),
+        }
+    }
+
+    /// The `SQLCipher` crypto provider of the open working store (for example
+    /// `commoncrypto` on Apple). Diagnostic only; lets tests prove which backend
+    /// the shipped build uses.
+    pub fn storage_cipher_provider(&self) -> Result<String, LdgrError> {
+        let state = self.state.lock().expect("mutex poisoned");
+        match &*state {
+            VaultState::Locked => Err(LdgrError::VaultLocked),
+            VaultState::Unlocked { conn, .. } => conn
+                .query_row("PRAGMA cipher_provider", [], |r| r.get(0))
+                .map_err(probe_failed),
         }
     }
 
@@ -975,11 +1120,82 @@ fn to_ffi_transaction(txn: transactions::Transaction) -> FfiTransaction {
 }
 
 /// Write data atomically via temp file + rename.
-fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<(), LdgrError> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)?;
+/// Write `data` to `path` atomically, failing if `path` already exists.
+///
+/// Writes a uniquely named, synced temp file, then hard-links it into place
+/// (which, unlike `rename`, never replaces an existing file) and removes the temp
+/// name. Readers see either no file or the complete one.
+fn publish_new_file(path: &std::path::Path, data: &[u8]) -> Result<(), LdgrError> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::now_v7().simple()));
+    let result = (|| -> Result<(), LdgrError> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(LdgrError::Conflict(
+                "vault already exists at this path".to_string(),
+            )),
+            Err(e) => Err(e.into()),
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
+/// Link a closed, staged store to `dest` without replacing an existing file.
+fn publish_store(staged: &std::path::Path, dest: &std::path::Path) -> Result<(), LdgrError> {
+    match std::fs::hard_link(staged, dest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(LdgrError::Conflict(
+                "a working store already exists at this path".to_string(),
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    }
     Ok(())
+}
+
+/// Whether `a` and `b` both exist and are the same file (OS file identity, not
+/// contents). Fails closed: any error means "not provably the same".
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+#[cfg(test)]
+type PublishHook = Box<dyn Fn(&std::path::Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook run just before the store is linked into place.
+    static BEFORE_STORE_PUBLISH: std::cell::RefCell<Option<PublishHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Exclusive, cross-process lock on vault creation in one directory.
+struct CreationLock(std::fs::File);
+
+impl CreationLock {
+    fn acquire(dir: &std::path::Path) -> Result<Self, LdgrError> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".create.lock"))?;
+        file.lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for CreationLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 // ── Storage → Accounting Type Conversion ───────────────────────────────────────
@@ -1470,6 +1686,232 @@ mod tests {
 
     fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn sqlcipher_is_linked_and_keyed() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_encrypted_db(&dir.path().join("vault.db"), &[7u8; 32]).unwrap();
+        ensure_sqlcipher(&conn).unwrap();
+        ensure_keyed(&conn, "main").unwrap();
+        let provider: String = conn
+            .query_row("PRAGMA cipher_provider", [], |r| r.get(0))
+            .unwrap();
+        // Shipped Apple builds (`-p ldgr-ffi`) use CommonCrypto; elsewhere, or in
+        // whole-workspace builds unified with ldgr-cli, vendored OpenSSL.
+        if cfg!(target_vendor = "apple") {
+            assert!(
+                provider == "commoncrypto" || provider == "openssl",
+                "unexpected provider {provider}"
+            );
+        } else {
+            assert_eq!(provider, "openssl");
+        }
+    }
+
+    #[test]
+    fn unkeyed_connection_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("plain.db")).unwrap();
+        ensure_sqlcipher(&conn).unwrap();
+        assert!(matches!(
+            ensure_keyed(&conn, "main"),
+            Err(LdgrError::StorageError(_))
+        ));
+    }
+
+    #[test]
+    fn failed_store_creation_leaves_no_vault_header() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at the staging path makes the store build fail.
+        std::fs::create_dir(dir.path().join("vault.db.creating")).unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
+        assert!(
+            vault
+                .create_vault("pw".to_string(), "Ledger".to_string())
+                .is_err()
+        );
+        assert!(!dir.path().join("vault.ldgr").exists());
+        assert!(!dir.path().join("vault.db").exists());
+
+        // Once the obstacle is gone, a retry succeeds.
+        std::fs::remove_dir(dir.path().join("vault.db.creating")).unwrap();
+        vault
+            .create_vault("pw".to_string(), "Ledger".to_string())
+            .unwrap();
+        assert!(dir.path().join("vault.ldgr").exists());
+        assert!(!dir.path().join("vault.db.creating").exists());
+        assert!(!dir.path().join(".create.pending").exists());
+        // The vault stays usable through the reopened connection.
+        vault
+            .add_account("Assets:Cash".to_string(), "asset".to_string(), None)
+            .unwrap();
+    }
+
+    #[test]
+    fn marker_with_a_different_store_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".create.pending"), b"").unwrap();
+        std::fs::write(dir.path().join("vault.db.creating"), b"ours").unwrap();
+        std::fs::write(dir.path().join("vault.db"), b"theirs").unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
+        let err = vault
+            .create_vault("pw".to_string(), "Ledger".to_string())
+            .unwrap_err();
+        assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join("vault.db")).unwrap(),
+            b"theirs"
+        );
+    }
+
+    #[test]
+    fn byte_identical_copy_is_not_treated_as_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        // A marker plus an independent copy with identical bytes is not proof of
+        // ownership; only the same file (a hard link) is.
+        std::fs::write(dir.path().join(".create.pending"), b"").unwrap();
+        std::fs::write(dir.path().join("vault.db.creating"), b"same bytes").unwrap();
+        std::fs::write(dir.path().join("vault.db"), b"same bytes").unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
+        let err = vault
+            .create_vault("pw".to_string(), "Ledger".to_string())
+            .unwrap_err();
+        assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join("vault.db")).unwrap(),
+            b"same bytes"
+        );
+    }
+
+    #[test]
+    fn store_without_header_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let foreign = dir.path().join("vault.db");
+        std::fs::write(&foreign, b"someone else's data").unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
+        let err = vault
+            .create_vault("pw".to_string(), "Ledger".to_string())
+            .unwrap_err();
+        assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"someone else's data");
+        assert!(!dir.path().join("vault.ldgr").exists());
+    }
+
+    #[test]
+    fn interrupted_creation_is_recovered_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        // Simulate a crash after the store was published but before the header:
+        // marker + store present, no header.
+        std::fs::write(dir.path().join(".create.pending"), b"").unwrap();
+        std::fs::write(dir.path().join("vault.db.creating"), b"unopenable leftover").unwrap();
+        std::fs::hard_link(
+            dir.path().join("vault.db.creating"),
+            dir.path().join("vault.db"),
+        )
+        .unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
+        vault
+            .create_vault("pw".to_string(), "Ledger".to_string())
+            .unwrap();
+        vault.close();
+        assert!(!dir.path().join(".create.pending").exists());
+        assert!(!dir.path().join("vault.db.creating").exists());
+        vault.open("pw".to_string()).unwrap();
+        assert_eq!(vault.vault_name().unwrap(), "Ledger");
+    }
+
+    #[test]
+    fn foreign_store_appearing_before_publication_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        BEFORE_STORE_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|db: &std::path::Path| {
+                std::fs::write(db, b"someone else's data").unwrap();
+            }));
+        });
+        let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
+        let result = vault.create_vault("pw".to_string(), "Ledger".to_string());
+        BEFORE_STORE_PUBLISH.with(|hook| *hook.borrow_mut() = None);
+        assert!(matches!(result, Err(LdgrError::Conflict(_))), "{result:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join("vault.db")).unwrap(),
+            b"someone else's data"
+        );
+        assert!(!dir.path().join("vault.ldgr").exists());
+        assert!(!dir.path().join("vault.db.creating").exists());
+        assert!(!dir.path().join(".create.pending").exists());
+    }
+
+    #[test]
+    fn unlock_racing_creation_sees_the_finished_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        let opener = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let vault = LdgrVault::new(path).unwrap();
+                // Poll until the header appears; before that, unlock must fail
+                // without creating a store of its own.
+                loop {
+                    match vault.open("pw".to_string()) {
+                        Ok(()) => return vault,
+                        Err(LdgrError::NotFound(_)) => std::thread::yield_now(),
+                        Err(e) => panic!("unexpected error while racing creation: {e:?}"),
+                    }
+                }
+            })
+        };
+        let creator = LdgrVault::new(path).unwrap();
+        creator
+            .create_vault("pw".to_string(), "Ledger".to_string())
+            .unwrap();
+        let opened = opener.join().unwrap();
+        // Both handles use the same store: a write through one is visible to the other.
+        opened
+            .add_account(
+                "Assets:Cash".to_string(),
+                "asset".to_string(),
+                Some("USD".to_string()),
+            )
+            .unwrap();
+        let names: Vec<_> = creator
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert!(names.contains(&"Assets:Cash".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn concurrent_creation_yields_one_openable_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        let results: Vec<_> = (0..4)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let vault = LdgrVault::new(path).unwrap();
+                    vault
+                        .create_vault(format!("pw-{i}"), "Ledger".to_string())
+                        .map(|_| i)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        let winners: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(winners.len(), 1, "{results:?}");
+        for r in &results {
+            if let Err(e) = r {
+                assert!(matches!(e, LdgrError::Conflict(_)), "{e:?}");
+            }
+        }
+        // The published header and store belong together.
+        let vault = LdgrVault::new(path).unwrap();
+        vault.open(format!("pw-{}", winners[0])).unwrap();
+        assert_eq!(vault.vault_name().unwrap(), "Ledger");
     }
 
     #[test]

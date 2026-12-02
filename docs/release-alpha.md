@@ -153,7 +153,8 @@ app, release artifacts and gating CI; a `DORMANT.md` note per area; revived or r
   - CloudKit is eventually consistent and quota-limited; ordering and idempotency are the protocol's
     job (D-07).
   - Master-password strength bounds offline guessing against a copied iCloud Keychain header.
-  - SQLCipher on Apple may need the CommonCrypto backend to drop vendored OpenSSL.
+  - SQLCipher on Apple uses CommonCrypto (validated in #359,
+    [docs/validations/apple-xcframework-sqlcipher.md](validations/apple-xcframework-sqlcipher.md)).
   - Plaintext the user exports leaves ldgr's protection by design.
 
 ## Resolved decisions

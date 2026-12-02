@@ -405,6 +405,16 @@ public final class LdgrClient: @unchecked Sendable {
         }
     }
 
+    /// The SQLCipher crypto provider of the open working store (diagnostic;
+    /// `commoncrypto` in shipped Apple builds).
+    public func storageCipherProvider() throws -> String {
+        do {
+            return try vault.storageCipherProvider()
+        } catch let error as LdgrError {
+            throw LdgrClientError(from: error)
+        }
+    }
+
     /// Create a new account. Returns the account ID.
     public func addAccount(
         name: String,
