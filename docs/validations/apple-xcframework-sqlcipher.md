@@ -23,7 +23,7 @@ platforms)* job
 
 Xcode 27.2 locally (iOS/macOS 26 deployment target), iOS 26.5 simulator, Rust 1.100.1,
 `rusqlite` 0.42 / `libsqlite3-sys` 0.40 / `sqlcipher-src` 420 (SQLCipher 4.20, SQLite 3.54.1),
-Apple silicon host. CI runs on the `macos-26` image.
+Apple silicon host. CI runs on `macos-latest` (the macOS 26 image) and fails fast if its SDKs are older than 26.
 
 ## Backend comparison
 

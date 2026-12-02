@@ -228,16 +228,27 @@ jobs:
     name: Swift (Apple platforms)
     needs: changes
     if: needs.changes.outputs.run-apple == 'true'
-    # The alpha targets iOS 26 / macOS 26; pin an image with Xcode 26 SDKs.
-    runs-on: macos-26
+    # macos-latest is the macOS 26 image with Xcode 26 SDKs. Don't pin the
+    # `macos-26` label: hosted capacity for it is constrained and jobs went
+    # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
+    runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
-      - name: Show Xcode and SDK versions
+      - name: Check Xcode and SDK versions (iOS 26 / macOS 26 required)
         run: |
+          set -euo pipefail
           xcodebuild -version
           xcodebuild -showsdks | grep -E "iOS|macOS"
           xcrun simctl list runtimes | grep -E "iOS"
+          for sdk in iphoneos macosx; do
+            v=$(xcrun --sdk "$sdk" --show-sdk-version)
+            if [ "${v%%.*}" -lt 26 ]; then
+              echo "::error::$sdk SDK $v is older than 26; the app targets iOS 26 / macOS 26"
+              exit 1
+            fi
+          done
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -270,7 +281,7 @@ jobs:
           cd bindings/swift
           swift test
 
-      # …and on an iOS 26 simulator, so the iOS slice is exercised too.
+      # …and on the newest iOS 26+ simulator, so the iOS slice is exercised too.
       - name: Test LdgrSwift (iOS Simulator)
         run: |
           set -euo pipefail
@@ -280,11 +291,11 @@ jobs:
           def version(rt):
               return [int(p) for p in rt.rsplit("iOS-", 1)[1].split("-") if p.isdigit()]
           found = sorted(((version(rt), d["udid"]) for rt, ds in devices.items()
-                          if "SimRuntime.iOS-26" in rt
+                          if "SimRuntime.iOS-" in rt and version(rt)[:1] >= [26]
                           for d in ds if d["name"].startswith("iPhone")), reverse=True)
           print(found[0][1] if found else "")')
           if [ -z "$UDID" ]; then
-            echo "::error::no available iOS 26 iPhone simulator on this runner"
+            echo "::error::no available iPhone simulator with iOS 26 or later on this runner"
             exit 1
           fi
           cd bindings/swift
