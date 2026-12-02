@@ -100,6 +100,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Batteries-included web admin panel in the self-hosting bundle: `docker compose up -d` now serves the `/admin` panel out of the box. The existing Caddy container serves a static build of the Apache-2.0 web app and reverse-proxies the API to the server, so the panel is reachable at `http://<host>:8081/admin` with its **Server URL** pre-filled to the same origin — no separate hosting step. The AGPL `ldgr-server` binary still serves no web assets (Caddy only), the optional Caddy `tls` profile fronts both the panel and API on a single HTTPS origin, and the panel's published port is configurable with `LDGR_WEB_PORT`
 - `LDGR_ALLOWED_ORIGINS` on `ldgr-server`: a comma-separated allowlist of browser origins permitted to call the admin/sync API cross-origin (methods `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`, `authorization`/`content-type` headers, credentials disabled). It is empty by default, so cross-origin browser requests are denied unless you explicitly opt in — needed only when serving the web admin panel from a different origin than the server
 
+### Changed
+
+- The CLI and self-hosted server are dormant while ldgr focuses on the iPhone + Mac alpha: no new CLI or server binaries, crates or container images are published. Previously published releases and images are unaffected
+
+### Removed
+
+- Self-hosted server sync is not included in the iPhone and Mac app while the alpha moves to iCloud sync. Sync settings now show that iCloud sync is coming in a later alpha build, and changes stay on the device until then
+
 ### Fixed
 
 - `ldgr-server` router now uses axum 0.8 `{param}` path syntax; the previous `:param` syntax panicked at router construction under axum 0.8
@@ -111,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `apps/web` admin panel static export builds again: the build now targets the webpack compiler the project's WASM config requires, and Tailwind CSS is aligned to the v3 toolchain its config is written against, so `npm run build` produces the static panel instead of failing
 - `ldgr sync pull` no longer reports "Already up to date" while remote batches exist. The CLI built its server transport from the vault id recorded in `sync-config.json` but handed the push/pull engine a freshly recomputed one; when those diverged (after moving or renaming a vault directory) the transport matched neither list prefix and silently returned an empty page. Both now come from a single persisted identifier
 - `ldgr sync status` now shows the vault ID for every provider, not just when the config happens to record one
+- The Mac app's Sync Now button and ⌘R no longer run when no sync server is connected. Previously they could mark local changes as synced without uploading them, so those changes would never reach another device
 
 ### Security
 

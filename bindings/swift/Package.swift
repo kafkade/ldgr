@@ -1,6 +1,15 @@
 // swift-tools-version: 5.9
 
 import PackageDescription
+import Foundation
+
+// Self-hosted server sync is dormant in alpha builds (ADR-012 D-11). Set
+// LDGR_SERVER_SYNC=1 (with an XCFramework built using
+// LDGR_FFI_FEATURES=server-sync) to compile the LdgrSwift server-sync layer.
+let serverSyncSettings: [SwiftSetting] =
+    ProcessInfo.processInfo.environment["LDGR_SERVER_SYNC"] == "1"
+        ? [.define("LDGR_SERVER_SYNC")]
+        : []
 
 let package = Package(
     name: "LdgrSwift",
@@ -31,7 +40,8 @@ let package = Package(
         .target(
             name: "LdgrSwift",
             dependencies: ["LdgrFFI"],
-            path: "Sources/LdgrSwift"
+            path: "Sources/LdgrSwift",
+            swiftSettings: serverSyncSettings
         ),
         .testTarget(
             name: "LdgrSwiftTests",

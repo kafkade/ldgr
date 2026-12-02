@@ -140,7 +140,7 @@ if ($DryRun) {
     Write-Host "  3. Commit: 'chore: release v$Version'"
     Write-Host "  4. Tag: $Tag"
     if ($Push) { Write-Host "  5. Push to origin with tag" }
-    Write-Host "  6. Release workflow builds multi-platform binaries"
+    Write-Host "  6. No binaries are built: the release workflow is dormant (.github/dormant-workflows/)"
     exit 0
 }
 
@@ -174,7 +174,7 @@ Write-Host "  ✓ Committed and tagged $Tag" -ForegroundColor Green
 if ($Push) {
     Write-Host "`n🚀 Pushing to origin..." -ForegroundColor Cyan
     git push origin main --follow-tags
-    Write-Host "  ✓ Pushed — release workflow will build binaries" -ForegroundColor Green
+    Write-Host "  ✓ Pushed (the release and container workflows are dormant: no binaries or images are built)" -ForegroundColor Green
 } else {
     Write-Host "`n📌 Ready to push. Run:" -ForegroundColor Yellow
     Write-Host "  git push origin main --follow-tags" -ForegroundColor White

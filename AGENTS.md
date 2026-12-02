@@ -114,21 +114,29 @@ Unsupported features (includes, automated or periodic transactions, lot notation
 Toolchain: Rust 1.95 (MSRV, `rust-version` in `Cargo.toml`), edition 2024.
 
 ```sh
-cargo build                                  # whole workspace (incl. dormant crates until containment lands)
-cargo test                                   # all tests
+cargo build                                  # shipped crates (default-members: core, ffi, bindgen)
+cargo test                                   # shipped crates' tests
 cargo test -p ldgr-core test_name            # a single test
 cargo test -p ldgr-core crypto::             # a module
-cargo clippy --workspace --all-features --all-targets -- -D warnings   # matches the CI gate
-cargo fmt --check
+
+# The gating CI checks (see .github/workflows/ci.yml)
+cargo test -p ldgr-core --all-features && cargo test -p ldgr-ffi -p uniffi-bindgen
+cargo clippy -p ldgr-core --all-features --all-targets -- -D warnings
+cargo clippy -p ldgr-ffi -p uniffi-bindgen --all-targets -- -D warnings
+cargo fmt -p ldgr-core -p ldgr-ffi -p uniffi-bindgen -- --check
 npx markdownlint-cli2 "**/*.md"              # docs (config: .markdownlint-cli2.jsonc)
+
+# Dormant crates (non-gating CI job)
+cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features
 
 # Apple (macOS host)
 (cd bindings/swift && ./build-xcframework.sh && swift test)
 (cd apps/ios && xcodegen generate)
 ```
 
-Once dormant crates leave `default-members`, plain `cargo build`/`cargo test` cover only the
-shipped crates; use `--workspace` to include dormant ones.
+`ldgr-ffi`'s self-hosted server client is behind the non-default `server-sync` feature (Swift:
+`LDGR_SERVER_SYNC`), so the alpha app doesn't contain it; see `apps/ios/DORMANT.md` to build it.
+Don't use `--all-features` on `ldgr-ffi` for shipped-code checks.
 
 ## ADRs
 
@@ -161,6 +169,10 @@ required status check is the aggregate **`CI`** job in `.github/workflows/ci.yml
 be added, renamed or made non-gating without an IaC change, but the aggregate's name must stay
 `CI` unless `required_status_checks` is updated in the same change, or PRs block. Always flag this
 when proposing workflow changes.
+
+The aggregate depends only on gating jobs for shipped code and fails closed: an applicable job
+that is skipped fails `CI`. Dormant jobs are named `Dormant: …` and are not in its `needs`.
+Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
 
 ## PR Title Format
 

@@ -30,7 +30,9 @@ use zeroize::Zeroizing;
 uniffi::include_scaffolding!("ldgr");
 
 mod migrate;
+#[cfg(feature = "server-sync")]
 mod sync;
+#[cfg(feature = "server-sync")]
 pub use sync::*;
 
 // ── Error Type ─────────────────────────────────────────────────────────────────
