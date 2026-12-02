@@ -59,6 +59,7 @@ jobs:
               - *rust
               - 'bindings/swift/**'
               - 'apps/ios/**'
+              - 'scripts/check-apple-artifacts.sh'
             docs:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
@@ -227,41 +228,72 @@ jobs:
     name: Swift (Apple platforms)
     needs: changes
     if: needs.changes.outputs.run-apple == 'true'
-    runs-on: macos-latest
+    # The alpha targets iOS 26 / macOS 26; pin an image with Xcode 26 SDKs.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
+
+      - name: Show Xcode and SDK versions
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iOS|macOS"
+          xcrun simctl list runtimes | grep -E "iOS"
 
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-watchos,aarch64-apple-watchos-sim
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: swift-apple
 
+      - name: Check manifests don't link the system SQLite
+        run: scripts/check-apple-artifacts.sh manifests
+
+      # The script clears OPENSSL_* / LIBSQLITE3_* so SQLCipher uses CommonCrypto.
       - name: Build XCFramework
         run: |
           cd bindings/swift
           chmod +x ./build-xcframework.sh
           ./build-xcframework.sh
 
-      - name: Verify LdgrSwift links against the macOS slice
-        run: |
-          cd bindings/swift
-          swift build
+      # Exactly the iOS, iOS Simulator and macOS slices; CommonCrypto SQLCipher
+      # and no server-sync client in every architecture.
+      - name: Verify the XCFramework
+        run: scripts/check-apple-artifacts.sh xcframework
 
-      # Run the LdgrSwift unit tests (vault lifecycle + shared view models)
-      # against the XCFramework built above.
-      - name: Test LdgrSwift
+      # LdgrSwift tests (vault lifecycle, wrong password, byte-level ciphertext
+      # check of the working store) on macOS…
+      - name: Test LdgrSwift (macOS)
         run: |
           cd bindings/swift
           swift test
 
-      # ── macOS app build ─────────────────────────────────────────────────────
-      # Generate the Xcode project and build the native macOS app scheme so it
-      # cannot bit-rot. Build-only (no archive); signing is disabled because the
-      # project uses automatic signing with an empty DEVELOPMENT_TEAM.
+      # …and on an iOS 26 simulator, so the iOS slice is exercised too.
+      - name: Test LdgrSwift (iOS Simulator)
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          def version(rt):
+              return [int(p) for p in rt.rsplit("iOS-", 1)[1].split("-") if p.isdigit()]
+          found = sorted(((version(rt), d["udid"]) for rt, ds in devices.items()
+                          if "SimRuntime.iOS-26" in rt
+                          for d in ds if d["name"].startswith("iPhone")), reverse=True)
+          print(found[0][1] if found else "")')
+          if [ -z "$UDID" ]; then
+            echo "::error::no available iOS 26 iPhone simulator on this runner"
+            exit 1
+          fi
+          cd bindings/swift
+          xcodebuild test -scheme LdgrSwift -destination "id=$UDID" | tee "$RUNNER_TEMP/ios-test.log"
+          grep -q "testWorkingStoreEncryptedAtRest\]' passed" "$RUNNER_TEMP/ios-test.log" \
+            || { echo "::error::ciphertext test did not run on the iOS simulator"; exit 1; }
+
+      # ── App builds ──────────────────────────────────────────────────────────
+      # Build-only; signing is disabled because DEVELOPMENT_TEAM is empty.
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -269,13 +301,18 @@ jobs:
         working-directory: apps/ios
         run: xcodegen generate
 
+      - name: Check the generated project doesn't link the system SQLite
+        run: scripts/check-apple-artifacts.sh manifests
+
       - name: Build macOS app (ldgr-macos)
         working-directory: apps/ios
         run: |
           xcodebuild build \
             -project ldgr.xcodeproj \
             -scheme ldgr-macos \
-            -destination 'platform=macOS' \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
@@ -289,41 +326,34 @@ jobs:
             -project ldgr.xcodeproj \
             -scheme ldgr \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Verify the server client is not in the shipped artifacts
+      # Unsigned device build: proves the iOS device slice links into the app.
+      - name: Build iOS app (ldgr, device, unsigned)
+        working-directory: apps/ios
+        run: |
+          xcodebuild build \
+            -project ldgr.xcodeproj \
+            -scheme ldgr \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # The app's own link step can still pick the system SQLite even when the
+      # package tests pass; inspect the built binaries.
+      - name: Verify the apps link SQLCipher, not the system SQLite
         run: |
           set -euo pipefail
-          BINDINGS=bindings/swift/Sources/LdgrFFI/ldgr.swift
-          test -s "$BINDINGS"
-          if grep -Eq '(class|protocol) (LdgrSyncClient|FfiHttpSender)\b' "$BINDINGS"; then
-            echo "::error::Generated Swift bindings contain the dormant server-sync client"
-            exit 1
-          fi
-          count=0
-          for lib in bindings/swift/Frameworks/ldgr_ffiFFI.xcframework/*/libldgr_ffi.a; do
-            test -f "$lib"
-            # Apple's nm can't parse some Rust std objects (newer LLVM bitcode)
-            # and exits non-zero; the ldgr_ffi objects do parse. Reading is proven
-            # by finding the UniFFI symbols below, so nm's exit status is ignored.
-            syms=$(nm -gU "$lib" 2>/dev/null || true)
-            if ! grep -q "uniffi_ldgr_ffi_fn" <<<"$syms"; then
-              echo "::error::$lib: no UniFFI symbols read"
-              exit 1
-            fi
-            if grep -Eqi "ldgrsyncclient|ffihttpsender" <<<"$syms"; then
-              echo "::error::$lib exports the dormant server-sync client"
-              exit 1
-            fi
-            count=$((count + 1))
-          done
-          if [ "$count" -lt 3 ]; then
-            echo "::error::expected at least 3 XCFramework slices, found $count"
-            exit 1
-          fi
-          echo "Checked $count slices: no server-sync client"
+          P="$RUNNER_TEMP/dd/Build/Products"
+          scripts/check-apple-artifacts.sh app --archs "arm64 x86_64" \
+            "$P/Debug/ldgr.app" "$P/Debug-iphonesimulator/ldgr.app"
+          scripts/check-apple-artifacts.sh app --archs "arm64" "$P/Debug-iphoneos/ldgr.app"
 
   # ── Documentation ─────────────────────────────────────────────────────────────
 

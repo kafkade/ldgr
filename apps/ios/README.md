@@ -4,14 +4,15 @@ SwiftUI app for zero-knowledge personal finance on iOS, iPadOS and macOS.
 
 ## Prerequisites
 
-- Xcode 16+ (with the iOS, watchOS and macOS SDKs)
+- Xcode 26+ (iOS and macOS SDKs); the app targets iOS 26 / macOS 26
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) for project generation
 - Built XCFramework from `bindings/swift/build-xcframework.sh`
 
 The generated `ldgr_ffiFFI.xcframework` bundles slices for iOS (device),
-iOS simulator (arm64 + x86_64), macOS (arm64 + x86_64), watchOS (device),
-and the watchOS simulator (arm64), so the iOS app and its watchOS target both
-link against it.
+iOS simulator (arm64 + x86_64) and macOS (arm64 + x86_64). SQLCipher uses
+Apple's CommonCrypto; never link the system `libsqlite3`, which would bypass
+encryption (see `docs/validations/apple-xcframework-sqlcipher.md`). The dormant
+watchOS targets don't use the framework.
 
 ## Quick Start
 

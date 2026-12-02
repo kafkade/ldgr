@@ -131,6 +131,8 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     string vault_name();
+    [Throws=LdgrError]
+    string storage_cipher_provider();
 
     [Throws=LdgrError]
     string add_account(string name, string account_type, string? commodity);

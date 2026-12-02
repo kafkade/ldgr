@@ -17,35 +17,38 @@ name = "ldgr_ffi"
 # Dormant during the iPhone + Mac alpha (ADR-012 D-11): off by default so the
 # shipped XCFramework and its generated Swift bindings don't contain it. Enabled
 # by the dormant ldgr-server e2e tests and by `LDGR_FFI_FEATURES=server-sync`.
-server-sync = []
+server-sync = ["dep:async-trait", "dep:futures"]
 
 [dependencies]
 ldgr-core = { path = "../ldgr-core", features = ["full"] }
 uniffi.workspace = true
-async-trait.workspace = true
-futures.workspace = true
+async-trait = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 uuid.workspace = true
 rust_decimal.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 zeroize.workspace = true
+# OS-level file identity (device + inode / volume + file index) for vault creation.
+same-file = "1"
 
-# At-rest encryption for the iOS/FFI working store (issue #315): the keyed
-# `PRAGMA key` open only encrypts when rusqlite is built with SQLCipher — plain
-# SQLite treats `PRAGMA key` as a silent no-op and would write plaintext. The
-# SQLCipher feature uses rusqlite's vendored OpenSSL, but `openssl-src` cannot
-# configure OpenSSL for watchOS ("don't know how to configure OpenSSL for
-# aarch64-apple-watchos"), so the feature is scoped to every target EXCEPT
-# watchOS. This is safe: the watchOS app links only `LdgrShared` (pre-computed
-# summaries over WatchConnectivity) and never opens a vault database, so it needs
-# neither SQLCipher nor at-rest encryption. Each `cargo build --target` selects
-# exactly one table below, so their features never unify across a device vs.
-# watch build.
-[target.'cfg(not(target_os = "watchos"))'.dependencies]
+# At-rest encryption for the working store (#315, #359): `PRAGMA key` only
+# encrypts when rusqlite is built with SQLCipher — plain SQLite ignores it and
+# writes plaintext (`open_encrypted_db` refuses to open in that case).
+# - Apple targets: `bundled-sqlcipher` with the CommonCrypto backend (Apple's
+#   Security framework; no OpenSSL to build, ship or audit). libsqlite3-sys picks
+#   CommonCrypto when host and target are both Apple and no OPENSSL_* variables
+#   are set; build-xcframework.sh clears them. Validated in
+#   docs/validations/apple-xcframework-sqlcipher.md.
+# - Other targets (Linux/Windows CI): SQLCipher with vendored OpenSSL.
+# Building the whole workspace on a Mac unifies this with ldgr-cli's
+# vendored-OpenSSL rusqlite, so such dev builds use OpenSSL; `-p ldgr-ffi` builds
+# (the XCFramework, the gating FFI tests) use CommonCrypto.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
 rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
-
-[target.'cfg(target_os = "watchos")'.dependencies]
-rusqlite = { workspace = true, features = ["bundled"] }
 
 [build-dependencies]
 uniffi = { workspace = true, features = ["build"] }

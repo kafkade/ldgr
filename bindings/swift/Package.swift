@@ -14,9 +14,8 @@ let serverSyncSettings: [SwiftSetting] =
 let package = Package(
     name: "LdgrSwift",
     platforms: [
-        .iOS(.v16),
-        .macOS(.v13),
-        .watchOS(.v10),
+        .iOS("26.0"),
+        .macOS("26.0"),
     ],
     products: [
         .library(
@@ -34,7 +33,14 @@ let package = Package(
         .target(
             name: "LdgrFFI",
             dependencies: ["ldgr_ffiFFI"],
-            path: "Sources/LdgrFFI"
+            path: "Sources/LdgrFFI",
+            // SQLCipher in the static library uses CommonCrypto (#359). Never add
+            // .linkedLibrary("sqlite3"): the system SQLite would win and ignore
+            // the key (the Rust guard then refuses to open the store).
+            linkerSettings: [
+                .linkedFramework("Security"),
+                .linkedFramework("CoreFoundation"),
+            ]
         ),
         // Idiomatic Swift async/await wrapper layer
         .target(

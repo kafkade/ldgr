@@ -102,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The iPhone and Mac app now requires iOS 26 or macOS 26
 - The CLI and self-hosted server are dormant while ldgr focuses on the iPhone + Mac alpha: no new CLI or server binaries, crates or container images are published. Previously published releases and images are unaffected
 
 ### Removed
@@ -123,6 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The iPhone and Mac app refuses to open your vault if its encrypted store isn't actually encrypted — for example if a build accidentally linked the system SQLite, which ignores the encryption key — instead of silently writing financial data in plaintext. It now uses Apple's built-in cryptography (CommonCrypto) for the encrypted store instead of a bundled copy of OpenSSL; existing encrypted stores open unchanged
 - Updated the bundled SQLCipher to 4.20 (SQLite 3.54.1), fixing an SQLite vulnerability (CVE-2026-119375) in the encrypted local store, and updated `ctutils` (non-constant-time comparisons) and `curve25519-dalek` (arithmetic bug) among other dependencies with published security advisories. Existing encrypted stores open unchanged
 - The local working store (`vault.db`) is now encrypted at rest with SQLCipher (AES-256): the database is keyed by a subkey derived from your vault key via HKDF, so account names, transaction descriptions, amounts, and commodities are no longer readable from disk without your master password. This applies to both the CLI and the shared Rust core used by the iOS/iPadOS app, so anyone with filesystem access to a locked vault — including another local user or a stolen locked laptop — sees only ciphertext. Existing plaintext CLI vaults are upgraded with `ldgr migrate`
 - The unlocked session key is no longer written to a plaintext `session.json`; it is stored in the operating system keystore (macOS Keychain, Linux kernel keyring, or Windows Credential Manager) while `session.json` holds only non-secret metadata. `ldgr lock` now removes the key from the keystore and clears the session, so locking renders the working store unreadable rather than merely dropping a marker

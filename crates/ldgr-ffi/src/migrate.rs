@@ -24,7 +24,7 @@ use ldgr_core::crypto::derive_db_key;
 use rusqlite::Connection;
 use zeroize::Zeroizing;
 
-use crate::{LdgrError, open_encrypted_db};
+use crate::{LdgrError, ensure_keyed, ensure_sqlcipher, open_encrypted_db};
 
 /// The 16-byte header every unencrypted `SQLite` database starts with.
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
@@ -70,6 +70,7 @@ fn migrate_plaintext_to_encrypted(db_path: &Path, session_key: &[u8; 32]) -> Res
 
     // Snapshot the plaintext source for later verification.
     let src = Connection::open(db_path)?;
+    ensure_sqlcipher(&src)?;
     let src_version = ldgr_core::storage::schema::current_version(&src)?;
     let src_counts = table_counts(&src)?;
 
@@ -81,10 +82,21 @@ fn migrate_plaintext_to_encrypted(db_path: &Path, session_key: &[u8; 32]) -> Res
         sql_escape_single_quotes(&tmp_enc.to_string_lossy()),
         pragma.as_str()
     ));
-    src.execute_batch(&attach)?;
-    src.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
-    src.execute_batch("DETACH DATABASE encrypted;")?;
+    // Fixed message: the raw error could include the statement, i.e. the key.
+    let export = (|| -> Result<(), LdgrError> {
+        src.execute_batch(&attach).map_err(|_| {
+            storage_err("failed to attach the encrypted copy; original database left untouched")
+        })?;
+        ensure_keyed(&src, "encrypted")?;
+        src.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
+        src.execute_batch("DETACH DATABASE encrypted;")?;
+        Ok(())
+    })();
     drop(src);
+    if let Err(e) = export {
+        let _ = fs::remove_file(&tmp_enc);
+        return Err(e);
+    }
 
     // Verify the encrypted copy is complete before touching the original.
     let verify = || -> Result<(), LdgrError> {

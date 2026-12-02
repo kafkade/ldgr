@@ -4,6 +4,7 @@
 **Date**: 2026-07-27  
 **Decision makers**: @kafkade  
 **Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — on Apple, daily unlock uses a device-only biometric Keychain item and the wrapped header syncs via iCloud Keychain; watchOS is dormant; SQLCipher via CommonCrypto is evaluated.  
+**Amended by**: #359 ([validation](../validations/apple-xcframework-sqlcipher.md)) — shipped Apple builds (`-p ldgr-ffi`, the XCFramework) now use SQLCipher with **CommonCrypto** (no vendored OpenSSL; whole-workspace dev builds on a Mac may still unify onto OpenSSL), watchOS slices are no longer built, and every keyed open first verifies SQLCipher is active and the key is in effect (`cipher_version`, `cipher_status`), refusing to open otherwise. The vendored-OpenSSL notes below apply only to non-Apple targets.  
 **Amended by**: [ADR-013](013-alpha-vault-key-custody-and-cloudkit-sync.md) (proposed) — the database key is derived with the vault id as salt (`ldgr/v2/sqlcipher`).
 
 ## Context
