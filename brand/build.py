@@ -488,7 +488,7 @@ footer {{ padding:40px 0 64px; border-top:1px solid var(--hair); font:13px var(-
 
 <section>
   <h2>Palette</h2>
-  <p class="lead">Taken from kafkade's Flexoki colours. Navy belongs to ldgr, signal yellow to brega, deep teal to toku, deep olive to fond, and ember to kafkade; everything else stays neutral. On navy the dot is always the bright ember, which reads at 2.7 : 1, the same as brega's dot on yellow.</p>
+  <p class="lead">Taken from kafkade's Flexoki colours. Navy belongs to ldgr, signal yellow to brega, deep teal to toku, deep olive to fond, and ember to kafkade; everything else stays neutral. On navy the dot is always the bright ember, which reads at 2.6 : 1, about the same as brega's dot on yellow.</p>
   <ul class="palette">{sw}</ul>
 </section>
 

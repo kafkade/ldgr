@@ -38,7 +38,8 @@ has an equal credit, and the books always balance.
 | Paper | `#FFFCF0` | Equals on navy; light background; wordmark on dark. |
 
 Paper on navy is 11 : 1, the boldest of the four kafkade apps. The bright dot on navy is
-2.7 : 1, the same as brega's dot on yellow, so it needs no ring.
+2.6 : 1, about the same as brega's dot on yellow (2.7 : 1), so it needs no ring. Figures
+come from `tools/contrast.py` in [kafkade/brand](https://github.com/kafkade/brand).
 
 ## Typography
 
@@ -100,9 +101,11 @@ Applying the brand is tracked in two milestones:
 - [Brand rollout](https://github.com/kafkade/ldgr/milestone/22): app icon and accent
   colour (#401), onboarding, unlock, and the privacy cover (#402), and the dormant
   watch, widgets, web, and CLI when they return (#403).
-- [Website — ldgr.kafkade.com](https://github.com/kafkade/ldgr/milestone/23): stack and
-  hosting (#404), scaffold (#405), landing page (#406), downloads (#407), privacy and
-  support pages (#408), deployment (#409), and links (#410).
+- The website, ldgr.kafkade.com, is built in
+  [kafkade/app-sites](https://github.com/kafkade/app-sites) (milestone
+  [ldgr.kafkade.com](https://github.com/kafkade/app-sites/milestone/1)) alongside the
+  other kafkade app sites. Linking it from this repo stays here (#410).
+- Rules shared by every kafkade app live in [kafkade/brand](https://github.com/kafkade/brand).
 
 ## Regenerating
 
