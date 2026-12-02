@@ -49,7 +49,7 @@ ldgr-core = { path = "../ldgr-core", features = ["core", "sync", "sqlite"] }
 rust_decimal = { workspace = true }
 # FFI-level e2e test drives the UniFFI `LdgrSyncClient` through its foreign
 # async-sender seam against this same in-process router. Test-only edge.
-ldgr-ffi = { path = "../ldgr-ffi" }
+ldgr-ffi = { path = "../ldgr-ffi", features = ["server-sync"] }
 tower = { version = "0.5", features = ["util"] }
 async-trait.workspace = true
 # The FFI-level e2e composes a REAL encrypted batch from an on-disk `LdgrVault`

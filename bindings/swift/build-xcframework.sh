@@ -15,6 +15,11 @@
 #   cd bindings/swift
 #   ./build-xcframework.sh [--release]
 #
+#   The self-hosted server sync client is dormant in alpha builds (ADR-012 D-11)
+#   and is left out by default. To build it in for the dormant server path:
+#     LDGR_FFI_FEATURES=server-sync ./build-xcframework.sh
+#   and compile LdgrSwift and the app with LDGR_SERVER_SYNC=1 / -D LDGR_SERVER_SYNC.
+#
 # Output:
 #   Frameworks/ldgr_ffiFFI.xcframework   — fat XCFramework
 #   Sources/LdgrFFI/ldgr.swift           — generated Swift bindings (library mode)
@@ -31,6 +36,9 @@ CARGO_FLAGS=""
 if [[ "${1:-}" == "--release" ]]; then
     PROFILE="release"
     CARGO_FLAGS="--release"
+fi
+if [[ -n "${LDGR_FFI_FEATURES:-}" ]]; then
+    CARGO_FLAGS="$CARGO_FLAGS --features $LDGR_FFI_FEATURES"
 fi
 
 # ── Deployment targets ──────────────────────────────────────────────────────────

@@ -2,6 +2,13 @@
 
 > **Zero-knowledge bookkeeping.**
 > An open-source, privacy-first personal finance system built on plain-text accounting principles.
+>
+> **Re-baselined (2026-12-01).** [ADR-012](adr/012-iphone-mac-first-product-direction.md) refocuses
+> ldgr on a personal iPhone + Mac alpha ([release-alpha.md](release-alpha.md)) and repositions it as
+> privacy-first double-entry bookkeeping with hledger-compatible interchange rather than a plain-text
+> accounting tool. Alpha sync uses the CloudKit private database; the CLI, server, web, watch and
+> market-data designs below are dormant. Where this document disagrees on scope or platform
+> priority, release-alpha.md wins.
 
 ---
 

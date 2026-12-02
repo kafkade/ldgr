@@ -9,6 +9,11 @@
 > Server). This document is the authoritative, expanded version of the threat-model
 > summary in architecture §4.5. For the server's stored metadata, observable activity,
 > logging and retention, see [Metadata and privacy inventory](./metadata-and-privacy.md).
+>
+> **Alpha re-baseline (2026-12-01):** this document describes the current implementation and the
+> self-hosted server boundary. The iPhone + Mac alpha ([ADR-012](../adr/012-iphone-mac-first-product-direction.md))
+> adds Apple trust boundaries — iCloud Keychain for the wrapped vault header and CloudKit for sync
+> records — which will be documented here when ADR-013 lands.
 
 ldgr is a **zero-knowledge, local-first** personal finance app. Financial data is
 client-encrypted in the vault container and canonical sync batches; native working

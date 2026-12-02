@@ -3,6 +3,7 @@
 **Status**: Accepted  
 **Date**: 2026-07-27  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — server-path design, dormant during the iPhone + Mac alpha; the CloudKit protocol (ADR-013) defines its own vault binding.
 
 ## Context
 

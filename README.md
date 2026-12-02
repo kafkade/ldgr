@@ -1,14 +1,36 @@
-# ldgr
+<!-- markdownlint-disable MD033 MD041 -->
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/assets/ldgr-lockup-horizontal-night.svg">
+    <img alt="ldgr" src="brand/assets/ldgr-lockup-horizontal-paper.svg" width="300">
+  </picture>
+</h1>
+<!-- markdownlint-enable MD033 MD041 -->
 
 **Zero-knowledge bookkeeping.**
 
-An open-source, privacy-first personal finance system built on plain-text accounting principles. ldgr combines the rigor of double-entry bookkeeping (hledger-compatible) with AES-256-GCM envelope encryption — no server, sync transport, or third party ever sees your plaintext financial data.
+An open-source, privacy-first personal finance system: double-entry bookkeeping with hledger-compatible import and export, protected by AES-256-GCM envelope encryption. Your financial data is encrypted on your device before it is stored or synced, so sync providers and servers hold only ciphertext; what they can still observe (such as sync timing and sizes) is documented in the [privacy inventory](docs/security/metadata-and-privacy.md). Plaintext leaves ldgr only when you explicitly import or export a file ([ADR-012](docs/adr/012-iphone-mac-first-product-direction.md)).
+
+## Status
+
+ldgr is being re-baselined to a **personal alpha for iPhone and Mac** — see [ADR-012](docs/adr/012-iphone-mac-first-product-direction.md) and the [alpha scope](docs/release-alpha.md).
+
+| Surface | Status |
+| --- | --- |
+| iPhone and Mac app (SwiftUI) | **Alpha in progress** |
+| Sync through your iCloud (CloudKit private database, end-to-end encrypted) | **Alpha in progress** |
+| CLI and TUI | Dormant |
+| Self-hosted sync server | Dormant (returns as a supported transport after the alpha) |
+| Web app (Next.js + WASM) | Dormant |
+| Market-data proxy, Apple Watch, widgets, Siri | Dormant |
+
+Dormant code stays in the repository but is not advanced or released. The sections below describe the existing CLI and server.
 
 ## Features
 
 - **Zero-knowledge encryption** — client-side AES-256-GCM with Argon2id key derivation. The vault key hierarchy ensures data is encrypted before it leaves your device.
 - **Double-entry bookkeeping** — proper accounting with hierarchical accounts, balance assertions, and multi-currency support.
-- **Recovery key** — 24-word Crockford Base32 emergency key generated at vault creation. Lost password + lost recovery key = unrecoverable (by design).
+- **Recovery key** — 52-character Crockford Base32 emergency key generated at vault creation. Lost password + lost recovery key = unrecoverable (by design).
 - **Local-first** — SQLite-backed storage with versioned rows. Works fully offline. Sync is optional.
 - **Self-hosted sync server** — optional Axum-based relay server with SRP-6a zero-knowledge authentication. The server stores only encrypted blobs — it never sees plaintext financial data. Docker image included.
 - **Multi-platform** — Rust core library with CLI (clap + ratatui), iOS/iPadOS (SwiftUI via UniFFI), and web (Next.js + WASM) frontends.
@@ -21,6 +43,8 @@ An open-source, privacy-first personal finance system built on plain-text accoun
 > platform, Bloomberg, etc.).
 
 ## Quick Start
+
+> The CLI is dormant during the iPhone + Mac alpha. It still builds from source, but it isn't released.
 
 ```sh
 # Install from source
@@ -89,6 +113,8 @@ ldgr lock
 | `ldgr rules` | Manage import auto-categorization rules |
 
 ## Self-Hosted Sync Server
+
+> The server is dormant during the iPhone + Mac alpha. Alpha app builds don't include the server client and keep data on each device until iCloud (CloudKit) sync lands. Images published so far keep working, but no new ones are published.
 
 The optional sync server (`crates/ldgr-server/`) is an encrypted blob relay — it
 stores and serves encrypted blobs but never decrypts them.
@@ -187,7 +213,7 @@ The vault uses a custom binary format (`LDGR` magic bytes) with:
 ## Building from Source
 
 ```sh
-# Prerequisites: Rust 1.85+
+# Prerequisites: Rust 1.95+
 cargo build --workspace
 
 # Run tests
@@ -204,10 +230,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow details.
 
 ## Documentation
 
+- [Alpha scope](docs/release-alpha.md) — what the iPhone + Mac alpha includes and how readiness is judged ([ADR-012](docs/adr/012-iphone-mac-first-product-direction.md))
 - [How is my data protected?](docs/security/vault-overview.md) — plain-language overview of ldgr's encryption, no technical background needed
 - [Market Data](docs/market-data.md) — providers, caching, privacy, proxy configuration, and self-hosting
 - [Architecture & Roadmap](docs/ldgr-architecture.md) — full system design, ADRs, data model
 - [Roadmap](docs/roadmap.md) — phased development plan
+- [Brand guidelines](brand/brand-guidelines.md) — logo, app icon, colours, and lockups
 - [ADRs](docs/adr/) — architecture decision records, including [ADR-008: Self-Hosting + Two-Secret Account Auth](docs/adr/008-self-hosting-and-account-auth.md)
 
 ## License

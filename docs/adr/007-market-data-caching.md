@@ -3,6 +3,7 @@
 **Status**: Proposed  
 **Date**: 2026-05-06  
 **Decision makers**: @kafkade  
+**Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — live market data is out of the iPhone + Mac alpha; this design applies to dormant clients only.
 
 ## Context
 

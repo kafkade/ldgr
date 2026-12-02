@@ -918,12 +918,17 @@ mod tests {
     }
 
     impl RawHttpSender for MockSender {
-        async fn send(&self, request: RawRequest) -> Result<RawResponse, ServerSyncError> {
+        fn send(
+            &self,
+            request: RawRequest,
+        ) -> impl std::future::Future<Output = Result<RawResponse, ServerSyncError>> {
             self.requests.borrow_mut().push(request);
-            self.responses
-                .borrow_mut()
-                .pop_front()
-                .ok_or_else(|| ServerSyncError::Transport("no canned response".into()))
+            std::future::ready(
+                self.responses
+                    .borrow_mut()
+                    .pop_front()
+                    .ok_or_else(|| ServerSyncError::Transport("no canned response".into())),
+            )
         }
     }
 
@@ -951,8 +956,14 @@ mod tests {
         let body: RegisterRequest = serde_json::from_slice(&req.body).unwrap();
         assert_eq!(body.username, "alice");
         // Salt and verifier are non-empty hex.
-        assert!(!body.salt.is_empty());
-        assert!(!body.verifier.is_empty());
+        assert!(
+            !body.salt.is_empty(),
+            "expected `body.salt` to be non-empty"
+        );
+        assert!(
+            !body.verifier.is_empty(),
+            "expected `body.verifier` to be non-empty"
+        );
         assert!(hex_decode(&body.salt).is_ok());
         assert!(hex_decode(&body.verifier).is_ok());
         // content-type set for JSON.

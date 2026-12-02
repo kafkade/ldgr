@@ -269,8 +269,14 @@ mod tests {
     #[wasm_bindgen_test]
     fn vault_round_trip() {
         let result = LdgrWasm::create_vault("test-password", "Test Vault").unwrap();
-        assert!(!result.recovery_key().is_empty());
-        assert!(!result.vault_data().is_empty());
+        assert!(
+            !result.recovery_key().is_empty(),
+            "expected `result.recovery_key()` to be non-empty"
+        );
+        assert!(
+            !result.vault_data().is_empty(),
+            "expected `result.vault_data()` to be non-empty"
+        );
 
         let vault = LdgrWasm::open_vault(&result.vault_data(), "test-password").unwrap();
         assert_eq!(vault.vault_name(), "Test Vault");

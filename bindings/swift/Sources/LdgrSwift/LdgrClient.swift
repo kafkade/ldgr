@@ -658,3 +658,23 @@ public final class LdgrClient: @unchecked Sendable {
         }
     }
 }
+
+/// An Argon2id salt and parameters.
+///
+/// Returned by ``LdgrClient/kdfParams()`` for the **vault's** key derivation.
+/// The dormant server-sync layer (`LDGR_SERVER_SYNC`) also uses it for the
+/// account-scoped two-secret KDF (ADR-008 + #296), which is decoupled from any
+/// vault.
+public struct KdfParams: Sendable {
+    public let salt: Data
+    public let memoryCostKib: UInt32
+    public let iterations: UInt32
+    public let parallelism: UInt32
+
+    public init(salt: Data, memoryCostKib: UInt32, iterations: UInt32, parallelism: UInt32) {
+        self.salt = salt
+        self.memoryCostKib = memoryCostKib
+        self.iterations = iterations
+        self.parallelism = parallelism
+    }
+}

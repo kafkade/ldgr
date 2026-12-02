@@ -20,11 +20,12 @@
 <!-- Which part of the monorepo does this touch? -->
 
 - [ ] `crates/ldgr-core/` — Core library (crypto, accounting, storage)
-- [ ] `crates/ldgr-cli/` — CLI tool
-- [ ] `crates/ldgr-server/` — Sync server
+- [ ] `crates/ldgr-ffi/` — UniFFI bindings
 - [ ] `bindings/swift/` — UniFFI Swift bindings
-- [ ] `apps/ios/` — iOS / iPadOS / watchOS app
-- [ ] `apps/web/` — Web app (Next.js + WASM)
+- [ ] `apps/ios/` — iPhone + Mac app (watchOS, widgets and Siri are dormant)
+- [ ] `crates/ldgr-cli/` — CLI tool (dormant)
+- [ ] `crates/ldgr-server/` — Sync server (dormant)
+- [ ] `apps/web/` — Web app (Next.js + WASM) (dormant)
 - [ ] `docs/` — Documentation
 
 ## Privacy Checklist
@@ -39,7 +40,7 @@
 
 ## Checklist
 
-- [ ] I have read [CONTRIBUTING.md](CONTRIBUTING.md)
+- [ ] I have read [CONTRIBUTING.md](../CONTRIBUTING.md)
 - [ ] Tests pass (`cargo test --workspace`)
 - [ ] Clippy passes (`cargo clippy --workspace -- -D warnings`)
 - [ ] Formatting passes (`cargo fmt --check`)

@@ -71,7 +71,10 @@ mod tests {
         let chain = ProviderChain::default_chain();
         let provider = chain.provider_for(AssetClass::Crypto).unwrap();
         // Yahoo is first and supports crypto too
-        assert!(!provider.name().is_empty());
+        assert!(
+            !provider.name().is_empty(),
+            "expected `provider.name()` to be non-empty"
+        );
         // CoinGecko is available as fallback
         let crypto_providers = chain.providers_for(AssetClass::Crypto);
         assert!(crypto_providers.len() >= 2);

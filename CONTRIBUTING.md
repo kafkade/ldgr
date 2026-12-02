@@ -5,7 +5,7 @@ build the project, our development workflow, and contribution requirements.
 
 ## Prerequisites
 
-- **Rust 1.85+** — install via [rustup](https://rustup.rs/)
+- **Rust** via [rustup](https://rustup.rs/) — the repository pins its toolchain in `rust-toolchain.toml`, which rustup installs automatically (MSRV 1.95)
 - **wasm-pack** (optional) — for WASM builds: `cargo install wasm-pack`
 
 ## Building from Source

@@ -910,7 +910,10 @@ mod tests {
         let conn = setup();
         let b = create_budget(&conn, &sample_budget()).unwrap();
 
-        assert!(!b.budget.id.is_empty());
+        assert!(
+            !b.budget.id.is_empty(),
+            "expected `b.budget.id` to be non-empty"
+        );
         assert_eq!(b.budget.name, "Monthly");
         assert_eq!(b.budget.method, BudgetMethod::Envelope);
         assert_eq!(b.budget.period, BudgetPeriod::Monthly);

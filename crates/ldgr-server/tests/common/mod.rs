@@ -99,10 +99,8 @@ impl RawHttpSender for RouterSender {
         // Rebuild the router against the shared state so token/session/blob
         // state persists between calls.
         let router = api::router(self.state.clone());
-        let resp = router
-            .oneshot(req)
-            .await
-            .map_err(|e| ServerSyncError::Transport(e.to_string()))?;
+        // The router's error type is `Infallible`.
+        let Ok(resp) = router.oneshot(req).await;
 
         let status = resp.status().as_u16();
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)

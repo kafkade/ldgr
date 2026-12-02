@@ -243,7 +243,7 @@ DATA:OFXSGML
     #[test]
     fn invalid_ofx_returns_error() {
         let (_, errors) = parse_ofx("not an OFX file", "Assets:Checking");
-        assert!(!errors.is_empty());
+        assert!(!errors.is_empty(), "expected `errors` to be non-empty");
     }
 
     #[test]
