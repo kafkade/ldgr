@@ -134,10 +134,29 @@ npx markdownlint-cli2 "**/*.md"              # docs (config: .markdownlint-cli2.
 # Dormant crates (non-gating CI job)
 cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features
 
-# Apple (macOS host)
+# Apple (macOS host, Xcode 26+)
 (cd bindings/swift && ./build-xcframework.sh && swift test)
 (cd apps/ios && xcodegen generate)
+scripts/check-apple-artifacts.sh manifests | xcframework | app <App.app>...   # what CI verifies
 ```
+
+`xcodegen generate` rewrites the `Info.plist` files under `apps/ios`; revert them
+(`git checkout -- apps/ios/*/Info.plist apps/ios/ldgrWatch/Widgets/Info.plist`) unless the change
+is intended.
+
+### Apple build invariants
+
+- **SQLCipher uses CommonCrypto on Apple** (`bundled-sqlcipher` for `cfg(target_vendor = "apple")`,
+  vendored OpenSSL elsewhere). Never link the system SQLite (`-lsqlite3`,
+  `.linkedLibrary("sqlite3")`): it silently ignores the key. `open_encrypted_db` refuses to open
+  unless SQLCipher is active and keyed; keep that guard on every keyed open. Details:
+  [docs/validations/apple-xcframework-sqlcipher.md](docs/validations/apple-xcframework-sqlcipher.md).
+- **Floors are iOS 26 / macOS 26** in `build-xcframework.sh`, `bindings/swift/Package.swift` and
+  `apps/ios/project.yml`; change them together. The XCFramework has iOS, iOS Simulator and macOS
+  slices (arm64 + x86_64); no watchOS.
+- **Vault creation** (`create_vault`) is lock-protected and publishes the header last; vault
+  directories contain `.create.lock` (and, transiently, `.create.pending`, `vault.db.creating`).
+  Backup and export must skip them.
 
 `ldgr-ffi`'s self-hosted server client is behind the non-default `server-sync` feature (Swift:
 `LDGR_SERVER_SYNC`), so the alpha app doesn't contain it; see `apps/ios/DORMANT.md` to build it.
