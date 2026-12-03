@@ -112,7 +112,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs these same tests in the Swift job: hosted macOS capacity is
+        # constrained and an unacquired runner cancels the job (fails `CI`), so
+        # each run requests one macOS runner, not two.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -258,6 +261,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: swift-apple
+
+      # The macOS leg of the Test matrix (see `test`); same commands.
+      - name: Test shipped crates (macOS)
+        run: |
+          cargo test -p ldgr-core --all-features
+          cargo test -p ldgr-ffi -p uniffi-bindgen
 
       - name: Check manifests don't link the system SQLite
         run: scripts/check-apple-artifacts.sh manifests
