@@ -76,9 +76,20 @@ final class AppState {
 
     // MARK: - Init
 
-    init() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let vaultDir = docs.appendingPathComponent("vault")
+    static var defaultVaultDirectory: URL {
+        #if DEBUG
+        // The unsigned test host has no sandbox: never inspect real Documents.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("ldgr-test-host-\(UUID().uuidString)")
+        }
+        #endif
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("vault")
+    }
+
+    init(vaultDirectory: URL = AppState.defaultVaultDirectory) {
+        let vaultDir = vaultDirectory
         self.vaultPath = vaultDir.path
 
         // Check if vault exists

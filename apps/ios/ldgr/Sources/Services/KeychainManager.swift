@@ -25,11 +25,11 @@ enum KeychainManager {
     /// On macOS this opts into the **data protection keychain**
     /// (`kSecUseDataProtectionKeychain`) so that generic-password items honor
     /// `kSecAttrAccessible…ThisDeviceOnly` accessibility, biometric /
-    /// user-presence access control, and app-group scoping — exactly like iOS.
+    /// user-presence access control, and access-group scoping — exactly like iOS.
     /// The legacy file-based macOS keychain silently ignores several of these
     /// attributes. Using the data protection keychain requires the app-group
-    /// (or keychain-access-group) entitlement, which the sandboxed macOS target
-    /// has (`group.com.kafkade.ldgr`).
+    /// (or keychain-access-group) entitlement; the app uses the prefixed
+    /// `com.kafkade.ldgr` Keychain group, not a financial App Group.
     ///
     /// It must be applied consistently to store, retrieve, and delete queries;
     /// otherwise items written to one keychain can't be found in the other.

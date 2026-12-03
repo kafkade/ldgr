@@ -137,12 +137,11 @@ cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features
 # Apple (macOS host, Xcode 26+)
 (cd bindings/swift && ./build-xcframework.sh && swift test)
 (cd apps/ios && xcodegen generate)
-scripts/check-apple-artifacts.sh manifests | xcframework | app <App.app>...   # what CI verifies
+scripts/check-apple-artifacts.sh manifests | project | xcframework | app <App.app>...   # CI checks
 ```
 
-`xcodegen generate` rewrites the `Info.plist` files under `apps/ios`; revert them
-(`git checkout -- apps/ios/*/Info.plist apps/ios/ldgrWatch/Widgets/Info.plist`) unless the change
-is intended.
+`xcodegen generate` uses the committed shared `apps/ios/ldgr/Info.plist` without rewriting it.
+The single `ldgr` scheme builds and runs app-hosted tests on iOS Simulator and macOS.
 
 ### Apple build invariants
 

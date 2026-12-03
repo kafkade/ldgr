@@ -232,7 +232,7 @@ jobs:
     # `macos-26` label: hosted capacity for it is constrained and jobs went
     # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 
@@ -298,13 +298,15 @@ jobs:
             echo "::error::no available iPhone simulator with iOS 26 or later on this runner"
             exit 1
           fi
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
           cd bindings/swift
           xcodebuild test -scheme LdgrSwift -destination "id=$UDID" | tee "$RUNNER_TEMP/ios-test.log"
           grep -q "testWorkingStoreEncryptedAtRest\]' passed" "$RUNNER_TEMP/ios-test.log" \
             || { echo "::error::ciphertext test did not run on the iOS simulator"; exit 1; }
 
-      # ── App builds ──────────────────────────────────────────────────────────
-      # Build-only; signing is disabled because DEVELOPMENT_TEAM is empty.
+      # ── One multiplatform app (N-06/N-07) ────────────────────────────────────
+      # Unsigned CI checks linking and behavior, not provisioned capabilities.
+      # Sandbox/Keychain/CloudKit enforcement needs signed device checks (#358).
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -315,12 +317,15 @@ jobs:
       - name: Check the generated project doesn't link the system SQLite
         run: scripts/check-apple-artifacts.sh manifests
 
-      - name: Build macOS app (ldgr-macos)
+      - name: Verify the single app target and dormant exclusions
+        run: scripts/check-apple-artifacts.sh project
+
+      - name: Build macOS app (ldgr)
         working-directory: apps/ios
         run: |
           xcodebuild build \
             -project ldgr.xcodeproj \
-            -scheme ldgr-macos \
+            -scheme ldgr \
             -destination 'generic/platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/dd" \
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
@@ -365,6 +370,36 @@ jobs:
           scripts/check-apple-artifacts.sh app --archs "arm64 x86_64" \
             "$P/Debug/ldgr.app" "$P/Debug-iphonesimulator/ldgr.app"
           scripts/check-apple-artifacts.sh app --archs "arm64" "$P/Debug-iphoneos/ldgr.app"
+
+      # Keep test products separate: a hosted test run rebuilds the app for the
+      # active architecture and embeds its XCTest bundle.
+      - name: Test app (macOS)
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/app-tests-macos" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/app-tests-macos.log"
+          for test in testVaultLifecycleAndRelaunch testAppWorkingStoreEncryptedAtRest testHostUsesTemporaryVaultDirectory; do
+            grep -q "AppTests $test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
+              || { echo "::error::app test $test did not pass on macOS"; exit 1; }
+          done
+
+      - name: Test app (iOS Simulator)
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/app-tests-ios" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/app-tests-ios.log"
+          for test in testVaultLifecycleAndRelaunch testAppWorkingStoreEncryptedAtRest testHostUsesTemporaryVaultDirectory; do
+            grep -q "AppTests $test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
+              || { echo "::error::app test $test did not pass on iOS"; exit 1; }
+          done
 
   # ── Documentation ─────────────────────────────────────────────────────────────
 

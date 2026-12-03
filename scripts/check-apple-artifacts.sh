@@ -3,6 +3,9 @@
 #
 #   scripts/check-apple-artifacts.sh manifests
 #       No Swift package or Xcode project links the system SQLite.
+#   scripts/check-apple-artifacts.sh project
+#       One generated iPhone + Mac app and its hosted tests, correct floors and
+#       capabilities, no dormant targets or source files (#360, N-06/N-07).
 #   scripts/check-apple-artifacts.sh xcframework
 #       bindings/swift/Frameworks/ldgr_ffiFFI.xcframework has exactly the iOS,
 #       iOS Simulator and macOS slices; every architecture of every slice carries
@@ -37,6 +40,93 @@ check_manifests() {
     [ -z "$hits" ] || fail "system SQLite linkage found (it would bypass SQLCipher):
 $hits"
     echo "manifests: no system SQLite linkage"
+}
+
+check_project() {
+    python3 - <<'PY'
+import json
+import plistlib
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+root = Path("apps/ios")
+project = root / "ldgr.xcodeproj"
+objects = json.loads(subprocess.check_output(
+    ["plutil", "-convert", "json", "-o", "-", str(project / "project.pbxproj")]
+))["objects"]
+project_object = next(obj for obj in objects.values() if obj.get("isa") == "PBXProject")
+project_configs = {
+    objects[config]["name"]: objects[config]["buildSettings"]
+    for config in objects[project_object["buildConfigurationList"]]["buildConfigurations"]
+}
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"::error::{message}")
+
+targets = {obj["name"]: obj for obj in objects.values()
+           if obj.get("isa") == "PBXNativeTarget"}
+require(set(targets) == {"ldgr", "ldgrTests"}, f"unexpected targets: {list(targets)}")
+require(targets["ldgr"]["productType"] == "com.apple.product-type.application",
+        "ldgr must be an app")
+require(targets["ldgrTests"]["productType"] == "com.apple.product-type.bundle.unit-test",
+        "ldgrTests must be hosted unit tests")
+for name, target in targets.items():
+    configs = objects[target["buildConfigurationList"]]["buildConfigurations"]
+    for config in configs:
+        config = objects[config]
+        settings = project_configs[config["name"]] | config["buildSettings"]
+        require(set(settings["SUPPORTED_PLATFORMS"].split()) ==
+                {"iphoneos", "iphonesimulator", "macosx"}, f"{name}: wrong platforms")
+        for key in ("IPHONEOS_DEPLOYMENT_TARGET", "MACOSX_DEPLOYMENT_TARGET"):
+            require(settings[key] == "26.0", f"{name}: {key} must be 26.0")
+        for key in ("SUPPORTS_MACCATALYST", "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD",
+                    "SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD"):
+            require(settings[key] == "NO", f"{name}: {key} must be disabled")
+        require(settings["CODE_SIGN_IDENTITY"] == "Apple Development",
+                f"{name}: wrong signing identity")
+        if name == "ldgr":
+            require(settings["PRODUCT_BUNDLE_IDENTIFIER"] == "com.kafkade.ldgr",
+                    "wrong bundle identifier")
+            for sdk, path in (("iphone*", "ldgr/ldgr.entitlements"),
+                              ("macosx*", "ldgr-macos/ldgr-macos.entitlements")):
+                require(settings[f"CODE_SIGN_ENTITLEMENTS[sdk={sdk}]"] == path,
+                        f"wrong {sdk} entitlements")
+    for phase in target["buildPhases"]:
+        phase = objects[phase]
+        if phase["isa"] != "PBXSourcesBuildPhase":
+            continue
+        for build_file in phase["files"]:
+            path = objects[objects[build_file]["fileRef"]]["path"]
+            require(not any(part in path for part in (
+                "Intent", "Shortcuts", "Watch", "Widget",
+            )), f"dormant source compiled: {path}")
+
+scheme = ET.parse(project / "xcshareddata/xcschemes/ldgr.xcscheme")
+tests = scheme.findall(".//TestAction/Testables/TestableReference")
+require(len(tests) == 1 and tests[0].get("skipped") == "NO" and
+        tests[0].find("BuildableReference").get("BlueprintName") == "ldgrTests",
+        "ldgr scheme must run ldgrTests")
+for path in ("ldgr/ldgr.entitlements", "ldgr-macos/ldgr-macos.entitlements"):
+    with (root / path).open("rb") as file:
+        entitlements = plistlib.load(file)
+    require("com.apple.security.application-groups" not in entitlements,
+            f"{path}: App Groups are dormant")
+    require(entitlements["com.apple.developer.icloud-container-identifiers"] ==
+            ["iCloud.com.kafkade.ldgr"], f"{path}: wrong iCloud container")
+    require(entitlements["com.apple.developer.icloud-services"] == ["CloudKit"],
+            f"{path}: wrong iCloud services")
+    require(entitlements["keychain-access-groups"] ==
+            ["$(AppIdentifierPrefix)com.kafkade.ldgr"], f"{path}: wrong Keychain group")
+    if path.startswith("ldgr/"):
+        require(entitlements["com.apple.developer.default-data-protection"] ==
+                "NSFileProtectionComplete", "iOS needs complete Data Protection")
+    else:
+        require(entitlements["com.apple.security.app-sandbox"] is True,
+                "macOS needs App Sandbox")
+print("project: one iPhone + Mac app, hosted tests, capabilities and dormant exclusions ok")
+PY
 }
 
 check_xcframework() {
@@ -77,9 +167,20 @@ check_xcframework() {
 
 check_app() {
     local want_archs="$1"; shift
-    local app image links archs arch syms found
+    local app image links archs arch syms found dormant
     for app in "$@"; do
         [ -d "$app" ] || fail "$app not found"
+        local plist="$app/Info.plist"
+        [ ! -f "$app/Contents/Info.plist" ] || plist="$app/Contents/Info.plist"
+        [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "com.kafkade.ldgr" ] \
+            || fail "$app: wrong or missing bundle identifier"
+        [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$plist")" = "APPL" ] \
+            || fail "$app: wrong or missing package type"
+        [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = "ldgr" ] \
+            || fail "$app: wrong or missing executable"
+        dormant=$(find "$app" \( -name "*.appex" -o -name "Watch" -o -name "Metadata.appintents" \) \
+            -print) || fail "$app: could not inspect payloads"
+        [ -z "$dormant" ] || fail "$app: contains dormant extensions, watch or App Intents"
         found=0
         # The app's own Mach-O images (main binary and, in debug builds, its
         # .debug.dylib); embedded watch apps and extensions are not the app.
@@ -90,6 +191,9 @@ check_app() {
             links=$(otool -arch all -L "$image") || fail "$image: otool failed"
             if grep -q "libsqlite3" <<<"$links"; then
                 fail "$image links the system libsqlite3"
+            fi
+            if grep -Eq '/(WatchConnectivity|WidgetKit|AppIntents)\.framework/' <<<"$links"; then
+                fail "$image links a dormant Apple surface"
             fi
             archs=$(lipo -archs "$image") || fail "$image: lipo failed"
             syms=$(symbols -arch "$(cut -d' ' -f1 <<<"$archs")" "$image")
@@ -114,6 +218,7 @@ check_app() {
 
 case "${1:-}" in
     manifests) check_manifests ;;
+    project) check_project ;;
     xcframework) check_xcframework ;;
     app)
         shift
@@ -121,5 +226,5 @@ case "${1:-}" in
         if [ "${1:-}" = "--archs" ]; then archs="${2:-}"; shift 2; fi
         [ "$#" -gt 0 ] || fail "usage: $0 app [--archs \"arm64 x86_64\"] <App.app>..."
         check_app "$archs" "$@" ;;
-    *) fail "usage: $0 manifests | xcframework | app [--archs \"...\"] <App.app>..." ;;
+    *) fail "usage: $0 manifests | project | xcframework | app [--archs \"...\"] <App.app>..." ;;
 esac
