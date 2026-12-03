@@ -113,9 +113,12 @@ struct HomeView: View {
     private func loadData() async {
         defer { isLoading = false }
         do {
-            vaultName = try client.vaultName()
-            accounts = try client.listAccounts()
-            balances = try client.balance()
+            let session = client.session
+            let snapshot = try await client.snapshot()
+            guard session != nil, client.session == session else { return }
+            vaultName = snapshot.vaultName
+            accounts = snapshot.accounts
+            balances = snapshot.balances
         } catch {
             appState.setError(error.localizedDescription)
         }

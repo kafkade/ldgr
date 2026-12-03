@@ -37,11 +37,21 @@ pub struct ImportSummary {
 /// # Errors
 ///
 /// Returns [`StorageError`] if an account or transaction fails to persist. The
-/// import is applied incrementally, so a mid-stream failure may leave earlier
-/// entries committed; callers that need all-or-nothing semantics should validate
-/// the journal (e.g. via the parser) before calling.
+/// import is all-or-nothing: it runs in one transaction, so any failure leaves
+/// accounts, transactions, the sync outbox and the Lamport clock unchanged.
 pub fn import_journal(
     conn: &rusqlite::Connection,
+    journal: &Journal,
+) -> Result<ImportSummary, StorageError> {
+    let db_tx = conn.unchecked_transaction()?;
+    let summary = import_journal_in(&db_tx, journal)?;
+    db_tx.commit()?;
+    Ok(summary)
+}
+
+/// Like [`import_journal`], inside a transaction the caller owns and commits.
+pub fn import_journal_in(
+    conn: &rusqlite::Transaction<'_>,
     journal: &Journal,
 ) -> Result<ImportSummary, StorageError> {
     let mut summary = ImportSummary::default();
@@ -84,7 +94,7 @@ pub fn import_journal(
             postings,
         };
         let ctx = next_context(conn)?;
-        transactions::create_transaction_with_sync(conn, &input, &ctx)?;
+        transactions::create_transaction_with_sync_in(conn, &input, &ctx)?;
         summary.transactions_imported += 1;
     }
 
@@ -93,7 +103,7 @@ pub fn import_journal(
 
 /// Resolve an account name to its id, creating the account if it does not exist.
 fn ensure_account(
-    conn: &rusqlite::Connection,
+    conn: &rusqlite::Transaction<'_>,
     ids: &mut HashMap<String, String>,
     summary: &mut ImportSummary,
     name: &str,
@@ -103,7 +113,7 @@ fn ensure_account(
     }
 
     let ctx = next_context(conn)?;
-    let account = accounts::create_account_with_sync(
+    let account = accounts::create_account_with_sync_in(
         conn,
         &NewAccount {
             name: name.to_string(),

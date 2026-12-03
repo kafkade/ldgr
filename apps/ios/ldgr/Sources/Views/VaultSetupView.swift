@@ -84,7 +84,13 @@ struct VaultSetupView: View {
                     recoveryKey: recoveryKey,
                     onDismiss: {
                         showRecoveryKey = false
-                        appState.transitionToUnlocked()
+                        // A lock requested while the vault was being created
+                        // leaves it locked: go to the unlock screen instead.
+                        if client?.isUnlocked == true {
+                            appState.transitionToUnlocked()
+                        } else {
+                            appState.transitionToLocked()
+                        }
                     }
                 )
                 .interactiveDismissDisabled()
@@ -105,7 +111,7 @@ struct VaultSetupView: View {
 
             // Offer biometric enrollment
             if BiometricManager.availableType() != .none {
-                if let key = try? newClient.exportSessionKey() {
+                if let key = try? await newClient.exportSessionKey() {
                     try? KeychainManager.storeSessionKey(key)
                 }
             }

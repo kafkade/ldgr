@@ -60,6 +60,12 @@ account name and an optional amount.
 - **Negative amounts**: `-` prefix on quantity
 - **Commodity position**: postfix (`42.50 USD`) or prefix for single-character
   symbols (`$42.50`, `€100`, `£50`)
+- **Exactness**: quantities are parsed exactly. A quantity with more than 28
+  decimal places, or more significant digits than can be stored exactly, is an
+  error with its line number — never rounded. Exponents (`1e3`), digit
+  separators (`1_000`, `1,000`) and a leading `+` are errors.
+- **All or nothing**: an import that fails (or is cancelled by locking the vault)
+  writes nothing, so it can be retried.
 
 ### Balance Assertions
 

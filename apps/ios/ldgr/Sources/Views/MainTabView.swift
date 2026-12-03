@@ -49,7 +49,7 @@ struct MainTabView: View {
         }
         .task {
             await store.reload(client: client)
-            syncManager.configure(client: client)
+            await syncManager.configure(client: client)
             await syncManager.refreshStatus(client: client)
         }
     }

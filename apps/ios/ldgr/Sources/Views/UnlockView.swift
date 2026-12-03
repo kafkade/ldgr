@@ -117,24 +117,20 @@ struct UnlockView: View {
         }
 
         do {
-            // Upgrade a legacy plaintext working store to the encrypted format
-            // before opening it (issue #315). Explicit, verified, reversible —
-            // mirrors the CLI's `ldgr migrate`.
-            if (try? client.needsMigration()) == true {
-                isMigrating = true
-                try await client.migrate(password: password)
-                isMigrating = false
-            }
-
-            try await client.open(password: password)
+            // `unlock` first upgrades a legacy plaintext working store to the
+            // encrypted format if needed (issue #315; explicit, verified,
+            // reversible — mirrors the CLI's `ldgr migrate`), then opens it, as
+            // one attempt that a lock request cancels.
+            try await client.unlock(password: password)
 
             // Store session key for biometric unlock if biometrics are available
             if BiometricManager.availableType() != .none {
-                if let key = try? client.exportSessionKey() {
+                if let key = try? await client.exportSessionKey() {
                     try? KeychainManager.storeSessionKey(key)
                 }
             }
 
+            guard client.isUnlocked else { return appState.transitionToLocked() }
             appState.transitionToUnlocked()
         } catch {
             appState.setError(error.localizedDescription)
@@ -155,16 +151,11 @@ struct UnlockView: View {
             // Keychain read triggers biometric prompt
             let keyData = try KeychainManager.retrieveSessionKey()
 
-            // Upgrade a legacy plaintext working store using the cached session
+            // Upgrades a legacy plaintext working store using the cached session
             // key, so a biometric user is not forced to re-enter their password
-            // just to migrate (issue #315).
-            if (try? client.needsMigration()) == true {
-                isMigrating = true
-                try await client.migrateWithSessionKey(keyData)
-                isMigrating = false
-            }
-
-            try await client.openWithSessionKey(keyData)
+            // just to migrate (issue #315), then opens it.
+            try await client.unlock(sessionKey: keyData)
+            guard client.isUnlocked else { return appState.transitionToLocked() }
             appState.transitionToUnlocked()
         } catch let error as KeychainError {
             switch error {

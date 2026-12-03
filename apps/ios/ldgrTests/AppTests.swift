@@ -30,7 +30,7 @@ final class AppTests: XCTestCase {
         state.transitionToUnlocked()
         XCTAssertEqual(state.status, .unlocked)
 
-        client.close()
+        await client.closeAndWait()
         state.errorMessage = "Previous error"
         state.transitionToLocked()
         XCTAssertEqual(state.status, .locked)
@@ -43,7 +43,8 @@ final class AppTests: XCTestCase {
         defer { reopened.close() }
         try await reopened.open(password: "app-test-password")
         relaunched.transitionToUnlocked()
-        XCTAssertEqual(try reopened.vaultName(), "App Test")
+        let name = try await reopened.vaultName()
+        XCTAssertEqual(name, "App Test")
         XCTAssertEqual(relaunched.status, .unlocked)
     }
 
@@ -57,11 +58,12 @@ final class AppTests: XCTestCase {
         let client = try LdgrClient(path: directory.path)
         defer { client.close() }
         _ = try await client.createVault(password: "app-test-password", name: "App Test")
-        _ = try client.addAccount(
+        _ = try await client.addAccount(
             name: "Assets:AppCiphertextMarker", type: .asset, commodity: "USD"
         )
-        XCTAssertEqual(try client.storageCipherProvider(), "commoncrypto")
-        client.close()
+        let provider = try await client.storageCipherProvider()
+        XCTAssertEqual(provider, "commoncrypto")
+        await client.closeAndWait()
 
         let bytes = try Data(contentsOf: directory.appendingPathComponent("vault.db"))
         XCTAssertGreaterThan(bytes.count, 16)

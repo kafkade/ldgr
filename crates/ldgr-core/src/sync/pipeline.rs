@@ -156,6 +156,20 @@ pub fn ingest_batch(
     vault_key: &VaultKey,
     ciphertext: &[u8],
 ) -> Result<IngestOutcome, PipelineError> {
+    ingest_batch_gated(conn, local_device_id, vault_key, ciphertext, &|| Ok(()))
+}
+
+/// A check run right before a pipeline transaction commits; an error rolls
+/// the transaction back (FFI hosts use it to refuse commits after a lock).
+pub type CommitGate<'a> = &'a dyn Fn() -> Result<(), StorageError>;
+
+fn ingest_batch_gated(
+    conn: &Connection,
+    local_device_id: &str,
+    vault_key: &VaultKey,
+    ciphertext: &[u8],
+    before_commit: CommitGate<'_>,
+) -> Result<IngestOutcome, PipelineError> {
     let batch = open_batch(vault_key, ciphertext)?;
 
     let local_stored = sync_store::pending_events(conn)?;
@@ -204,6 +218,7 @@ pub fn ingest_batch(
         sync_store::observe_lamport(&tx, max_remote)?;
     }
 
+    before_commit()?;
     tx.commit().map_err(StorageError::from)?;
 
     let conflicts = u32::try_from(merge.conflicts.len()).unwrap_or(u32::MAX);
@@ -247,11 +262,23 @@ pub fn ingest_batch_with_session_key(
     session_key: &[u8; 32],
     ciphertext: &[u8],
 ) -> Result<IngestOutcome, PipelineError> {
-    ingest_batch(
+    ingest_batch_with_session_key_gated(conn, local_device_id, session_key, ciphertext, &|| Ok(()))
+}
+
+/// Like [`ingest_batch_with_session_key`], with a [`CommitGate`].
+pub fn ingest_batch_with_session_key_gated(
+    conn: &Connection,
+    local_device_id: &str,
+    session_key: &[u8; 32],
+    ciphertext: &[u8],
+    before_commit: CommitGate<'_>,
+) -> Result<IngestOutcome, PipelineError> {
+    ingest_batch_gated(
         conn,
         local_device_id,
         &VaultKey::from_bytes(*session_key),
         ciphertext,
+        before_commit,
     )
 }
 
@@ -287,6 +314,16 @@ pub fn resolve_conflict_keep_remote(
     conn: &Connection,
     local_device_id: &str,
     conflict_id: &str,
+) -> Result<(), PipelineError> {
+    resolve_conflict_keep_remote_gated(conn, local_device_id, conflict_id, &|| Ok(()))
+}
+
+/// Like [`resolve_conflict_keep_remote`], with a [`CommitGate`].
+pub fn resolve_conflict_keep_remote_gated(
+    conn: &Connection,
+    local_device_id: &str,
+    conflict_id: &str,
+    before_commit: CommitGate<'_>,
 ) -> Result<(), PipelineError> {
     let conflict = sync_store::get_conflict(conn, conflict_id)?
         .ok_or_else(|| StorageError::NotFound(format!("conflict '{conflict_id}'")))?;
@@ -341,6 +378,7 @@ pub fn resolve_conflict_keep_remote(
 
     sync_store::resolve_conflict(&tx, conflict_id, "remote")?;
 
+    before_commit()?;
     tx.commit().map_err(StorageError::from)?;
     Ok(())
 }

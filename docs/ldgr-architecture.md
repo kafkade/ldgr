@@ -314,23 +314,30 @@ full = ["core", "sync", "import-export", "market", "loans", "budget", "goals"]
 - Other features lazy-loaded as WASM modules when user accesses them
 - Measured in CI: fail build if `core` WASM exceeds 2 MB compressed
 
-#### UniFFI Async Pattern
+#### UniFFI Store Ownership (release-alpha N-11)
 
-UniFFI's async support requires a Swift wrapper for idiomatic Swift concurrency:
+The generated `LdgrVault` is synchronous. `LdgrSwift` wraps it in one owner actor that runs on its
+own serial executor, so blocking work (Argon2, SQL) never runs on the main actor and every store
+operation runs one at a time:
 
 ```swift
-// UniFFI generates callback-based API:
-func syncVault(callback: @escaping (Result<SyncResult, LdgrError>) -> Void)
-
-// Swift wrapper provides async/await:
-public func sync() async throws -> SyncResult {
-    try await withCheckedThrowingContinuation { continuation in
-        syncVault { result in continuation.resume(with: result) }
+public actor LdgrClient {
+    private let vault: LdgrVault           // never leaves the actor
+    private let queue: DispatchSerialQueue
+    public nonisolated var unownedExecutor: UnownedSerialExecutor {
+        queue.asUnownedSerialExecutor()
     }
+
+    public func balance() throws(LdgrClientError) -> [BalanceEntry] { … }
+
+    // Lock without waiting: Rust refuses new calls, interrupts running SQL
+    // and cancels queued unlocks; the actor drops keys after the call in flight.
+    public nonisolated func close() { … }
 }
 ```
 
-All long-running Rust operations (sync, import, report generation) get this wrapper treatment in the Swift package.
+Rust enforces the same contract on its side (lock generation, SQL interrupt, all-or-nothing
+writes, panic guard); see the lifecycle notes in `crates/ldgr-ffi/src/lib.rs`.
 
 #### Market Data: Platform-Native Fetch, Rust Processing
 
