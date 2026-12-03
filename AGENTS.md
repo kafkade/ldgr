@@ -137,12 +137,11 @@ cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features
 # Apple (macOS host, Xcode 26+)
 (cd bindings/swift && ./build-xcframework.sh && swift test)
 (cd apps/ios && xcodegen generate)
-scripts/check-apple-artifacts.sh manifests | xcframework | app <App.app>...   # what CI verifies
+scripts/check-apple-artifacts.sh manifests | project | xcframework | app <App.app>...   # CI checks
 ```
 
-`xcodegen generate` rewrites the `Info.plist` files under `apps/ios`; revert them
-(`git checkout -- apps/ios/*/Info.plist apps/ios/ldgrWatch/Widgets/Info.plist`) unless the change
-is intended.
+`xcodegen generate` uses the committed shared `apps/ios/ldgr/Info.plist` without rewriting it.
+The single `ldgr` scheme builds and runs app-hosted tests on iOS Simulator and macOS.
 
 ### Apple build invariants
 
@@ -197,6 +196,11 @@ when proposing workflow changes.
 The aggregate depends only on gating jobs for shipped code and fails closed: an applicable job
 that is skipped fails `CI`. Dormant jobs are named `Dormant: …` and are not in its `needs`.
 Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
+
+Hosted macOS runners are capacity-constrained: a job never picked up by a runner is cancelled after
+~15 minutes and fails `CI`. Keep macOS jobs to one per run (the Swift job also runs the macOS Rust
+tests). `.github/workflows/ci-retry.yml` (not a required check) reruns the failed jobs of the latest
+CI run for a branch, up to twice, only when a job was cancelled because no runner acquired it.
 
 ## PR Title Format
 

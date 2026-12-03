@@ -12,7 +12,7 @@ The generated `ldgr_ffiFFI.xcframework` bundles slices for iOS (device),
 iOS simulator (arm64 + x86_64) and macOS (arm64 + x86_64). SQLCipher uses
 Apple's CommonCrypto; never link the system `libsqlite3`, which would bypass
 encryption (see `docs/validations/apple-xcframework-sqlcipher.md`). The dormant
-watchOS targets don't use the framework.
+watchOS sources are excluded from the generated project.
 
 ## Quick Start
 
@@ -29,34 +29,51 @@ xcodegen generate
 open ldgr.xcodeproj
 ```
 
-## Targets
+## Target and tests
 
-The XcodeGen project (`project.yml`) defines these app targets:
+The XcodeGen project (`project.yml`) defines **one native multiplatform app target**
+(N-06) and app-hosted tests (N-07):
 
 | Scheme | Platform | Notes |
 | ------ | -------- | ----- |
-| `ldgr` | iOS / iPadOS | Adaptive tab bar (iPhone) / sidebar (iPad); embeds the watch app and home-screen widgets |
-| `ldgr-macos` | macOS 14+ | Native macOS app sharing `ldgr/Sources` + `LdgrShared/Sources` with the iOS app |
-| `ldgrWatch` | watchOS | Companion Apple Watch app |
-| `ldgrWidgets` / `ldgrWatchWidgets` | iOS / watchOS | WidgetKit extensions |
+| `ldgr` | iOS 26+ / macOS 26+ | Shared SwiftUI sources and assets; native Mac navigation and commands |
+| `ldgr` (test action) | iOS Simulator / macOS | Hosted `ldgrTests`: vault lifecycle, relaunch and app-linked SQLCipher ciphertext |
 
-The iOS and macOS apps share the same SwiftUI views. Genuinely platform-specific
+The iOS and macOS destinations share the same SwiftUI views. Genuinely platform-specific
 APIs (UIKit colours, tab-bar toolbar placements, `UIPasteboard`, keyboard
-modifiers, WatchConnectivity) are isolated behind `#if os(iOS)` / `#if os(macOS)`
+modifiers) are isolated behind `#if os(iOS)` / `#if os(macOS)`
 guards, with the cross-platform shims collected in `ldgr/Sources/PlatformCompat.swift`.
-Siri App Shortcuts (`ldgr/Sources/Intents`) remain iOS-only for now and are
-excluded from the macOS target.
+Watch, widgets, Siri and their summary writers are excluded entirely; see
+[DORMANT.md](DORMANT.md). There are no App Group entitlements.
 
-### Building the macOS app
+### Building and testing
 
 ```sh
 xcodegen generate
-xcodebuild build -scheme ldgr-macos -destination 'platform=macOS'
-# or select the "ldgr-macos" scheme in Xcode and run (⌘R)
+xcodebuild build -scheme ldgr -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
+xcodebuild build -scheme ldgr -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO
+xcodebuild test -scheme ldgr -destination 'platform=macOS,arch=arm64' \
+  CODE_SIGNING_ALLOWED=NO
+# Replace SIMULATOR_UDID with an available iPhone simulator from `xcrun simctl list`.
+xcodebuild test -scheme ldgr -destination 'id=SIMULATOR_UDID' \
+  CODE_SIGNING_ALLOWED=NO
 ```
 
-The macOS app is sandboxed (`ldgr-macos/ldgr-macos.entitlements`); the vault
-lives in the app container's Documents directory, mirroring iOS.
+Both destinations use bundle ID `com.kafkade.ldgr`. The shared, committed
+`ldgr/Info.plist` is not rewritten by XcodeGen. SDK-specific entitlements configure
+the Mac sandbox (`ldgr-macos/ldgr-macos.entitlements`), iOS complete Data Protection
+(`ldgr/ldgr.entitlements`), CloudKit container `iCloud.com.kafkade.ldgr` and the
+prefixed `com.kafkade.ldgr` Keychain group. The vault lives in Documents inside
+the signed app's container.
+
+CI builds Mac, iOS Simulator and unsigned iOS-device apps, checks their SQLCipher
+linkage and dormant containment, and runs package and app tests on both platforms.
+CI tests are unsigned and do not test Keychain, biometrics, sandbox enforcement or
+CloudKit access. Those require provisioned builds (#358/#385); entitlement
+configuration alone does not enable sync or implement key custody.
+Debug XCTest hosts use an isolated temporary vault path, never the developer's
+Documents vault.
 
 ## Architecture
 

@@ -104,10 +104,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The iPhone and Mac app now requires iOS 26 or macOS 26
 - The CLI and self-hosted server are dormant while ldgr focuses on the iPhone + Mac alpha: no new CLI or server binaries, crates or container images are published. Previously published releases and images are unaffected
+- iPhone and Mac now run as a single ldgr app sharing one bundle identifier, app icon and settings, instead of separate iOS and macOS apps
 
 ### Removed
 
 - Self-hosted server sync is not included in the iPhone and Mac app while the alpha moves to iCloud sync. Sync settings now show that iCloud sync is coming in a later alpha build, and changes stay on the device until then
+- The Apple Watch app, watch complications, home screen widgets and Siri shortcuts are no longer part of the app. The app no longer writes net worth, spending or portfolio summaries outside the encrypted vault for them
 
 ### Fixed
 

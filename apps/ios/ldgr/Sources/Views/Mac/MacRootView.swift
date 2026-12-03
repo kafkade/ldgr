@@ -19,9 +19,6 @@ struct MacRootView: View {
     @State private var showImporter = false
     @State private var infoMessage: String?
 
-    @Environment(WatchConnectivityManager.self) private var watchManager
-    @Environment(WidgetDataManager.self) private var widgetManager
-
     /// Sidebar sections. Mirrors the iOS tabs so the view models and content
     /// views are shared verbatim.
     enum Section: String, CaseIterable, Identifiable {
@@ -58,16 +55,6 @@ struct MacRootView: View {
             await store.reload(client: client)
             syncManager.configure(client: client)
             await syncManager.refreshStatus(client: client)
-            await watchManager.sendUpdate(from: store, client: client)
-            await widgetManager.sendUpdate(from: store, client: client)
-        }
-        .onChange(of: store.isLoading) { oldValue, newValue in
-            if oldValue && !newValue {
-                Task {
-                    await watchManager.sendUpdate(from: store, client: client)
-                    await widgetManager.sendUpdate(from: store, client: client)
-                }
-            }
         }
         .sheet(isPresented: $showNewTransaction) {
             TransactionFormView(client: client, store: store, editingTransaction: nil)
@@ -193,7 +180,6 @@ struct MacRootView: View {
     private func lockVault() {
         guard appState.status == .unlocked else { return }
         client.close()
-        widgetManager.clearOnLock()
         appState.transitionToLocked()
     }
 
