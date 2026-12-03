@@ -5,3 +5,4 @@ The Cloudflare Worker market-data proxy is **dormant**: the iPhone + Mac alpha u
 - **CI:** the non-gating "Dormant: Market proxy (Worker)" job still runs on changes here.
 - **Deployment:** no deployments are planned during the alpha.
 - **Changes:** security fixes only.
+- **Dependencies:** Dependabot version updates are off; security updates arrive grouped with `apps/web` in one PR (`.github/dependabot.yml`).

@@ -4,5 +4,5 @@ The Next.js + WASM web app (including the admin panel) is **dormant** during the
 
 - **CI:** the non-gating "Dormant: Web (Next.js)" job still runs on changes here; failures don't block merges.
 - **Publishing:** the web container image workflow is disabled (`.github/dormant-workflows/`).
-- **Dependencies:** Dependabot version updates for `apps/web` are paused; security updates still arrive.
+- **Dependencies:** Dependabot version updates for `apps/web` are off; security updates arrive grouped with `infra/market-proxy` in one PR (`.github/dependabot.yml`).
 - **Changes:** security fixes only.
