@@ -34,9 +34,26 @@ updates:
         patterns:
           - "*"
 
-  # npm (apps/web) version updates are paused while the web app is dormant
-  # (ADR-012 D-11). Security updates still arrive through the repository's
-  # Dependabot security-updates setting.
+  # npm: the web app and the market proxy are dormant (ADR-012 D-11), so version
+  # updates are off (limit 0) and only security updates arrive, grouped into
+  # one PR across both directories instead of one PR per package.
+  - package-ecosystem: "npm"
+    directories:
+      - "/apps/web"
+      - "/infra/market-proxy"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   # Swift (iOS bindings)
   - package-ecosystem: "swift"
