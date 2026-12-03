@@ -1,8 +1,5 @@
-/// Idiomatic Swift async/await wrapper for ldgr FFI bindings.
-///
-/// Wraps the synchronous UniFFI-generated `LdgrVault` in Swift concurrency,
-/// dispatching heavy crypto operations (vault creation, unlock) to a background
-/// executor so they never block the main actor.
+/// Idiomatic Swift wrapper for the ldgr FFI bindings: the ``LdgrClient`` actor
+/// owns the vault's working store (release-alpha N-11).
 ///
 /// Usage:
 /// ```swift
@@ -10,8 +7,8 @@
 /// let recoveryKey = try await client.createVault(password: "secret", name: "My Finances")
 /// // IMPORTANT: Show recoveryKey to the user and have them save it!
 ///
-/// let accountId = try client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
-/// let txId = try client.addTransaction(
+/// let accountId = try await client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
+/// let txId = try await client.addTransaction(
 ///     date: "2024-06-15",
 ///     description: "Grocery store",
 ///     status: .cleared,
@@ -20,11 +17,12 @@
 ///         .init(accountId: expenseId, amount: "50.00", commodity: "USD"),
 ///     ]
 /// )
-/// let balances = try client.balance()
+/// let balances = try await client.balance()
 /// ```
 
 import Foundation
 import LdgrFFI
+import os
 
 // MARK: - Public Types
 
@@ -80,6 +78,29 @@ public struct Posting: Sendable, Identifiable {
     public let accountId: String
     public let amount: String?
     public let commodity: String?
+}
+
+/// A revocable permission for a multi-step flow (a sync cycle) to keep writing.
+///
+/// The store actor checks it when each call is admitted; once ``revoke()`` is
+/// called, calls still queued with it throw ``LdgrClientError/cancelled``. A
+/// call already running finishes (it is ordered before the revocation).
+public final class SyncTicket: Sendable {
+    private let valid = OSAllocatedUnfairLock(initialState: true)
+
+    public init() {}
+
+    public var isValid: Bool { valid.withLock { $0 } }
+
+    public func revoke() { valid.withLock { $0 = false } }
+}
+
+/// A consistent read of the ledger: see ``LdgrClient/snapshot()``.
+public struct LedgerSnapshot: Sendable {
+    public let vaultName: String
+    public let accounts: [Account]
+    public let transactions: [Transaction]
+    public let balances: [BalanceEntry]
 }
 
 /// A single balance entry (account + amount + commodity).
@@ -159,7 +180,7 @@ public struct ImportSummary: Sendable {
 }
 
 /// Errors from the ldgr vault.
-public enum LdgrClientError: Error, LocalizedError, Sendable {
+public enum LdgrClientError: Error, LocalizedError, Sendable, Equatable {
     case vaultLocked
     case invalidPassword
     case cryptoError(String)
@@ -168,6 +189,12 @@ public enum LdgrClientError: Error, LocalizedError, Sendable {
     case notFound(String)
     case conflict(String)
     case ioError(String)
+    /// The call stopped because the vault was locked (or is being replaced)
+    /// while it ran; nothing it was writing was committed.
+    case cancelled
+    /// An internal error. Carries no details; the vault was locked as a
+    /// precaution and must be unlocked again.
+    case `internal`
 
     public var errorDescription: String? {
         switch self {
@@ -179,6 +206,8 @@ public enum LdgrClientError: Error, LocalizedError, Sendable {
         case .notFound(let msg): return "Not found: \(msg)"
         case .conflict(let msg): return "Conflict: \(msg)"
         case .ioError(let msg): return "I/O error: \(msg)"
+        case .cancelled: return "Cancelled because the vault was locked."
+        case .internal: return "Internal error. The vault was locked; unlock it again."
         }
     }
 
@@ -200,95 +229,263 @@ public enum LdgrClientError: Error, LocalizedError, Sendable {
             self = .conflict(String(describing: ffiError))
         case .IoError:
             self = .ioError(String(describing: ffiError))
+        case .Cancelled:
+            self = .cancelled
+        case .Internal:
+            self = .internal
         }
+    }
+
+    /// Map any error from the generated bindings. Anything other than a typed
+    /// `LdgrError` (for example UniFFI's own internal error, whose message
+    /// could carry details) becomes the payload-free ``internal``.
+    static func from(_ error: any Error) -> LdgrClientError {
+        if let ffi = error as? LdgrError {
+            return LdgrClientError(from: ffi)
+        }
+        return .internal
+    }
+}
+
+/// Run a generated-binding call, mapping its errors to ``LdgrClientError``.
+func bridged<T>(_ body: () throws -> T) throws(LdgrClientError) -> T {
+    do {
+        return try body()
+    } catch {
+        throw LdgrClientError.from(error)
+    }
+}
+
+/// Exact decimal amounts (release-alpha N-08).
+public enum LdgrAmount {
+    /// Normalize an amount to the canonical exact text the vault stores:
+    /// `-?DIGITS(.DIGITS)?`, at most 28 decimal places, never rounded
+    /// (`007.50` → `7.50`). Parsing lives in Rust; locale-aware entry is the
+    /// caller's job.
+    ///
+    /// - Throws: ``LdgrClientError/invalidInput(_:)`` for anything else
+    ///   (`1e3`, `+5`, `.5`, `1,000`, or more precision than can be stored).
+    public static func normalize(_ text: String) throws(LdgrClientError) -> String {
+        try bridged { try normalizeAmount(amount: text) }
     }
 }
 
 // MARK: - LdgrClient
 
-/// Thread-safe async wrapper around the ldgr vault.
+/// The single owner of the vault's working store (release-alpha N-11).
 ///
-/// Heavy operations (create, open) are dispatched to a background executor.
-/// Light operations (list, balance) run synchronously but are still safe
-/// to call from any actor context.
-public final class LdgrClient: @unchecked Sendable {
+/// An actor on its own serial executor: every store operation runs one at a
+/// time, off the main actor and off Swift's cooperative pool, so blocking work
+/// (Argon2 key derivation, SQL) never stalls the UI. Callers `await` each call.
+/// The underlying handle never leaves the actor: CloudKit and file work receive
+/// values (bytes, strings), never the store.
+///
+/// Locking is two-step so it never waits for work in flight: ``close()``
+/// returns immediately — new calls are refused, running SQL is interrupted, and
+/// queued unlocks are cancelled — and the actor drops the keys and connection
+/// once the call in flight returns. A call that was running when the lock
+/// arrived throws ``LdgrClientError/cancelled`` and commits nothing, unless it
+/// had already committed. Unlock calls capture the lock generation when they
+/// are made (before queueing), so an unlock requested before a lock never
+/// completes after it.
+public actor LdgrClient {
     private let vault: LdgrVault
+    private let queue: DispatchSerialQueue
+
+    public nonisolated var unownedExecutor: UnownedSerialExecutor {
+        queue.asUnownedSerialExecutor()
+    }
 
     /// Create a client pointing at the given vault directory.
     ///
-    /// Does not open or create anything — call `createVault` or `open` next.
-    public init(path: String) throws {
-        do {
-            self.vault = try LdgrVault(path: path)
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    /// Does not open or create anything — call `createVault` or `unlock` next.
+    public init(path: String) throws(LdgrClientError) {
+        queue = DispatchSerialQueue(label: "com.kafkade.ldgr.store", qos: .userInitiated)
+        vault = try bridged { try LdgrVault(path: path) }
     }
 
-    /// Whether the vault is currently unlocked.
-    public var isUnlocked: Bool {
+    // MARK: - Lock state (never waits)
+
+    /// Whether the vault is unlocked and usable. False as soon as a lock is
+    /// requested.
+    public nonisolated var isUnlocked: Bool {
         vault.isUnlocked()
     }
 
-    // MARK: - Heavy Operations (async)
+    /// Lock the vault without waiting: refuses new calls, interrupts running
+    /// SQL, cancels queued unlocks, then drops all in-memory keys and the
+    /// connection once the call in flight returns. Safe from any context,
+    /// including the main actor.
+    public nonisolated func close() {
+        let ticket = vault.requestLock()
+        Task { await self.finishLock(ticket) }
+    }
+
+    /// Lock and wait until the keys and connection are dropped.
+    public func closeAndWait() {
+        vault.finishLock(ticket: vault.requestLock())
+    }
+
+    private func finishLock(_ ticket: UInt64) {
+        vault.finishLock(ticket: ticket)
+    }
+
+    // MARK: - Create and unlock
 
     /// Create a new vault. Returns the recovery key.
     ///
-    /// This is computationally expensive (Argon2 key derivation) and runs
-    /// on a background thread.
+    /// Runs Argon2 key derivation on the actor's executor. If a lock is
+    /// requested after the vault was written, the recovery key is still
+    /// returned (the vault exists) but the vault stays locked — check
+    /// ``isUnlocked``.
     ///
     /// - Important: Present the recovery key to the user immediately.
     ///   It cannot be retrieved later.
-    public func createVault(password: String, name: String) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            Task.detached { [vault] in
-                do {
-                    let key = try vault.createVault(password: password, name: name)
-                    continuation.resume(returning: key)
-                } catch let error as LdgrError {
-                    continuation.resume(throwing: LdgrClientError(from: error))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+    public nonisolated func createVault(password: String, name: String) async throws(LdgrClientError) -> String {
+        let generation = vault.lockGeneration()
+        return try await performCreate(password: password, name: name, generation: generation)
+    }
+
+    private func performCreate(password: String, name: String, generation: UInt64) throws(LdgrClientError) -> String {
+        try bridged { try vault.createVault(password: password, name: name, generation: generation) }
+    }
+
+    /// Unlock with the master password, migrating a legacy plaintext store
+    /// first if needed (one lock generation covers the whole attempt).
+    public nonisolated func unlock(password: String) async throws(LdgrClientError) {
+        let generation = vault.lockGeneration()
+        try await performUnlock(generation: generation) { vault, generation in
+            if try vault.needsMigration() {
+                try vault.migrate(password: password, generation: generation)
             }
+            try vault.open(password: password, generation: generation)
         }
     }
 
-    /// Unlock an existing vault with the given password.
-    ///
-    /// This is computationally expensive (Argon2 key derivation) and runs
-    /// on a background thread.
-    public func open(password: String) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            Task.detached { [vault] in
-                do {
-                    try vault.open(password: password)
-                    continuation.resume()
-                } catch let error as LdgrError {
-                    continuation.resume(throwing: LdgrClientError(from: error))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+    /// Unlock with the generation read earlier (tests: simulate an unlock that
+    /// was queued before a lock).
+    nonisolated func unlock(password: String, generation: UInt64) async throws(LdgrClientError) {
+        try await performUnlock(generation: generation) { vault, generation in
+            try vault.open(password: password, generation: generation)
         }
     }
 
-    /// Lock the vault, clearing all in-memory keys.
-    public func close() {
-        vault.close()
+    /// The current lock generation (tests).
+    nonisolated var lockGeneration: UInt64 { vault.lockGeneration() }
+
+    /// Unlock with a previously exported session key (biometric unlock),
+    /// migrating a legacy plaintext store first if needed.
+    public nonisolated func unlock(sessionKey: Data) async throws(LdgrClientError) {
+        let generation = vault.lockGeneration()
+        let key = [UInt8](sessionKey)
+        try await performUnlock(generation: generation) { vault, generation in
+            if try vault.needsMigration() {
+                try vault.migrateWithSessionKey(key: key, generation: generation)
+            }
+            try vault.openWithSessionKey(key: key, generation: generation)
+        }
     }
+
+    private func performUnlock(
+        generation: UInt64,
+        _ body: @Sendable (LdgrVault, UInt64) throws -> Void
+    ) throws(LdgrClientError) {
+        try bridged { try body(vault, generation) }
+    }
+
+    /// Unlock with the master password (no migration). Prefer
+    /// ``unlock(password:)``.
+    public nonisolated func open(password: String) async throws(LdgrClientError) {
+        let generation = vault.lockGeneration()
+        try await performUnlock(generation: generation) { vault, generation in
+            try vault.open(password: password, generation: generation)
+        }
+    }
+
+    /// Unlock with a session key (no migration). Prefer ``unlock(sessionKey:)``.
+    public nonisolated func openWithSessionKey(_ key: Data) async throws(LdgrClientError) {
+        let generation = vault.lockGeneration()
+        let bytes = [UInt8](key)
+        try await performUnlock(generation: generation) { vault, generation in
+            try vault.openWithSessionKey(key: bytes, generation: generation)
+        }
+    }
+
+    /// Whether the on-disk working store is a legacy **plaintext** database that
+    /// must be migrated before it can be opened. ``unlock(password:)`` and
+    /// ``unlock(sessionKey:)`` do this automatically.
+    public func needsMigration() throws(LdgrClientError) -> Bool {
+        try bridged { try vault.needsMigration() }
+    }
+
+    /// Migrate a legacy plaintext working store to the encrypted format (keeps
+    /// the original as `.plaintext.bak`). Leaves the vault locked. Prefer
+    /// ``unlock(password:)``.
+    public nonisolated func migrate(password: String) async throws(LdgrClientError) {
+        let generation = vault.lockGeneration()
+        try await performUnlock(generation: generation) { vault, generation in
+            try vault.migrate(password: password, generation: generation)
+        }
+    }
+
+    /// Migrate a legacy plaintext working store using a session key. Leaves the
+    /// vault locked. Prefer ``unlock(sessionKey:)``.
+    public nonisolated func migrateWithSessionKey(_ key: Data) async throws(LdgrClientError) {
+        let generation = vault.lockGeneration()
+        let bytes = [UInt8](key)
+        try await performUnlock(generation: generation) { vault, generation in
+            try vault.migrateWithSessionKey(key: bytes, generation: generation)
+        }
+    }
+
+    // MARK: - Session binding
+
+    /// The unlocked session's identity, or `nil` when locked (or a lock was
+    /// requested). Never waits. Compare before and after an `await` to tell
+    /// whether a result still belongs to the session that is open now.
+    public nonisolated var session: UInt64? {
+        vault.currentSession()
+    }
+
+    /// Run `body` against the store in the session that is open now. It runs
+    /// later, on the actor; if that session ended meanwhile (even if another
+    /// started), it throws ``LdgrClientError/cancelled`` instead.
+    /// With `session`, the call is bound to that session instead (a multi-step
+    /// flow such as a sync cycle passes the one it started in).
+    private nonisolated func submit<T: Sendable>(
+        session: UInt64? = nil,
+        ticket: SyncTicket? = nil,
+        _ body: @escaping @Sendable (LdgrVault) throws -> T
+    ) async throws(LdgrClientError) -> T {
+        guard let session = session ?? vault.currentSession() else { throw .vaultLocked }
+        return try await run(in: session, ticket: ticket, body)
+    }
+
+    private func run<T: Sendable>(
+        in session: UInt64,
+        ticket: SyncTicket? = nil,
+        _ body: @Sendable (LdgrVault) throws -> T
+    ) throws(LdgrClientError) -> T {
+        // On the actor nothing else can unlock; Rust refuses work if a lock
+        // arrives after this check.
+        guard vault.currentSession() == session, ticket?.isValid != false else { throw .cancelled }
+        return try bridged { try body(vault) }
+    }
+
+    /// The vault name, run in `session` (tests: simulate a call submitted in
+    /// an earlier session).
+    nonisolated func vaultName(inSession session: UInt64) async throws(LdgrClientError) -> String {
+        try await run(in: session) { try $0.vaultName() }
+    }
+
+    // MARK: - Keys
 
     /// Export the session key for secure caching (e.g., iOS Keychain).
     ///
     /// Returns exactly 32 bytes. These bytes grant full vault access —
     /// store them only in a biometric-protected Keychain item.
-    public func exportSessionKey() throws -> Data {
-        do {
-            let bytes = try vault.exportSessionKey()
-            return Data(bytes)
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    public nonisolated func exportSessionKey() async throws(LdgrClientError) -> Data {
+        try await submit { Data(try $0.exportSessionKey()) }
     }
 
     /// The **vault's** Argon2id salt and parameters (from the vault header).
@@ -297,8 +494,8 @@ public final class LdgrClient: @unchecked Sendable {
     /// account auth: `MK_auth` is derived from an account-scoped KDF
     /// (``LdgrSync/generateAccountKdf()``), decoupled from any vault (#296).
     /// Requires the vault to be unlocked.
-    public func kdfParams() throws -> KdfParams {
-        do {
+    public nonisolated func kdfParams() async throws(LdgrClientError) -> KdfParams {
+        try await submit { vault in
             let p = try vault.kdfParams()
             return KdfParams(
                 salt: Data(p.salt),
@@ -306,264 +503,177 @@ public final class LdgrClient: @unchecked Sendable {
                 iterations: p.iterations,
                 parallelism: p.parallelism
             )
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
         }
     }
 
-    /// Unlock the vault using a previously exported session key.
-    ///
-    /// Skips Argon2id derivation — used for biometric unlock where the
-    /// session key was stored in the OS keychain.
-    public func openWithSessionKey(_ key: Data) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            Task.detached { [vault] in
-                do {
-                    try vault.openWithSessionKey(key: Array(key))
-                    continuation.resume()
-                } catch let error as LdgrError {
-                    continuation.resume(throwing: LdgrClientError(from: error))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
-    // MARK: - At-Rest Migration (issue #315)
-
-    /// Whether the on-disk working store is a legacy **plaintext** database that
-    /// must be migrated to the encrypted (SQLCipher) format before it can be
-    /// opened.
-    ///
-    /// Only reads the file header — does not require the vault to be unlocked.
-    /// Callers should check this before ``open(password:)`` /
-    /// ``openWithSessionKey(_:)`` and, if `true`, run ``migrate(password:)``
-    /// (password path) or ``migrateWithSessionKey(_:)`` (biometric path) first.
-    public func needsMigration() throws -> Bool {
-        do {
-            return try vault.needsMigration()
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
-    }
-
-    /// Migrate a legacy plaintext working store to the encrypted format, keyed by
-    /// the vault key derived from `password`.
-    ///
-    /// Mirrors the CLI's explicit `ldgr migrate`: verifies the password, rewrites
-    /// the store as SQLCipher-encrypted, checks the copy preserves the schema and
-    /// every table's row count, then atomically swaps it in — keeping the original
-    /// as a `.plaintext.bak` backup. A no-op if the store is already encrypted.
-    /// Leaves the vault **locked**; call ``open(password:)`` afterwards. Runs on a
-    /// background thread (SQLCipher export can be expensive for large ledgers).
-    public func migrate(password: String) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            Task.detached { [vault] in
-                do {
-                    try vault.migrate(password: password)
-                    continuation.resume()
-                } catch let error as LdgrError {
-                    continuation.resume(throwing: LdgrClientError(from: error))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
-    /// Migrate a legacy plaintext working store using a previously exported
-    /// session key (biometric-unlock path).
-    ///
-    /// Like ``migrate(password:)`` but keyed from the cached 32-byte session key,
-    /// so a biometric user upgrading from an unencrypted build is not forced to
-    /// re-enter their password. Leaves the vault **locked**; call
-    /// ``openWithSessionKey(_:)`` afterwards.
-    public func migrateWithSessionKey(_ key: Data) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            Task.detached { [vault] in
-                do {
-                    try vault.migrateWithSessionKey(key: Array(key))
-                    continuation.resume()
-                } catch let error as LdgrError {
-                    continuation.resume(throwing: LdgrClientError(from: error))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
-    // MARK: - Light Operations (sync, still safe from any actor)
+    // MARK: - Ledger
 
     /// Get the vault name.
-    public func vaultName() throws -> String {
-        do {
-            return try vault.vaultName()
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    public nonisolated func vaultName() async throws(LdgrClientError) -> String {
+        try await submit { try $0.vaultName() }
     }
 
     /// The SQLCipher crypto provider of the open working store (diagnostic;
     /// `commoncrypto` in shipped Apple builds).
-    public func storageCipherProvider() throws -> String {
-        do {
-            return try vault.storageCipherProvider()
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    public nonisolated func storageCipherProvider() async throws(LdgrClientError) -> String {
+        try await submit { try $0.storageCipherProvider() }
     }
 
     /// Create a new account. Returns the account ID.
-    public func addAccount(
+    public nonisolated func addAccount(
         name: String,
         type: AccountKind,
         commodity: String? = nil
-    ) throws -> String {
-        do {
-            return try vault.addAccount(
-                name: name,
-                accountType: type.rawValue,
-                commodity: commodity
-            )
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
+    ) async throws(LdgrClientError) -> String {
+        try await submit {
+            try $0.addAccount(name: name, accountType: type.rawValue, commodity: commodity)
         }
     }
 
     /// List all accounts.
-    public func listAccounts() throws -> [Account] {
-        do {
-            return try vault.listAccounts().map { ffi in
-                Account(
-                    id: ffi.id,
-                    name: ffi.name,
-                    type: AccountKind(rawValue: ffi.accountType) ?? .asset,
-                    commodity: ffi.commodity
-                )
-            }
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    public nonisolated func listAccounts() async throws(LdgrClientError) -> [Account] {
+        try await submit(Self.accounts)
     }
 
     /// Add a new transaction. Returns the transaction ID.
-    public func addTransaction(
+    ///
+    /// Amounts must be exact decimal text (see ``LdgrAmount/normalize(_:)``);
+    /// they are stored canonically and never rounded.
+    public nonisolated func addTransaction(
         date: String,
         description: String,
         status: TransactionKind = .unmarked,
         postings: [NewPosting]
-    ) throws -> String {
-        do {
-            let ffiPostings = postings.map { p in
-                FfiNewPosting(
-                    accountId: p.accountId,
-                    amount: p.amount,
-                    commodity: p.commodity
-                )
-            }
-            return try vault.addTransaction(
+    ) async throws(LdgrClientError) -> String {
+        try await submit {
+            try $0.addTransaction(
                 date: date,
                 description: description,
                 status: status.rawValue,
-                postings: ffiPostings
+                postings: Self.ffiPostings(postings)
             )
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
+        }
+    }
+
+    /// Replace transaction `id` with a new version in one atomic step (the old
+    /// one is deleted only if the new one is saved). Returns the new ID.
+    public nonisolated func replaceTransaction(
+        id: String,
+        date: String,
+        description: String,
+        status: TransactionKind = .unmarked,
+        postings: [NewPosting]
+    ) async throws(LdgrClientError) -> String {
+        try await submit {
+            try $0.replaceTransaction(
+                id: id,
+                date: date,
+                description: description,
+                status: status.rawValue,
+                postings: Self.ffiPostings(postings)
+            )
         }
     }
 
     /// Import an hledger-journal document into the vault.
     ///
     /// Parses `source` (the supported hledger subset), creates any referenced
-    /// accounts, and inserts each transaction. Parsing and inserts can be
-    /// non-trivial for large journals, so the work runs on a background thread.
+    /// accounts, and inserts each transaction — all or nothing, so a failed or
+    /// cancelled import can simply be retried.
     ///
     /// - Throws: ``LdgrClientError/invalidInput(_:)`` with offending line
     ///   numbers when the journal cannot be parsed; nothing is written in that
     ///   case.
-    public func importJournal(source: String) async throws -> ImportSummary {
-        try await withCheckedThrowingContinuation { continuation in
-            Task.detached { [vault] in
-                do {
-                    let ffi = try vault.importJournal(source: source)
-                    continuation.resume(
-                        returning: ImportSummary(
-                            accountsCreated: ffi.accountsCreated,
-                            transactionsImported: ffi.transactionsImported
-                        )
-                    )
-                } catch let error as LdgrError {
-                    continuation.resume(throwing: LdgrClientError(from: error))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+    public nonisolated func importJournal(source: String) async throws(LdgrClientError) -> ImportSummary {
+        try await submit { vault in
+            let ffi = try vault.importJournal(source: source)
+            return ImportSummary(
+                accountsCreated: ffi.accountsCreated,
+                transactionsImported: ffi.transactionsImported
+            )
         }
     }
 
-    /// List all transactions.
-    public func listTransactions() throws -> [Transaction] {
-        do {
-            return try vault.listTransactions().map { ffi in
-                Transaction(
-                    id: ffi.id,
-                    date: ffi.date,
-                    description: ffi.description,
-                    status: TransactionKind(rawValue: ffi.status) ?? .unmarked,
-                    postings: ffi.postings.map { p in
-                        Posting(
-                            id: p.id,
-                            accountId: p.accountId,
-                            amount: p.amount,
-                            commodity: p.commodity
-                        )
-                    }
-                )
-            }
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    /// List all transactions. Amounts are canonical exact decimal text.
+    public nonisolated func listTransactions() async throws(LdgrClientError) -> [Transaction] {
+        try await submit(Self.transactions)
     }
 
     /// Soft-delete a transaction.
-    public func deleteTransaction(id: String) throws {
-        do {
-            try vault.deleteTransaction(id: id)
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
+    public nonisolated func deleteTransaction(id: String) async throws(LdgrClientError) {
+        try await submit { try $0.deleteTransaction(id: id) }
+    }
+
+    /// Compute account balances. Totals are exact; a total that can't be
+    /// represented exactly throws ``LdgrClientError/invalidInput(_:)``.
+    public nonisolated func balance(
+        accountFilter: String? = nil,
+        beginDate: String? = nil,
+        endDate: String? = nil
+    ) async throws(LdgrClientError) -> [BalanceEntry] {
+        try await submit {
+            try Self.balances($0, accountFilter: accountFilter, beginDate: beginDate, endDate: endDate)
         }
     }
 
-    /// Compute account balances.
-    public func balance(
+    /// Name, accounts, transactions and balances read in one call on the
+    /// owner actor, so they describe the same state of the ledger.
+    public nonisolated func snapshot() async throws(LdgrClientError) -> LedgerSnapshot {
+        try await submit { vault in
+            LedgerSnapshot(
+                vaultName: try vault.vaultName(),
+                accounts: try Self.accounts(vault),
+                transactions: try Self.transactions(vault),
+                balances: try Self.balances(vault)
+            )
+        }
+    }
+
+    private static func ffiPostings(_ postings: [NewPosting]) -> [FfiNewPosting] {
+        postings.map { FfiNewPosting(accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity) }
+    }
+
+    @Sendable private static func accounts(_ vault: LdgrVault) throws -> [Account] {
+        try vault.listAccounts().map { ffi in
+            Account(
+                id: ffi.id,
+                name: ffi.name,
+                type: AccountKind(rawValue: ffi.accountType) ?? .asset,
+                commodity: ffi.commodity
+            )
+        }
+    }
+
+    @Sendable private static func transactions(_ vault: LdgrVault) throws -> [Transaction] {
+        try vault.listTransactions().map { ffi in
+            Transaction(
+                id: ffi.id,
+                date: ffi.date,
+                description: ffi.description,
+                status: TransactionKind(rawValue: ffi.status) ?? .unmarked,
+                postings: ffi.postings.map { p in
+                    Posting(id: p.id, accountId: p.accountId, amount: p.amount, commodity: p.commodity)
+                }
+            )
+        }
+    }
+
+    private static func balances(
+        _ vault: LdgrVault,
         accountFilter: String? = nil,
         beginDate: String? = nil,
         endDate: String? = nil
     ) throws -> [BalanceEntry] {
-        do {
-            return try vault.balance(
-                accountFilter: accountFilter,
-                beginDate: beginDate,
-                endDate: endDate
-            ).map { ffi in
-                BalanceEntry(
-                    account: ffi.account,
-                    amount: ffi.amount,
-                    commodity: ffi.commodity
-                )
-            }
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
+        try vault.balance(accountFilter: accountFilter, beginDate: beginDate, endDate: endDate).map {
+            BalanceEntry(account: $0.account, amount: $0.amount, commodity: $0.commodity)
         }
     }
 
     // MARK: - Sync Operations
 
     /// Get current sync status.
-    public func syncStatus() throws -> SyncStatus {
-        do {
+    public nonisolated func syncStatus() async throws(LdgrClientError) -> SyncStatus {
+        try await submit { vault in
             let ffi = try vault.syncStatus()
             return SyncStatus(
                 pendingEventCount: ffi.pendingEventCount,
@@ -571,15 +681,13 @@ public final class LdgrClient: @unchecked Sendable {
                 lastSyncAt: ffi.lastSyncAt,
                 deviceId: ffi.deviceId
             )
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
         }
     }
 
     /// Get all pending (un-synced) events.
-    public func pendingSyncEvents() throws -> [SyncEvent] {
-        do {
-            return try vault.pendingSyncEvents().map { ffi in
+    public nonisolated func pendingSyncEvents() async throws(LdgrClientError) -> [SyncEvent] {
+        try await submit { vault in
+            try vault.pendingSyncEvents().map { ffi in
                 SyncEvent(
                     id: ffi.id,
                     deviceId: ffi.deviceId,
@@ -590,24 +698,22 @@ public final class LdgrClient: @unchecked Sendable {
                     synced: ffi.synced
                 )
             }
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
         }
     }
 
     /// Mark events as synced after successful push.
-    public func markEventsSynced(eventIds: [String]) throws {
-        do {
-            try vault.markEventsSynced(eventIds: eventIds)
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    public nonisolated func markEventsSynced(
+        eventIds: [String],
+        session: UInt64? = nil,
+        ticket: SyncTicket? = nil
+    ) async throws(LdgrClientError) {
+        try await submit(session: session, ticket: ticket) { try $0.markEventsSynced(eventIds: eventIds) }
     }
 
     /// Get all unresolved sync conflicts.
-    public func listConflicts() throws -> [SyncConflict] {
-        do {
-            return try vault.listConflicts().map { ffi in
+    public nonisolated func listConflicts() async throws(LdgrClientError) -> [SyncConflict] {
+        try await submit { vault in
+            try vault.listConflicts().map { ffi in
                 SyncConflict(
                     id: ffi.id,
                     entityType: ffi.entityType,
@@ -617,18 +723,12 @@ public final class LdgrClient: @unchecked Sendable {
                     detectedAt: ffi.detectedAt
                 )
             }
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
         }
     }
 
     /// Resolve a sync conflict.
-    public func resolveConflict(id: String, resolution: ConflictResolution) throws {
-        do {
-            try vault.resolveConflict(conflictId: id, resolution: resolution.rawValue)
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
-        }
+    public nonisolated func resolveConflict(id: String, resolution: ConflictResolution) async throws(LdgrClientError) {
+        try await submit { try $0.resolveConflict(conflictId: id, resolution: resolution.rawValue) }
     }
 
     /// Compose all currently-pending sync events into one encrypted batch blob.
@@ -636,8 +736,11 @@ public final class LdgrClient: @unchecked Sendable {
     /// Returns `nil` when there are no pending events. Does **not** mark events
     /// synced — upload the ``ExportedBatch/ciphertext`` first, then call
     /// ``markEventsSynced(eventIds:)`` with ``ExportedBatch/eventIds``.
-    public func exportPendingBatch() throws -> ExportedBatch? {
-        do {
+    public nonisolated func exportPendingBatch(
+        session: UInt64? = nil,
+        ticket: SyncTicket? = nil
+    ) async throws(LdgrClientError) -> ExportedBatch? {
+        try await submit(session: session, ticket: ticket) { vault in
             guard let ffi = try vault.exportPendingBatch() else { return nil }
             return ExportedBatch(
                 batchId: ffi.batchId,
@@ -645,8 +748,6 @@ public final class LdgrClient: @unchecked Sendable {
                 ciphertext: Data(ffi.ciphertext),
                 eventIds: ffi.eventIds
             )
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
         }
     }
 
@@ -655,16 +756,14 @@ public final class LdgrClient: @unchecked Sendable {
     /// Decrypts, three-way merges, applies cleanly-merged events, and persists
     /// any conflicts for review (retrievable via ``listConflicts()``). Returns
     /// the applied / conflict / skipped counts. Idempotent.
-    public func ingestBatch(ciphertext: Data) throws -> IngestOutcome {
-        do {
+    public nonisolated func ingestBatch(
+        ciphertext: Data,
+        session: UInt64? = nil,
+        ticket: SyncTicket? = nil
+    ) async throws(LdgrClientError) -> IngestOutcome {
+        try await submit(session: session, ticket: ticket) { vault in
             let ffi = try vault.ingestBatch(ciphertext: [UInt8](ciphertext))
-            return IngestOutcome(
-                applied: ffi.applied,
-                conflicts: ffi.conflicts,
-                skipped: ffi.skipped
-            )
-        } catch let error as LdgrError {
-            throw LdgrClientError(from: error)
+            return IngestOutcome(applied: ffi.applied, conflicts: ffi.conflicts, skipped: ffi.skipped)
         }
     }
 }

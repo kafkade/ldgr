@@ -20,15 +20,16 @@ final class LdgrSwiftTests: XCTestCase {
         let recoveryKey = try await client.createVault(password: "test123", name: "Test Vault")
         XCTAssertFalse(recoveryKey.isEmpty, "Recovery key should be non-empty")
         XCTAssertTrue(client.isUnlocked)
-        XCTAssertEqual(try client.vaultName(), "Test Vault")
+        let name = try await client.vaultName()
+        XCTAssertEqual(name, "Test Vault")
 
         // 2. Create accounts
-        let checkingId = try client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
-        let foodId = try client.addAccount(name: "Expenses:Food", type: .expense, commodity: "USD")
+        let checkingId = try await client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
+        let foodId = try await client.addAccount(name: "Expenses:Food", type: .expense, commodity: "USD")
         XCTAssertFalse(checkingId.isEmpty)
 
         // 3. Add transaction
-        let txId = try client.addTransaction(
+        let txId = try await client.addTransaction(
             date: "2024-06-15",
             description: "Grocery store",
             status: .cleared,
@@ -40,7 +41,7 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertFalse(txId.isEmpty)
 
         // 4. Query balance
-        let balances = try client.balance()
+        let balances = try await client.balance()
         XCTAssertFalse(balances.isEmpty, "Balance should have entries")
 
         // 5. Lock and unlock
@@ -51,7 +52,7 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertTrue(client.isUnlocked)
 
         // Data persisted
-        let txns = try client.listTransactions()
+        let txns = try await client.listTransactions()
         XCTAssertEqual(txns.count, 1)
         XCTAssertEqual(txns[0].description, "Grocery store")
     }
@@ -69,12 +70,8 @@ final class LdgrSwiftTests: XCTestCase {
         do {
             try await client.open(password: "wrong")
             XCTFail("Should have thrown")
-        } catch let error as LdgrClientError {
-            if case .invalidPassword = error {
-                // Expected
-            } else {
-                XCTFail("Expected invalidPassword, got \(error)")
-            }
+        } catch {
+            XCTAssertEqual(error, .invalidPassword)
         }
     }
 
@@ -90,7 +87,7 @@ final class LdgrSwiftTests: XCTestCase {
 
         let client = try LdgrClient(path: tmpDir.path)
         _ = try await client.createVault(password: "test123", name: "Secret Ledger")
-        _ = try client.addAccount(name: "Assets:SecretBank", type: .asset, commodity: "USD")
+        _ = try await client.addAccount(name: "Assets:SecretBank", type: .asset, commodity: "USD")
         client.close()
 
         let dbURL = tmpDir.appendingPathComponent("vault.db")
@@ -109,7 +106,8 @@ final class LdgrSwiftTests: XCTestCase {
         )
 
         // A freshly created (already encrypted) vault does not need migration.
-        XCTAssertFalse(try client.needsMigration())
+        let needsMigration = try await client.needsMigration()
+        XCTAssertFalse(needsMigration)
     }
 
     /// The shipped XCFramework must use SQLCipher's CommonCrypto provider
@@ -122,7 +120,194 @@ final class LdgrSwiftTests: XCTestCase {
 
         let client = try LdgrClient(path: tmpDir.path)
         _ = try await client.createVault(password: "test123", name: "Provider Check")
-        XCTAssertEqual(try client.storageCipherProvider(), "commoncrypto")
+        let provider = try await client.storageCipherProvider()
+        XCTAssertEqual(provider, "commoncrypto")
         client.close()
+    }
+
+    // MARK: - Owner actor, cancellation and exact amounts (#362, N-08, N-11)
+
+    private func makeVault(_ name: String = "Ledger") async throws -> (LdgrClient, URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let client = try LdgrClient(path: dir.path)
+        _ = try await client.createVault(password: "pw", name: name)
+        return (client, dir)
+    }
+
+    func testAmountsRoundTripExactly() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset, commodity: "USD")
+        let equity = try await client.addAccount(name: "Equity:Opening", type: .equity, commodity: "USD")
+        for amount in ["0.1", "0.2", "12345678901234567890.12345678"] {
+            _ = try await client.addTransaction(
+                date: "2024-01-01",
+                description: "x",
+                status: .cleared,
+                postings: [
+                    NewPosting(accountId: cash, amount: amount, commodity: "USD"),
+                    NewPosting(accountId: equity, amount: "-" + amount, commodity: "USD"),
+                ]
+            )
+        }
+        let balances = try await client.balance()
+        XCTAssertEqual(balances.first { $0.account == cash }?.amount, "12345678901234567890.42345678")
+        let amounts = try await client.listTransactions().compactMap { $0.postings.first?.amount }
+        XCTAssertEqual(Set(amounts), ["0.1", "0.2", "12345678901234567890.12345678"])
+
+        do {
+            _ = try await client.addTransaction(
+                date: "2024-01-01",
+                description: "x",
+                postings: [
+                    NewPosting(accountId: cash, amount: "1e3", commodity: "USD"),
+                    NewPosting(accountId: equity, amount: "-1000", commodity: "USD"),
+                ]
+            )
+            XCTFail("exponent notation must be rejected")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try LdgrAmount.normalize("007.50"), "7.50")
+        XCTAssertThrowsError(try LdgrAmount.normalize("1,000.00"))
+    }
+
+    func testConcurrentCallsRacingALockNeverCrash() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset, commodity: "USD")
+        let equity = try await client.addAccount(name: "Equity:Opening", type: .equity, commodity: "USD")
+
+        let outcomes = await withTaskGroup(of: String.self) { group in
+            for i in 0..<40 {
+                group.addTask {
+                    do {
+                        if i.isMultiple(of: 2) {
+                            _ = try await client.balance()
+                            return "read"
+                        } else {
+                            _ = try await client.addTransaction(
+                                date: "2024-01-01",
+                                description: "t\(i)",
+                                postings: [
+                                    NewPosting(accountId: cash, amount: "1", commodity: "USD"),
+                                    NewPosting(accountId: equity, amount: "-1", commodity: "USD"),
+                                ]
+                            )
+                            return "write"
+                        }
+                    } catch let error as LdgrClientError {
+                        switch error {
+                        case .vaultLocked, .cancelled: return "locked"
+                        default: return "unexpected: \(error)"
+                        }
+                    } catch {
+                        return "unexpected: \(error)"
+                    }
+                }
+                if i == 20 { client.close() }
+            }
+            return await group.reduce(into: [String]()) { $0.append($1) }
+        }
+        XCTAssertEqual(outcomes.filter { $0.hasPrefix("unexpected") }, [])
+        XCTAssertFalse(client.isUnlocked)
+
+        // Only committed writes exist, each one whole.
+        try await client.unlock(password: "pw")
+        // Every write that reported success committed; no other write did.
+        let stored = try await client.listTransactions().count
+        XCTAssertEqual(stored, outcomes.filter { $0 == "write" }.count)
+    }
+
+    func testUnlockRequestedBeforeALockIsCancelled() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await client.closeAndWait()
+        // An unlock submitted now carries this generation…
+        let queuedAt = client.lockGeneration
+        // …and a lock is requested before it runs.
+        client.close()
+        do {
+            try await client.unlock(password: "pw", generation: queuedAt)
+            XCTFail("an unlock queued before a lock must not unlock")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        XCTAssertFalse(client.isUnlocked)
+        XCTAssertNil(client.session)
+    }
+
+    func testWorkFromAnEndedSessionNeverRunsInANewOne() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = try XCTUnwrap(client.session)
+        await client.closeAndWait()
+        try await client.unlock(password: "pw")
+        let current = try XCTUnwrap(client.session)
+        XCTAssertNotEqual(old, current)
+        do {
+            _ = try await client.vaultName(inSession: old)
+            XCTFail("work submitted in an ended session must not run")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        let name = try await client.vaultName(inSession: current)
+        XCTAssertEqual(name, "Ledger")
+        // The public sync calls honour an explicit session the same way.
+        do {
+            _ = try await client.exportPendingBatch(session: old)
+            XCTFail("export bound to an ended session must not run")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        do {
+            try await client.markEventsSynced(eventIds: [], session: old)
+            XCTFail("acknowledgement bound to an ended session must not run")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+    }
+
+    func testRevokedSyncTicketStopsQueuedWrites() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.addAccount(name: "Assets:Cash", type: .asset)
+        let ticket = SyncTicket()
+        let batch = try await client.exportPendingBatch(ticket: ticket)
+        let eventIds = try XCTUnwrap(batch?.eventIds)
+        ticket.revoke()
+        do {
+            try await client.markEventsSynced(eventIds: eventIds, ticket: ticket)
+            XCTFail("a revoked ticket must stop the acknowledgement")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        let pending = try await client.pendingSyncEvents().count
+        XCTAssertEqual(pending, eventIds.count, "nothing was acknowledged")
+    }
+
+    func testReplaceTransactionIsOneStep() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset)
+        let equity = try await client.addAccount(name: "Equity:Opening", type: .equity)
+        let postings = { (amount: String) in
+            [NewPosting(accountId: cash, amount: amount), NewPosting(accountId: equity, amount: "-" + amount)]
+        }
+        let old = try await client.addTransaction(date: "2024-01-01", description: "old", postings: postings("1"))
+        let new = try await client.replaceTransaction(
+            id: old, date: "2024-01-02", description: "new", postings: postings("2")
+        )
+        let txns = try await client.listTransactions()
+        XCTAssertEqual(txns.map(\.id), [new])
+        XCTAssertEqual(txns.first?.description, "new")
+    }
+
+    func testErrorMappingIsTypedAndPayloadFree() {
+        XCTAssertEqual(LdgrClientError(from: .Internal(message: "x")), .internal)
+        XCTAssertEqual(LdgrClientError(from: .Cancelled(message: "x")), .cancelled)
+        struct Other: Error {}
+        XCTAssertEqual(LdgrClientError.from(Other()), .internal)
     }
 }

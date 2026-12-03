@@ -8,6 +8,8 @@ struct SettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var biometricEnabled: Bool = false
+    @State private var vaultName: String?
+    @State private var accountCount: Int?
 
     var body: some View {
         NavigationStack {
@@ -23,7 +25,7 @@ struct SettingsView: View {
                             )
                         }
                         .onChange(of: biometricEnabled) { _, newValue in
-                            toggleBiometric(enabled: newValue)
+                            Task { await toggleBiometric(enabled: newValue) }
                         }
                     }
 
@@ -36,7 +38,7 @@ struct SettingsView: View {
 
                 // Info section
                 Section("Vault") {
-                    if let name = try? client.vaultName() {
+                    if let name = vaultName {
                         HStack {
                             Text("Name")
                             Spacer()
@@ -45,11 +47,11 @@ struct SettingsView: View {
                         }
                     }
 
-                    if let accounts = try? client.listAccounts() {
+                    if let accountCount {
                         HStack {
                             Text("Accounts")
                             Spacer()
-                            Text("\(accounts.count)")
+                            Text("\(accountCount)")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -78,15 +80,19 @@ struct SettingsView: View {
             .onAppear {
                 biometricEnabled = appState.isBiometricEnabled
             }
+            .task {
+                vaultName = try? await client.vaultName()
+                accountCount = try? await client.listAccounts().count
+            }
         }
     }
 
     // MARK: - Biometric Toggle
 
-    private func toggleBiometric(enabled: Bool) {
+    private func toggleBiometric(enabled: Bool) async {
         if enabled {
             // Store session key for biometric unlock
-            guard let key = try? client.exportSessionKey() else {
+            guard let key = try? await client.exportSessionKey() else {
                 biometricEnabled = false
                 appState.setError("Could not export session key. Please re-enter your password.")
                 return

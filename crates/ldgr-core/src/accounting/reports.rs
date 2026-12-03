@@ -31,13 +31,55 @@ pub struct BalanceReport {
 
 /// Compute account balances from a list of transactions.
 ///
-/// Optionally filters by account name substring and/or date range.
+/// Optionally filters by account name substring and/or date range. Sums use
+/// plain `Decimal` addition (panics on overflow, rounds when a total doesn't
+/// fit exactly); the shipped app uses [`try_compute_balance`].
 pub fn compute_balance(
     transactions: &[Transaction],
     account_filter: Option<&str>,
     begin: Option<&str>,
     end: Option<&str>,
 ) -> BalanceReport {
+    balance_with(transactions, account_filter, begin, end, |a, b| Some(a + b))
+        .expect("plain addition never reports failure")
+}
+
+/// A balance that can't be totalled exactly: an account or commodity total
+/// doesn't fit `rust_decimal` exactly (a 96-bit coefficient with at most 28
+/// decimal places).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("balances can't be totalled exactly (amounts too large or too precise)")]
+pub struct InexactBalance;
+
+/// Like [`compute_balance`], but every sum is exact: overflow or rounding is an
+/// error instead of a panic or a silently rounded total (release-alpha N-08).
+///
+/// # Errors
+///
+/// [`InexactBalance`] when any total can't be represented exactly.
+pub fn try_compute_balance(
+    transactions: &[Transaction],
+    account_filter: Option<&str>,
+    begin: Option<&str>,
+    end: Option<&str>,
+) -> Result<BalanceReport, InexactBalance> {
+    balance_with(
+        transactions,
+        account_filter,
+        begin,
+        end,
+        crate::accounting::quantity::checked_exact_add,
+    )
+    .ok_or(InexactBalance)
+}
+
+fn balance_with(
+    transactions: &[Transaction],
+    account_filter: Option<&str>,
+    begin: Option<&str>,
+    end: Option<&str>,
+    add: impl Fn(Decimal, Decimal) -> Option<Decimal>,
+) -> Option<BalanceReport> {
     let mut balances: BTreeMap<String, BTreeMap<String, Decimal>> = BTreeMap::new();
 
     for txn in transactions {
@@ -56,11 +98,12 @@ pub fn compute_balance(
             }
 
             let (qty, commodity) = parse_posting_amount(posting);
-            *balances
+            let total = balances
                 .entry(posting.account.clone())
                 .or_default()
                 .entry(commodity)
-                .or_insert(Decimal::ZERO) += qty;
+                .or_insert(Decimal::ZERO);
+            *total = add(*total, qty)?;
         }
     }
 
@@ -81,11 +124,12 @@ pub fn compute_balance(
     let mut totals: BTreeMap<String, Decimal> = BTreeMap::new();
     for ab in &accounts {
         for (commodity, qty) in &ab.balances {
-            *totals.entry(commodity.clone()).or_insert(Decimal::ZERO) += qty;
+            let total = totals.entry(commodity.clone()).or_insert(Decimal::ZERO);
+            *total = add(*total, *qty)?;
         }
     }
 
-    BalanceReport { accounts, totals }
+    Some(BalanceReport { accounts, totals })
 }
 
 // ── Register Report ────────────────────────────────────────────────────────────
@@ -630,6 +674,67 @@ mod tests {
     }
 
     // --- Balance report ---
+
+    #[test]
+    fn try_balance_matches_compute_balance_when_exact() {
+        let txns = vec![
+            make_txn(
+                "2024-01-01",
+                "a",
+                vec![("Assets:Cash", "0.1", "USD"), ("Income", "-0.1", "USD")],
+            ),
+            make_txn(
+                "2024-01-02",
+                "b",
+                vec![("Assets:Cash", "0.2", "USD"), ("Income", "-0.2", "USD")],
+            ),
+        ];
+        let exact = try_compute_balance(&txns, None, None, None).unwrap();
+        let cash = &exact.accounts[0];
+        assert_eq!(cash.account, "Assets:Cash");
+        assert_eq!(cash.balances["USD"].to_string(), "0.3");
+        assert_eq!(
+            exact.totals,
+            compute_balance(&txns, None, None, None).totals
+        );
+    }
+
+    #[test]
+    fn try_balance_rejects_overflow_and_rounding() {
+        let max = "79228162514264337593543950335";
+        let overflow = vec![
+            make_txn(
+                "2024-01-01",
+                "a",
+                vec![("Assets:A", max, "X"), ("Equity", "-1", "X")],
+            ),
+            make_txn(
+                "2024-01-02",
+                "b",
+                vec![("Assets:A", "1", "X"), ("Equity", "-1", "X")],
+            ),
+        ];
+        assert_eq!(
+            try_compute_balance(&overflow, None, None, None).unwrap_err(),
+            InexactBalance
+        );
+        let rounding = vec![
+            make_txn(
+                "2024-01-01",
+                "a",
+                vec![("Assets:A", "10", "X"), ("Equity", "-10", "X")],
+            ),
+            make_txn(
+                "2024-01-02",
+                "b",
+                vec![
+                    ("Assets:A", "0.0000000000000000000000000001", "X"),
+                    ("Equity", "-0.0000000000000000000000000001", "X"),
+                ],
+            ),
+        ];
+        assert!(try_compute_balance(&rounding, None, None, None).is_err());
+    }
 
     #[test]
     fn balance_sums_across_transactions() {

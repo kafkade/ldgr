@@ -2,6 +2,9 @@
 //!
 //! Provides a thread-safe `LdgrVault` object that wraps the core library's
 //! crypto, storage, and accounting modules for use from Swift/Kotlin via FFI.
+//! Store ownership, locking/cancellation and panic safety (release-alpha N-11)
+//! are described under "Lifecycle" below; amounts cross the FFI as exact
+//! decimal text (N-08, `ldgr_core::accounting::quantity`).
 
 // UniFFI scaffolding uses #[unsafe(no_mangle)] for FFI symbol exports.
 #![allow(unsafe_code)]
@@ -15,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ldgr_core::accounting::parser::{ParseError, parse_journal};
+use ldgr_core::accounting::quantity;
 use ldgr_core::accounting::reports;
 use ldgr_core::accounting::types as acct;
 use ldgr_core::crypto::{
@@ -58,6 +62,14 @@ pub enum LdgrError {
     Conflict(String),
     #[error("I/O error: {0}")]
     IoError(String),
+    /// The call stopped because the vault was locked (or is being replaced)
+    /// while it ran; nothing it was writing was committed.
+    #[error("cancelled because the vault was locked")]
+    Cancelled,
+    /// An internal error (a caught panic). Carries no details, which could
+    /// contain ledger data; the vault was locked as a precaution.
+    #[error("internal error; the vault was locked")]
+    Internal,
 }
 
 impl From<crypto::CryptoError> for LdgrError {
@@ -210,9 +222,10 @@ pub struct FfiImportSummary {
 enum VaultState {
     Locked,
     Unlocked {
-        #[allow(dead_code)]
         vault: UnlockedVault,
         conn: Connection,
+        /// Generation this session was unlocked under.
+        session: u64,
     },
 }
 
@@ -320,35 +333,587 @@ fn remove_store_files(db_path: &std::path::Path) {
     }
 }
 
+// ── Lifecycle (release-alpha N-11) ─────────────────────────────────────────────
+//
+// Threading model. Swift's `LdgrClient` actor is the single owner: it runs
+// every store operation one at a time on its own serial executor. Rust still
+// serializes access itself (`state` mutex) so the type is safe from any thread.
+//
+// Locking. A lock request must not wait for in-flight work, so it is split in
+// two:
+//  - `request_lock()` touches only the small `lifecycle` mutex (never held
+//    across work): it advances the generation, marks an unlocked store
+//    `Closing`, and interrupts any SQL statement that is running. It returns
+//    a ticket.
+//  - `finish_lock(ticket)` (run by the owner actor) waits for the in-flight
+//    operation to return, then drops the keys and the connection — only if the
+//    store is still `Closing` under that ticket, so it never closes a session
+//    unlocked after the request.
+// The generation is the cancellation state; the SQLite interrupt only wakes a
+// statement that is running. Operations check the generation when admitted,
+// at phase boundaries and before committing; an operation that committed
+// reports success.
+//
+// Unlocking. `open`, `open_with_session_key`, `migrate*` and `create_vault`
+// take the generation the caller read *before* queueing the request
+// (`lock_generation()`), so an unlock queued behind a lock is refused. They
+// re-check it after key derivation and before installing the store; the
+// install happens under both mutexes together with the interrupt handle.
+//
+// Replacement (restore, #373). `quiesce` stops admission, waits until every
+// admitted call has returned (including an unlock still holding an
+// unpublished connection), drops the store, and runs the replacement.
+//
+// Panics. Every exported entry point runs inside `guard`: a panic becomes the
+// payload-free `LdgrError::Internal`, the store is closed (fail closed), and
+// the process panic hook prints only a fixed line for panics inside ldgr calls.
+
+#[cfg(not(panic = "unwind"))]
+compile_error!(
+    "ldgr-ffi needs panic = \"unwind\": panics are caught at the FFI boundary and \
+     turned into typed errors (release-alpha N-11)"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Locked,
+    Unlocked { session: u64 },
+    Closing { ticket: u64 },
+    Replacing,
+}
+
+struct Lifecycle {
+    generation: u64,
+    phase: Phase,
+    interrupt: Option<rusqlite::InterruptHandle>,
+    /// Admitted calls that haven't returned yet.
+    active: usize,
+}
+
+/// Registration of one admitted call. Declared first in a call so it drops
+/// last, after any connection the call opened.
+struct Admission<'a>(&'a LdgrVault);
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        let mut life = self.0.life();
+        life.active = life.active.saturating_sub(1);
+        if life.active == 0 {
+            self.0.quiescent.notify_all();
+        }
+    }
+}
+
+/// An admitted call's view of the unlocked store.
+struct Session<'a> {
+    owner: &'a LdgrVault,
+    vault: &'a UnlockedVault,
+    conn: &'a Connection,
+    generation: u64,
+}
+
+impl Session<'_> {
+    /// `Cancelled` once a lock (or replacement) was requested after admission.
+    fn check(&self) -> Result<(), LdgrError> {
+        if self.owner.is_current(self.generation) {
+            Ok(())
+        } else {
+            Err(LdgrError::Cancelled)
+        }
+    }
+}
+
+thread_local! {
+    /// Depth of ldgr FFI calls on this thread (the panic hook redacts inside).
+    static IN_LDGR_CALL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The only text the panic hook prints for a panic inside an ldgr call.
+const REDACTED_PANIC: &str = "ldgr: internal error (details redacted)";
+
+/// Install, once per process, a panic hook that prints [`REDACTED_PANIC`] for
+/// panics inside ldgr calls (payloads may hold ledger text or key material)
+/// and defers to the previous hook for every other panic.
+fn install_redacting_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if IN_LDGR_CALL.with(std::cell::Cell::get) > 0 {
+                write_panic_line(REDACTED_PANIC);
+            } else {
+                previous(info);
+            }
+        }));
+    });
+}
+
+#[cfg(not(test))]
+fn write_panic_line(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+#[cfg(test)]
+static PANIC_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn write_panic_line(line: &str) {
+    PANIC_LINES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(line.to_string());
+}
+
+/// Run `f` as an ldgr FFI call: `None` if it panicked.
+fn catch_ldgr_panic<T>(f: impl FnOnce() -> T) -> Option<T> {
+    struct Depth;
+    impl Drop for Depth {
+        fn drop(&mut self) {
+            IN_LDGR_CALL.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+    install_redacting_panic_hook();
+    IN_LDGR_CALL.with(|d| d.set(d.get() + 1));
+    let _depth = Depth;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
+/// A stateless FFI function: panics become [`LdgrError::Internal`].
+fn guard<T>(f: impl FnOnce() -> Result<T, LdgrError>) -> Result<T, LdgrError> {
+    catch_ldgr_panic(f).unwrap_or(Err(LdgrError::Internal))
+}
+
+/// Normalize an amount to the canonical exact decimal text the vault stores
+/// (`-?DIGITS(.DIGITS)?`, at most 28 decimal places, never rounded).
+pub fn normalize_amount(amount: String) -> Result<String, LdgrError> {
+    guard(|| quantity::normalize(&amount).map_err(amount_error))
+}
+
+fn amount_error(e: quantity::QuantityError) -> LdgrError {
+    LdgrError::InvalidInput(format!("invalid amount: {e}"))
+}
+
 pub struct LdgrVault {
     vault_dir: PathBuf,
     vault_path: PathBuf,
     db_path: PathBuf,
     state: Mutex<VaultState>,
+    lifecycle: Mutex<Lifecycle>,
+    quiescent: std::sync::Condvar,
+    #[cfg(test)]
+    hooks: Mutex<std::collections::HashMap<&'static str, TestHook>>,
 }
+
+#[cfg(test)]
+type TestHook = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 impl LdgrVault {
     /// Create a new vault handle pointing at the given directory.
     ///
     /// Does not open or create anything — call `create_vault` or `open` next.
     pub fn new(path: String) -> Result<Self, LdgrError> {
-        let vault_dir = PathBuf::from(&path);
-        let vault_path = vault_dir.join("vault.ldgr");
-        let db_path = vault_dir.join("vault.db");
+        guard(|| {
+            let vault_dir = PathBuf::from(&path);
+            let vault_path = vault_dir.join("vault.ldgr");
+            let db_path = vault_dir.join("vault.db");
 
-        Ok(Self {
-            vault_dir,
-            vault_path,
-            db_path,
-            state: Mutex::new(VaultState::Locked),
+            Ok(Self {
+                vault_dir,
+                vault_path,
+                db_path,
+                state: Mutex::new(VaultState::Locked),
+                lifecycle: Mutex::new(Lifecycle {
+                    generation: 0,
+                    phase: Phase::Locked,
+                    interrupt: None,
+                    active: 0,
+                }),
+                quiescent: std::sync::Condvar::new(),
+                #[cfg(test)]
+                hooks: Mutex::new(std::collections::HashMap::new()),
+            })
         })
     }
 
+    // ── Lifecycle plumbing ──────────────────────────────────────────────────
+
+    fn life(&self) -> std::sync::MutexGuard<'_, Lifecycle> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The store mutex. Poison means a panic escaped a guard mid-operation;
+    /// treat the store as untrustworthy and close it.
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, VaultState> {
+        match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                let mut state = poisoned.into_inner();
+                self.state.clear_poison();
+                let old = {
+                    let mut life = self.life();
+                    life.generation = life.generation.wrapping_add(1);
+                    if life.phase != Phase::Replacing {
+                        life.phase = Phase::Locked;
+                    }
+                    life.interrupt = None;
+                    std::mem::replace(&mut *state, VaultState::Locked)
+                };
+                drop(old);
+                state
+            }
+        }
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        let life = self.life();
+        life.generation == generation
+            && life.phase
+                == (Phase::Unlocked {
+                    session: generation,
+                })
+    }
+
+    /// Count a teardown in the drain even while replacing, so `quiesce` waits
+    /// until a detached connection is actually closed.
+    fn teardown(&self) -> Admission<'_> {
+        self.life().active += 1;
+        Admission(self)
+    }
+
+    fn admit(&self) -> Result<Admission<'_>, LdgrError> {
+        let mut life = self.life();
+        if life.phase == Phase::Replacing {
+            return Err(LdgrError::Conflict("the vault is being replaced".into()));
+        }
+        life.active += 1;
+        Ok(Admission(self))
+    }
+
+    /// Admit a call, then run it guarded. The admission outlives panic
+    /// recovery, so `quiesce` never sees a call as finished before the store
+    /// it may have touched is closed.
+    fn admitted<T>(&self, f: impl FnOnce() -> Result<T, LdgrError>) -> Result<T, LdgrError> {
+        let _admission = guard(|| self.admit())?;
+        self.guarded(f)
+    }
+
+    /// Run a vault method: panics become `Internal` and close the store.
+    fn guarded<T>(&self, f: impl FnOnce() -> Result<T, LdgrError>) -> Result<T, LdgrError> {
+        catch_ldgr_panic(f).unwrap_or_else(|| {
+            self.fail_closed();
+            Err(LdgrError::Internal)
+        })
+    }
+
+    /// Close the store after a panic: keys and connection dropped, generation
+    /// advanced so nothing in flight can install or commit.
+    fn fail_closed(&self) {
+        let _teardown = self.teardown();
+        let _ = catch_ldgr_panic(|| {
+            // One transition in `state → lifecycle` order, so no install can
+            // slip in between; the connection is dropped after both are released.
+            let old = {
+                let mut state = self.lock_state();
+                let mut life = self.life();
+                life.generation = life.generation.wrapping_add(1);
+                if life.phase != Phase::Replacing {
+                    life.phase = Phase::Locked;
+                }
+                if let Some(handle) = life.interrupt.take() {
+                    handle.interrupt();
+                }
+                std::mem::replace(&mut *state, VaultState::Locked)
+            };
+            self.hook("teardown_detached");
+            drop(old);
+        });
+    }
+
+    /// Run `f` against the unlocked store (admitted, generation-checked).
+    /// An error raised after a lock request is reported as `Cancelled`.
+    fn with_store<T>(
+        &self,
+        f: impl FnOnce(&Session<'_>) -> Result<T, LdgrError>,
+    ) -> Result<T, LdgrError> {
+        self.admitted(|| {
+            let state = self.lock_state();
+            let VaultState::Unlocked {
+                vault,
+                conn,
+                session,
+            } = &*state
+            else {
+                return Err(LdgrError::VaultLocked);
+            };
+            if !self.is_current(*session) {
+                return Err(LdgrError::VaultLocked);
+            }
+            let s = Session {
+                owner: self,
+                vault,
+                conn,
+                generation: *session,
+            };
+            f(&s).map_err(|e| {
+                if s.check().is_ok() {
+                    e
+                } else {
+                    LdgrError::Cancelled
+                }
+            })
+        })
+    }
+
+    /// Run a mutation as one SQL transaction: committed only if no lock was
+    /// requested meanwhile; otherwise rolled back and `Cancelled`.
+    fn write<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>, &Session<'_>) -> Result<T, LdgrError>,
+    ) -> Result<T, LdgrError> {
+        self.with_store(|s| {
+            let tx = s.conn.unchecked_transaction()?;
+            let value = f(&tx, s)?;
+            self.hook("before_commit");
+            s.check()?;
+            tx.commit()?;
+            Ok(value)
+        })
+    }
+
+    /// `Cancelled` unless `generation` is still current and no replacement runs.
+    fn check_unlock(&self, generation: u64) -> Result<(), LdgrError> {
+        let life = self.life();
+        if life.generation == generation && life.phase != Phase::Replacing {
+            Ok(())
+        } else {
+            Err(LdgrError::Cancelled)
+        }
+    }
+
+    /// Publish an unlocked store, unless a lock or replacement was requested
+    /// after `generation` was read. A store still `Closing` is replaced.
+    fn install(
+        &self,
+        generation: u64,
+        vault: UnlockedVault,
+        conn: Connection,
+    ) -> Result<(), LdgrError> {
+        let old = {
+            let mut state = self.lock_state();
+            let mut life = self.life();
+            if life.generation != generation || life.phase == Phase::Replacing {
+                return Err(LdgrError::Cancelled);
+            }
+            life.interrupt = Some(conn.get_interrupt_handle());
+            life.phase = Phase::Unlocked {
+                session: generation,
+            };
+            std::mem::replace(
+                &mut *state,
+                VaultState::Unlocked {
+                    vault,
+                    conn,
+                    session: generation,
+                },
+            )
+        };
+        drop(old);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn hook(&self, name: &str) {
+        let hook = self
+            .hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+            .cloned();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    #[inline]
+    fn hook(&self, _name: &str) {}
+
+    #[cfg(test)]
+    fn set_hook(&self, name: &'static str, hook: impl Fn() + Send + Sync + 'static) {
+        self.hooks
+            .lock()
+            .unwrap()
+            .insert(name, std::sync::Arc::new(hook));
+    }
+
+    // ── Lock ────────────────────────────────────────────────────────────────
+
+    /// The current lock generation. Read it before queueing an unlock and pass
+    /// it to `open`/`create_vault`/…, so the unlock is refused if a lock was
+    /// requested in between.
+    pub fn lock_generation(&self) -> u64 {
+        catch_ldgr_panic(|| self.life().generation).unwrap_or(u64::MAX)
+    }
+
+    /// Request a lock without waiting: no new operation is admitted against the
+    /// open store, running SQL is interrupted, and unlocks that read an older
+    /// generation are refused. Returns the ticket for [`Self::finish_lock`].
+    pub fn request_lock(&self) -> u64 {
+        catch_ldgr_panic(|| {
+            let mut life = self.life();
+            life.generation = life.generation.wrapping_add(1);
+            let ticket = life.generation;
+            if matches!(life.phase, Phase::Unlocked { .. } | Phase::Closing { .. }) {
+                life.phase = Phase::Closing { ticket };
+            }
+            if let Some(handle) = &life.interrupt {
+                handle.interrupt();
+            }
+            ticket
+        })
+        .unwrap_or_else(|| {
+            self.fail_closed();
+            u64::MAX
+        })
+    }
+
+    /// Finish the lock requested under `ticket`: wait for the operation in
+    /// flight to return, then drop the keys and the connection. A no-op if the
+    /// store was unlocked again after the request.
+    pub fn finish_lock(&self, ticket: u64) {
+        let _teardown = self.teardown();
+        let finished = catch_ldgr_panic(|| {
+            let old = {
+                let mut state = self.lock_state();
+                let mut life = self.life();
+                if life.phase != (Phase::Closing { ticket }) {
+                    return;
+                }
+                life.phase = Phase::Locked;
+                life.interrupt = None;
+                std::mem::replace(&mut *state, VaultState::Locked)
+            };
+            self.hook("teardown_detached");
+            drop(old);
+        });
+        if finished.is_none() {
+            self.fail_closed();
+        }
+    }
+
+    /// Lock now: [`Self::request_lock`] + [`Self::finish_lock`] (waits for the
+    /// operation in flight).
+    pub fn close(&self) {
+        let ticket = self.request_lock();
+        self.finish_lock(ticket);
+    }
+
+    /// The generation of the usable unlocked session, or `None` when locked
+    /// (or a lock was requested). Never waits. Swift binds each call to the
+    /// session it was submitted in.
+    pub fn current_session(&self) -> Option<u64> {
+        catch_ldgr_panic(|| match self.life().phase {
+            Phase::Unlocked { session } => Some(session),
+            _ => None,
+        })
+        .flatten()
+    }
+
+    /// Whether the store is unlocked and usable (no lock requested). Never
+    /// waits for in-flight work.
+    pub fn is_unlocked(&self) -> bool {
+        catch_ldgr_panic(|| matches!(self.life().phase, Phase::Unlocked { .. })).unwrap_or(false)
+    }
+
+    /// Stop admitting calls, wait for every admitted call to return (dropping
+    /// any connection it opened), drop the store, and run `replace` with
+    /// nothing open. For restore (#373); must not be called from inside an
+    /// admitted call.
+    #[allow(dead_code)]
+    pub(crate) fn quiesce<T>(&self, replace: impl FnOnce() -> T) -> Result<T, LdgrError> {
+        struct EndReplacing<'a>(&'a LdgrVault);
+        impl Drop for EndReplacing<'_> {
+            fn drop(&mut self) {
+                // A new generation: unlocks queued during the replacement read
+                // the old one and are refused.
+                let mut life = self.0.life();
+                life.phase = Phase::Locked;
+                life.generation = life.generation.wrapping_add(1);
+            }
+        }
+        self.guarded(|| {
+            {
+                let mut life = self.life();
+                if life.phase == Phase::Replacing {
+                    return Err(LdgrError::Conflict("the vault is being replaced".into()));
+                }
+                life.generation = life.generation.wrapping_add(1);
+                life.phase = Phase::Replacing;
+                if let Some(handle) = &life.interrupt {
+                    handle.interrupt();
+                }
+            }
+            let _end = EndReplacing(self);
+            // Drain, then detach under `state → lifecycle` with the count
+            // rechecked: a teardown that registered after the drain (a panic
+            // closing the store) is waited for, not raced.
+            let old = loop {
+                {
+                    let mut life = self.life();
+                    while life.active > 0 {
+                        life = self
+                            .quiescent
+                            .wait(life)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                }
+                self.hook("quiesce_drained");
+                let mut state = self.lock_state();
+                let mut life = self.life();
+                if life.active > 0 {
+                    continue;
+                }
+                life.interrupt = None;
+                break std::mem::replace(&mut *state, VaultState::Locked);
+            };
+            drop(old);
+            Ok(replace())
+        })
+    }
+
+    // ── Create / unlock ─────────────────────────────────────────────────────
+
     /// Create a new vault with the given password and name.
     ///
-    /// Returns the recovery key as a human-readable string.
-    /// The caller MUST present this to the user — it cannot be retrieved later.
-    pub fn create_vault(&self, password: String, name: String) -> Result<String, LdgrError> {
+    /// Returns the recovery key as a human-readable string. The caller MUST
+    /// present this to the user — it cannot be retrieved later.
+    ///
+    /// `generation` is [`Self::lock_generation`] read before queueing. Once the
+    /// vault header is published the vault exists, so the recovery key is
+    /// returned even if a lock arrived meanwhile or reopening the store failed;
+    /// the store is then left locked (check `is_unlocked`).
+    pub fn create_vault(
+        &self,
+        password: String,
+        name: String,
+        generation: u64,
+    ) -> Result<String, LdgrError> {
+        self.admitted(|| {
+            self.check_unlock(generation)?;
+            self.create_vault_inner(&password, &name, generation)
+        })
+    }
+
+    fn create_vault_inner(
+        &self,
+        password: &str,
+        name: &str,
+        generation: u64,
+    ) -> Result<String, LdgrError> {
         std::fs::create_dir_all(&self.vault_dir)?;
 
         // Serialize creation across handles and processes. The lock is released
@@ -388,9 +953,16 @@ impl LdgrVault {
 
         // Use mobile Argon2 params for iOS
         let (vault, recovery_key) =
-            crypto::create_vault(password.as_bytes(), &name, &Argon2Params::mobile())?;
+            crypto::create_vault(password.as_bytes(), name, &Argon2Params::mobile())?;
         let vault_bytes = serialize_vault(&vault)?;
         let session_key = vault.export_session_key();
+        // Prepared before publication: once the header exists the key must be
+        // returned, so nothing fallible may stand between them.
+        let recovery_string = encode_recovery_key(&recovery_key);
+
+        // Last point to cancel with nothing written.
+        self.hook("create_after_kdf");
+        self.check_unlock(generation)?;
 
         std::fs::write(&marker, b"")?;
         // Undo only what this attempt provably created: the final name is removed
@@ -422,54 +994,91 @@ impl LdgrVault {
             .and_then(|()| open_encrypted_db(&self.db_path, &session_key))
             .map_err(abort)?;
         // 3. Publish the header LAST: once it exists, the vault is complete, so an
-        //    unlock that sees the header always finds the finished store.
-        if let Err(e) = publish_new_file(&self.vault_path, &vault_bytes) {
+        //    unlock that sees the header always finds the finished store. A lock
+        //    requested before the link (the commit point) cancels the creation.
+        if let Err(e) = publish_new_file(&self.vault_path, &vault_bytes, || {
+            self.check_unlock(generation)
+        }) {
             drop(conn);
             return Err(abort(e));
         }
-        // The vault is complete. Drop the staging link with the store closed:
-        // Windows can't delete a link to a file SQLite holds open. If reopening
-        // fails now, the vault is intact and can simply be unlocked.
-        drop(conn);
-        let _ = std::fs::remove_file(&staged_db);
-        let _ = std::fs::remove_file(&marker);
-        let conn = open_encrypted_db(&self.db_path, &session_key)?;
-
-        let recovery_string = encode_recovery_key(&recovery_key);
-
-        let mut state = self.state.lock().expect("mutex poisoned");
-        *state = VaultState::Unlocked { vault, conn };
-
+        // The vault is complete: from here on, always return the recovery key.
+        // Nothing below may fail the call: cleanup and the best-effort unlock
+        // are contained (including panics); on failure the vault stays locked
+        // and can be unlocked normally.
+        let _ = catch_ldgr_panic(|| {
+            // Drop the staging link with the store closed: Windows can't delete
+            // a link to a file SQLite holds open.
+            drop(conn);
+            let _ = std::fs::remove_file(&staged_db);
+            let _ = std::fs::remove_file(&marker);
+            self.hook("after_header");
+            if let Ok(conn) = open_encrypted_db(&self.db_path, &session_key) {
+                let _ = self.install(generation, vault, conn);
+            }
+        });
         Ok(recovery_string)
     }
 
     /// Unlock an existing vault with the given password.
-    pub fn open(&self, password: String) -> Result<(), LdgrError> {
+    ///
+    /// `generation` is [`Self::lock_generation`] read before queueing; returns
+    /// `Cancelled` if a lock was requested since.
+    pub fn open(&self, password: String, generation: u64) -> Result<(), LdgrError> {
+        self.admitted(|| {
+            self.check_unlock(generation)?;
+            let data = self.read_header()?;
+            let vault = open_vault(&data, password.as_bytes())?;
+            self.open_store(generation, vault)
+        })
+    }
+
+    /// Unlock the vault using a previously exported session key.
+    ///
+    /// Skips Argon2id password derivation — used for biometric unlock
+    /// where the session key was stored in the OS keychain.
+    pub fn open_with_session_key(&self, key: Vec<u8>, generation: u64) -> Result<(), LdgrError> {
+        self.admitted(|| {
+            self.check_unlock(generation)?;
+            let key_bytes = session_key_bytes(key)?;
+            let data = self.read_header()?;
+            let vault = restore_vault_from_session(&data, &key_bytes)?;
+            self.open_store(generation, vault)
+        })
+    }
+
+    fn read_header(&self) -> Result<Vec<u8>, LdgrError> {
         if !self.vault_path.exists() {
             return Err(LdgrError::NotFound(format!(
                 "vault file not found: {}",
                 self.vault_path.display()
             )));
         }
-
-        let data = std::fs::read(&self.vault_path)?;
-        let vault = open_vault(&data, password.as_bytes())?;
-
-        let session_key = vault.export_session_key();
-        let conn = open_encrypted_db(&self.db_path, &session_key)?;
-        // Ensure schema is initialized (idempotent)
-        schema::initialize(&conn)?;
-
-        let mut state = self.state.lock().expect("mutex poisoned");
-        *state = VaultState::Unlocked { vault, conn };
-
-        Ok(())
+        Ok(std::fs::read(&self.vault_path)?)
     }
 
-    /// Lock the vault, dropping all in-memory keys and closing the database.
-    pub fn close(&self) {
-        let mut state = self.state.lock().expect("mutex poisoned");
-        *state = VaultState::Locked;
+    /// Open, check and publish the working store for an unlocked header.
+    fn open_store(&self, generation: u64, vault: UnlockedVault) -> Result<(), LdgrError> {
+        self.hook("after_kdf");
+        self.check_unlock(generation)?;
+        let session_key = vault.export_session_key();
+        let conn = open_encrypted_db(&self.db_path, &session_key)?;
+        // Schema setup is one transaction, committed only if no lock arrived.
+        schema::initialize_gated(&conn, &|| {
+            self.hook("schema_before_commit");
+            self.check_unlock(generation).map_err(|_| {
+                StorageError::Conflict("cancelled because the vault was locked".into())
+            })
+        })
+        .map_err(|e| {
+            if self.check_unlock(generation).is_err() {
+                LdgrError::Cancelled
+            } else {
+                e.into()
+            }
+        })?;
+        self.hook("before_install");
+        self.install(generation, vault, conn)
     }
 
     /// Export the session key (vault key bytes) for secure caching.
@@ -478,11 +1087,7 @@ impl LdgrVault {
     /// full read/write access to all vault data. On iOS, store in the
     /// Keychain with biometric access control.
     pub fn export_session_key(&self) -> Result<Vec<u8>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        match &*state {
-            VaultState::Locked => Err(LdgrError::VaultLocked),
-            VaultState::Unlocked { vault, .. } => Ok(vault.export_session_key().to_vec()),
-        }
+        self.with_store(|s| Ok(s.vault.export_session_key().to_vec()))
     }
 
     /// The vault's Argon2id salt and parameters (for two-secret sign-in).
@@ -491,51 +1096,15 @@ impl LdgrVault {
     /// master password using exactly these values (ADR-008). Requires the vault
     /// to be unlocked. The salt is the vault header salt; it is not secret.
     pub fn kdf_params(&self) -> Result<FfiKdfParams, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        match &*state {
-            VaultState::Locked => Err(LdgrError::VaultLocked),
-            VaultState::Unlocked { vault, .. } => {
-                let (salt, params) = vault.kdf_params();
-                Ok(FfiKdfParams {
-                    salt: salt.to_vec(),
-                    memory_cost_kib: params.memory_cost_kib,
-                    iterations: params.iterations,
-                    parallelism: params.parallelism,
-                })
-            }
-        }
-    }
-
-    /// Unlock the vault using a previously exported session key.
-    ///
-    /// Skips Argon2id password derivation — used for biometric unlock
-    /// where the session key was stored in the OS keychain.
-    pub fn open_with_session_key(&self, key: Vec<u8>) -> Result<(), LdgrError> {
-        let key_bytes: [u8; 32] = key.try_into().map_err(|v: Vec<u8>| {
-            LdgrError::InvalidInput(format!(
-                "session key must be exactly 32 bytes, got {}",
-                v.len()
-            ))
-        })?;
-
-        if !self.vault_path.exists() {
-            return Err(LdgrError::NotFound(format!(
-                "vault file not found: {}",
-                self.vault_path.display()
-            )));
-        }
-
-        let data = std::fs::read(&self.vault_path)?;
-        let vault = restore_vault_from_session(&data, &key_bytes)?;
-
-        let session_key = vault.export_session_key();
-        let conn = open_encrypted_db(&self.db_path, &session_key)?;
-        schema::initialize(&conn)?;
-
-        let mut state = self.state.lock().expect("mutex poisoned");
-        *state = VaultState::Unlocked { vault, conn };
-
-        Ok(())
+        self.with_store(|s| {
+            let (salt, params) = s.vault.kdf_params();
+            Ok(FfiKdfParams {
+                salt: salt.to_vec(),
+                memory_cost_kib: params.memory_cost_kib,
+                iterations: params.iterations,
+                parallelism: params.parallelism,
+            })
+        })
     }
 
     /// Whether the working store is a legacy **plaintext** `SQLite` database that
@@ -549,7 +1118,7 @@ impl LdgrVault {
     /// [`migrate_with_session_key`](Self::migrate_with_session_key) (biometric
     /// path) first.
     pub fn needs_migration(&self) -> Result<bool, LdgrError> {
-        migrate::is_plaintext_sqlite(&self.db_path)
+        self.admitted(|| migrate::is_plaintext_sqlite(&self.db_path))
     }
 
     /// Migrate a legacy plaintext working store to the encrypted format, keyed by
@@ -561,19 +1130,20 @@ impl LdgrVault {
     /// preserves the schema version and every table's row count, then atomically
     /// swaps it in — keeping the original as `vault.db.plaintext.bak`. A no-op if
     /// the store is already encrypted. Leaves the vault **locked**; call
-    /// [`open`](Self::open) afterwards.
-    pub fn migrate(&self, password: String) -> Result<(), LdgrError> {
-        if !self.vault_path.exists() {
-            return Err(LdgrError::NotFound(format!(
-                "vault file not found: {}",
-                self.vault_path.display()
-            )));
-        }
-        let data = std::fs::read(&self.vault_path)?;
-        let vault = open_vault(&data, password.as_bytes())?;
-        let session_key = vault.export_session_key();
-        migrate::migrate_if_plaintext(&self.db_path, &session_key)?;
-        Ok(())
+    /// [`open`](Self::open) afterwards with the same `generation`. A lock
+    /// requested before the migration starts cancels it; once started (file
+    /// renames), it runs to completion.
+    pub fn migrate(&self, password: String, generation: u64) -> Result<(), LdgrError> {
+        self.admitted(|| {
+            self.check_unlock(generation)?;
+            let data = self.read_header()?;
+            let vault = open_vault(&data, password.as_bytes())?;
+            migrate::migrate_if_plaintext(&self.db_path, &vault.export_session_key(), || {
+                self.hook("before_swap");
+                self.check_unlock(generation)
+            })?;
+            Ok(())
+        })
     }
 
     /// Migrate a legacy plaintext working store using a previously exported
@@ -584,53 +1154,37 @@ impl LdgrVault {
     /// unencrypted build is not forced to re-enter their password. Validates the
     /// key against the vault before migrating. Leaves the vault **locked**; call
     /// [`open_with_session_key`](Self::open_with_session_key) afterwards.
-    pub fn migrate_with_session_key(&self, key: Vec<u8>) -> Result<(), LdgrError> {
-        let key_bytes: [u8; 32] = key.try_into().map_err(|v: Vec<u8>| {
-            LdgrError::InvalidInput(format!(
-                "session key must be exactly 32 bytes, got {}",
-                v.len()
-            ))
-        })?;
-        if !self.vault_path.exists() {
-            return Err(LdgrError::NotFound(format!(
-                "vault file not found: {}",
-                self.vault_path.display()
-            )));
-        }
-        // Validate the key matches the vault before touching the working store.
-        let data = std::fs::read(&self.vault_path)?;
-        let vault = restore_vault_from_session(&data, &key_bytes)?;
-        let session_key = vault.export_session_key();
-        migrate::migrate_if_plaintext(&self.db_path, &session_key)?;
-        Ok(())
+    pub fn migrate_with_session_key(&self, key: Vec<u8>, generation: u64) -> Result<(), LdgrError> {
+        self.admitted(|| {
+            self.check_unlock(generation)?;
+            let key_bytes = session_key_bytes(key)?;
+            // Validate the key matches the vault before touching the working store.
+            let data = self.read_header()?;
+            let vault = restore_vault_from_session(&data, &key_bytes)?;
+            migrate::migrate_if_plaintext(&self.db_path, &vault.export_session_key(), || {
+                self.hook("before_swap");
+                self.check_unlock(generation)
+            })?;
+            Ok(())
+        })
     }
 
-    /// Check whether the vault is currently unlocked.
-    pub fn is_unlocked(&self) -> bool {
-        let state = self.state.lock().expect("mutex poisoned");
-        matches!(*state, VaultState::Unlocked { .. })
-    }
+    // ── Queries and mutations ───────────────────────────────────────────────
 
     /// Get the vault name. Requires the vault to be unlocked.
     pub fn vault_name(&self) -> Result<String, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        match &*state {
-            VaultState::Locked => Err(LdgrError::VaultLocked),
-            VaultState::Unlocked { vault, .. } => Ok(vault.metadata().name.clone()),
-        }
+        self.with_store(|s| Ok(s.vault.metadata().name.clone()))
     }
 
     /// The `SQLCipher` crypto provider of the open working store (for example
     /// `commoncrypto` on Apple). Diagnostic only; lets tests prove which backend
     /// the shipped build uses.
     pub fn storage_cipher_provider(&self) -> Result<String, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        match &*state {
-            VaultState::Locked => Err(LdgrError::VaultLocked),
-            VaultState::Unlocked { conn, .. } => conn
+        self.with_store(|s| {
+            s.conn
                 .query_row("PRAGMA cipher_provider", [], |r| r.get(0))
-                .map_err(probe_failed),
-        }
+                .map_err(probe_failed)
+        })
     }
 
     /// Create a new account. Returns the account ID.
@@ -640,44 +1194,42 @@ impl LdgrVault {
         account_type: String,
         commodity: Option<String>,
     ) -> Result<String, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let acct_type = parse_account_type(&account_type)?;
-        let input = NewAccount {
-            name,
-            account_type: acct_type,
-            commodity,
-            parent_id: None,
-            note: None,
-        };
-        let ctx = next_sync_context(conn)?;
-        let account = accounts::create_account_with_sync(conn, &input, &ctx)?;
-        Ok(account.id)
+        self.guarded(|| {
+            let input = NewAccount {
+                name,
+                account_type: parse_account_type(&account_type)?,
+                commodity,
+                parent_id: None,
+                note: None,
+            };
+            self.write(|tx, _| {
+                let ctx = next_sync_context(tx)?;
+                Ok(accounts::create_account_with_sync_in(tx, &input, &ctx)?.id)
+            })
+        })
     }
 
     /// List all accounts.
     pub fn list_accounts(&self) -> Result<Vec<FfiAccount>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let opts = ListOptions::default();
-        let accts = accounts::list_accounts(conn, &opts)?;
-
-        Ok(accts
-            .into_iter()
-            .map(|a| FfiAccount {
-                id: a.id,
-                name: a.name,
-                account_type: format_account_type(a.account_type),
-                commodity: a.commodity,
-            })
-            .collect())
+        self.with_store(|s| {
+            let accts = accounts::list_accounts(s.conn, &ListOptions::default())?;
+            Ok(accts
+                .into_iter()
+                .map(|a| FfiAccount {
+                    id: a.id,
+                    name: a.name,
+                    account_type: format_account_type(a.account_type),
+                    commodity: a.commodity,
+                })
+                .collect())
+        })
     }
 
     /// Add a new transaction. Returns the transaction ID.
     ///
-    /// Validates that all referenced accounts exist and amounts parse as decimals.
+    /// Validates that all referenced accounts exist. Amounts must be exact
+    /// decimal text (`-?DIGITS(.DIGITS)?`, see [`normalize_amount`]) and are
+    /// stored in canonical form; nothing is rounded.
     pub fn add_transaction(
         &self,
         date: String,
@@ -685,201 +1237,160 @@ impl LdgrVault {
         status: String,
         postings: Vec<FfiNewPosting>,
     ) -> Result<String, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        // Validate date format (YYYY-MM-DD)
-        validate_date(&date)?;
-
-        let tx_status = parse_transaction_status(&status)?;
-
-        // Validate and convert postings
-        if postings.is_empty() {
-            return Err(LdgrError::InvalidInput(
-                "transaction must have at least one posting".to_string(),
-            ));
-        }
-
-        let mut new_postings = Vec::with_capacity(postings.len());
-        for p in &postings {
-            // Verify account exists
-            let acct = accounts::get_account_by_name(conn, &p.account_id)?;
-            if acct.is_none() {
-                // Also try by ID
-                let by_id = accounts::get_account(conn, &p.account_id, &ListOptions::default())?;
-                if by_id.is_none() {
-                    return Err(LdgrError::NotFound(format!(
-                        "account not found: {}",
-                        p.account_id
-                    )));
-                }
-            }
-
-            // Validate amount if present
-            if let Some(ref amt) = p.amount
-                && amt.parse::<rust_decimal::Decimal>().is_err()
-            {
-                return Err(LdgrError::InvalidInput(format!("invalid amount: {amt}")));
-            }
-
-            new_postings.push(NewPosting {
-                account_id: p.account_id.clone(),
-                amount_quantity: p.amount.clone(),
-                amount_commodity: p.commodity.clone(),
-                balance_assertion_quantity: None,
-                balance_assertion_commodity: None,
-            });
-        }
-
-        let input = NewTransaction {
-            date,
-            status: tx_status,
-            code: None,
-            description,
-            comment: None,
-            postings: new_postings,
-        };
-
-        let txn =
-            transactions::create_transaction_with_sync(conn, &input, &next_sync_context(conn)?)?;
-        Ok(txn.id)
+        self.guarded(|| {
+            let input = new_transaction_input(date, description, &status, &postings)?;
+            self.write(|tx, _| insert_transaction(tx, &input))
+        })
     }
 
-    /// List all transactions.
+    /// Replace a transaction: add the new version and soft-delete `id` in one
+    /// SQL transaction, so an interrupted edit never leaves both. Returns the
+    /// new transaction's ID. (Interim until true versioned edits, #365.)
+    pub fn replace_transaction(
+        &self,
+        id: String,
+        date: String,
+        description: String,
+        status: String,
+        postings: Vec<FfiNewPosting>,
+    ) -> Result<String, LdgrError> {
+        self.guarded(|| {
+            let input = new_transaction_input(date, description, &status, &postings)?;
+            self.write(|tx, _| {
+                let new_id = insert_transaction(tx, &input)?;
+                let ctx = next_sync_context(tx)?;
+                transactions::soft_delete_transaction_with_sync_in(tx, &id, &ctx)?;
+                Ok(new_id)
+            })
+        })
+    }
+
+    /// List all transactions. Amounts are canonical exact decimal text.
     pub fn list_transactions(&self) -> Result<Vec<FfiTransaction>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let opts = ListOptions::default();
-        let txns = transactions::list_transactions(conn, &opts)?;
-
-        Ok(txns.into_iter().map(to_ffi_transaction).collect())
+        self.with_store(|s| {
+            let txns = transactions::list_transactions(s.conn, &ListOptions::default())?;
+            txns.into_iter().map(to_ffi_transaction).collect()
+        })
     }
 
     /// Import an hledger-journal document into the vault.
     ///
     /// Parses `source` as the supported hledger journal subset, then creates any
     /// referenced accounts (inferring type from the top-level name segment) and
-    /// inserts each transaction. Unsupported syntax produces an
-    /// [`LdgrError::InvalidInput`] listing the offending line numbers; nothing is
-    /// written when parsing fails.
+    /// inserts each transaction, all in one SQL transaction: on any error —
+    /// including a lock requested mid-import (`Cancelled`) — nothing is written,
+    /// so retrying is safe. Unsupported syntax produces an
+    /// [`LdgrError::InvalidInput`] listing the offending line numbers.
     pub fn import_journal(&self, source: String) -> Result<FfiImportSummary, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let journal = parse_journal(&source).map_err(format_parse_errors)?;
-        let summary = journal_import::import_journal(conn, &journal)?;
-
-        Ok(FfiImportSummary {
-            accounts_created: summary.accounts_created,
-            transactions_imported: summary.transactions_imported,
+        self.guarded(|| {
+            let journal = parse_journal(&source).map_err(format_parse_errors)?;
+            self.write(|tx, _| {
+                let summary = journal_import::import_journal_in(tx, &journal)?;
+                Ok(FfiImportSummary {
+                    accounts_created: summary.accounts_created,
+                    transactions_imported: summary.transactions_imported,
+                })
+            })
         })
     }
 
     /// Soft-delete a transaction by ID.
     pub fn delete_transaction(&self, id: String) -> Result<(), LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        transactions::soft_delete_transaction_with_sync(conn, &id, &next_sync_context(conn)?)?;
-        Ok(())
+        self.write(|tx, _| {
+            let ctx = next_sync_context(tx)?;
+            transactions::soft_delete_transaction_with_sync_in(tx, &id, &ctx)?;
+            Ok(())
+        })
     }
 
     /// Compute account balances, optionally filtered by account name and date range.
+    ///
+    /// Totals are exact: a total that would overflow or need rounding is an
+    /// `InvalidInput` error, never a rounded number or a panic.
     pub fn balance(
         &self,
         account_filter: Option<String>,
         begin_date: Option<String>,
         end_date: Option<String>,
     ) -> Result<Vec<FfiBalanceEntry>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
+        self.with_store(|s| {
+            let store_txns = transactions::list_transactions(s.conn, &ListOptions::default())?;
+            self.hook("balance_loaded");
+            s.check()?;
+            let acct_txns = to_accounting_txns(&store_txns)?;
+            let report = reports::try_compute_balance(
+                &acct_txns,
+                account_filter.as_deref(),
+                begin_date.as_deref(),
+                end_date.as_deref(),
+            )
+            .map_err(|e| LdgrError::InvalidInput(e.to_string()))?;
 
-        // Load transactions from storage
-        let opts = ListOptions::default();
-        let store_txns = transactions::list_transactions(conn, &opts)?;
-
-        // Convert to accounting types for the report engine
-        let acct_txns = to_accounting_txns(&store_txns);
-
-        let report = reports::compute_balance(
-            &acct_txns,
-            account_filter.as_deref(),
-            begin_date.as_deref(),
-            end_date.as_deref(),
-        );
-
-        Ok(report
-            .accounts
-            .into_iter()
-            .flat_map(|ab| {
-                ab.balances
-                    .into_iter()
-                    .map(move |(commodity, amount)| FfiBalanceEntry {
-                        account: ab.account.clone(),
-                        amount: amount.to_string(),
-                        commodity,
-                    })
-            })
-            .collect())
+            Ok(report
+                .accounts
+                .into_iter()
+                .flat_map(|ab| {
+                    ab.balances
+                        .into_iter()
+                        .map(move |(commodity, amount)| FfiBalanceEntry {
+                            account: ab.account.clone(),
+                            amount: amount.to_string(),
+                            commodity,
+                        })
+                })
+                .collect())
+        })
     }
 
     // ── Sync Methods ───────────────────────────────────────────────────────────
 
     /// Get the current sync status (pending events, conflicts, last sync time).
     pub fn sync_status(&self) -> Result<FfiSyncStatus, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let pending = u64::from(sync_storage::pending_event_count(conn)?);
-        let conflicts = u64::from(sync_storage::unresolved_conflict_count(conn)?);
-        let last_sync = sync_storage::get_state(conn, "last_sync_at")?;
-        let device_id = sync_storage::device_id(conn)?;
-
-        Ok(FfiSyncStatus {
-            pending_event_count: pending,
-            unresolved_conflict_count: conflicts,
-            last_sync_at: last_sync,
-            device_id,
+        self.with_store(|s| {
+            Ok(FfiSyncStatus {
+                pending_event_count: u64::from(sync_storage::pending_event_count(s.conn)?),
+                unresolved_conflict_count: u64::from(sync_storage::unresolved_conflict_count(
+                    s.conn,
+                )?),
+                last_sync_at: sync_storage::get_state(s.conn, "last_sync_at")?,
+                device_id: sync_storage::device_id(s.conn)?,
+            })
         })
     }
 
     /// Get all pending (un-synced) sync events.
     pub fn pending_sync_events(&self) -> Result<Vec<FfiSyncEvent>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let events = sync_storage::pending_events(conn)?;
-        Ok(events.into_iter().map(to_ffi_sync_event).collect())
+        self.with_store(|s| {
+            let events = sync_storage::pending_events(s.conn)?;
+            Ok(events.into_iter().map(to_ffi_sync_event).collect())
+        })
     }
 
     /// Mark sync events as synced after successful push to remote.
     pub fn mark_events_synced(&self, event_ids: Vec<String>) -> Result<(), LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        sync_storage::mark_events_synced(conn, &event_ids)?;
-        sync_storage::set_state(conn, "last_sync_at", &chrono::Utc::now().to_rfc3339())?;
-        Ok(())
+        self.write(|tx, _| {
+            sync_storage::mark_events_synced(tx, &event_ids)?;
+            sync_storage::set_state(tx, "last_sync_at", &chrono::Utc::now().to_rfc3339())?;
+            Ok(())
+        })
     }
 
     /// Get all unresolved sync conflicts requiring user review.
     pub fn list_conflicts(&self) -> Result<Vec<FfiSyncConflict>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let conflicts = sync_storage::list_unresolved_conflicts(conn)?;
-        Ok(conflicts
-            .into_iter()
-            .map(|c| FfiSyncConflict {
-                id: c.id,
-                entity_type: c.entity_type,
-                entity_id: c.entity_id,
-                local_payload: String::from_utf8_lossy(&c.local_payload).into_owned(),
-                remote_payload: String::from_utf8_lossy(&c.remote_payload).into_owned(),
-                detected_at: c.detected_at,
-            })
-            .collect())
+        self.with_store(|s| {
+            let conflicts = sync_storage::list_unresolved_conflicts(s.conn)?;
+            Ok(conflicts
+                .into_iter()
+                .map(|c| FfiSyncConflict {
+                    id: c.id,
+                    entity_type: c.entity_type,
+                    entity_id: c.entity_id,
+                    local_payload: String::from_utf8_lossy(&c.local_payload).into_owned(),
+                    remote_payload: String::from_utf8_lossy(&c.remote_payload).into_owned(),
+                    detected_at: c.detected_at,
+                })
+                .collect())
+        })
     }
 
     /// Resolve a sync conflict by choosing a resolution strategy.
@@ -890,53 +1401,57 @@ impl LdgrVault {
         conflict_id: String,
         resolution: String,
     ) -> Result<(), LdgrError> {
-        if resolution != "keep_local" && resolution != "keep_remote" {
-            return Err(LdgrError::InvalidInput(format!(
-                "invalid resolution: {resolution} (expected: keep_local, keep_remote)"
-            )));
-        }
-
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        if resolution == "keep_remote" {
-            let device_id = sync_storage::device_id(conn)?;
-            ldgr_core::sync::pipeline::resolve_conflict_keep_remote(
-                conn,
-                &device_id,
-                &conflict_id,
-            )?;
-        } else {
-            sync_storage::resolve_conflict(conn, &conflict_id, &resolution)?;
-        }
-        Ok(())
+        self.guarded(|| {
+            if resolution != "keep_local" && resolution != "keep_remote" {
+                return Err(LdgrError::InvalidInput(format!(
+                    "invalid resolution: {resolution} (expected: keep_local, keep_remote)"
+                )));
+            }
+            // The core pipeline runs its own SQL transaction.
+            self.with_store(|s| {
+                if resolution == "keep_remote" {
+                    let device_id = sync_storage::device_id(s.conn)?;
+                    ldgr_core::sync::pipeline::resolve_conflict_keep_remote_gated(
+                        s.conn,
+                        &device_id,
+                        &conflict_id,
+                        &|| commit_gate(s),
+                    )?;
+                } else {
+                    // A single statement: atomic; admitted only if not locked.
+                    s.check()?;
+                    sync_storage::resolve_conflict(s.conn, &conflict_id, &resolution)?;
+                }
+                Ok(())
+            })
+        })
     }
 
     /// Store sync conflicts detected during merge for later user review.
     pub fn store_conflicts(&self, conflicts: Vec<FfiSyncConflict>) -> Result<(), LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let conn = require_conn(&state)?;
-
-        let stored: Vec<sync_storage::StoredConflict> = conflicts
-            .into_iter()
-            .map(|c| sync_storage::StoredConflict {
-                id: c.id,
-                entity_type: c.entity_type,
-                entity_id: c.entity_id,
-                local_event_id: String::new(),
-                remote_event_id: String::new(),
-                local_payload: c.local_payload.into_bytes(),
-                remote_payload: c.remote_payload.into_bytes(),
-                remote_operation: String::new(),
-                remote_version: 0,
-                detected_at: c.detected_at,
-                resolved: false,
-                resolution: None,
+        self.guarded(|| {
+            let stored: Vec<sync_storage::StoredConflict> = conflicts
+                .into_iter()
+                .map(|c| sync_storage::StoredConflict {
+                    id: c.id,
+                    entity_type: c.entity_type,
+                    entity_id: c.entity_id,
+                    local_event_id: String::new(),
+                    remote_event_id: String::new(),
+                    local_payload: c.local_payload.into_bytes(),
+                    remote_payload: c.remote_payload.into_bytes(),
+                    remote_operation: String::new(),
+                    remote_version: 0,
+                    detected_at: c.detected_at,
+                    resolved: false,
+                    resolution: None,
+                })
+                .collect();
+            self.write(|tx, _| {
+                sync_storage::store_conflicts(tx, &stored)?;
+                Ok(())
             })
-            .collect();
-
-        sync_storage::store_conflicts(conn, &stored)?;
-        Ok(())
+        })
     }
 
     /// Compose all currently-pending sync events into one encrypted batch blob
@@ -945,26 +1460,21 @@ impl LdgrVault {
     /// Does **not** mark events synced — the caller uploads the ciphertext and
     /// then calls [`Self::mark_events_synced`] with the returned `event_ids`.
     pub fn export_pending_batch(&self) -> Result<Option<FfiExportedBatch>, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let (vault, conn) = match &*state {
-            VaultState::Locked => return Err(LdgrError::VaultLocked),
-            VaultState::Unlocked { vault, conn } => (vault, conn),
-        };
-
-        let session_key = vault.export_session_key();
-        let device_id = sync_storage::device_id(conn)?;
-        let exported = ldgr_core::sync::pipeline::export_pending_batch_with_session_key(
-            conn,
-            &device_id,
-            &session_key,
-        )?;
-
-        Ok(exported.map(|b| FfiExportedBatch {
-            batch_id: b.batch_id,
-            device_id: b.device_id,
-            ciphertext: b.ciphertext,
-            event_ids: b.event_ids,
-        }))
+        self.with_store(|s| {
+            let session_key = s.vault.export_session_key();
+            let device_id = sync_storage::device_id(s.conn)?;
+            let exported = ldgr_core::sync::pipeline::export_pending_batch_with_session_key(
+                s.conn,
+                &device_id,
+                &session_key,
+            )?;
+            Ok(exported.map(|b| FfiExportedBatch {
+                batch_id: b.batch_id,
+                device_id: b.device_id,
+                ciphertext: b.ciphertext,
+                event_ids: b.event_ids,
+            }))
+        })
     }
 
     /// Apply a downloaded encrypted batch blob against local state.
@@ -973,29 +1483,102 @@ impl LdgrVault {
     /// canonical tables, and persists any conflicts for later user review
     /// (retrievable via [`Self::list_conflicts`]). Returns the applied /
     /// conflict / skipped counts. Idempotent: re-ingesting a seen blob is a
-    /// no-op.
+    /// no-op. The core pipeline applies the batch in one SQL transaction.
     pub fn ingest_batch(&self, ciphertext: Vec<u8>) -> Result<FfiIngestOutcome, LdgrError> {
-        let state = self.state.lock().expect("mutex poisoned");
-        let (vault, conn) = match &*state {
-            VaultState::Locked => return Err(LdgrError::VaultLocked),
-            VaultState::Unlocked { vault, conn } => (vault, conn),
-        };
-
-        let session_key = vault.export_session_key();
-        let device_id = sync_storage::device_id(conn)?;
-        let outcome = ldgr_core::sync::pipeline::ingest_batch_with_session_key(
-            conn,
-            &device_id,
-            &session_key,
-            &ciphertext,
-        )?;
-
-        Ok(FfiIngestOutcome {
-            applied: outcome.applied,
-            conflicts: outcome.conflicts,
-            skipped: outcome.skipped,
+        self.with_store(|s| {
+            let session_key = s.vault.export_session_key();
+            let device_id = sync_storage::device_id(s.conn)?;
+            let outcome = ldgr_core::sync::pipeline::ingest_batch_with_session_key_gated(
+                s.conn,
+                &device_id,
+                &session_key,
+                &ciphertext,
+                &|| commit_gate(s),
+            )?;
+            Ok(FfiIngestOutcome {
+                applied: outcome.applied,
+                conflicts: outcome.conflicts,
+                skipped: outcome.skipped,
+            })
         })
     }
+}
+
+/// Validate a new transaction's fields and normalize its amounts exactly.
+fn new_transaction_input(
+    date: String,
+    description: String,
+    status: &str,
+    postings: &[FfiNewPosting],
+) -> Result<NewTransaction, LdgrError> {
+    validate_date(&date)?;
+    let status = parse_transaction_status(status)?;
+    if postings.is_empty() {
+        return Err(LdgrError::InvalidInput(
+            "transaction must have at least one posting".to_string(),
+        ));
+    }
+    let postings = postings
+        .iter()
+        .map(|p| {
+            Ok(NewPosting {
+                account_id: p.account_id.clone(),
+                amount_quantity: p
+                    .amount
+                    .as_deref()
+                    .map(|a| quantity::normalize(a).map_err(amount_error))
+                    .transpose()?,
+                amount_commodity: p.commodity.clone(),
+                balance_assertion_quantity: None,
+                balance_assertion_commodity: None,
+            })
+        })
+        .collect::<Result<_, LdgrError>>()?;
+    Ok(NewTransaction {
+        date,
+        status,
+        code: None,
+        description,
+        comment: None,
+        postings,
+    })
+}
+
+/// Insert a transaction (checking its accounts exist, by name or id) with its
+/// outbox event, inside the caller's SQL transaction.
+fn insert_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    input: &NewTransaction,
+) -> Result<String, LdgrError> {
+    for p in &input.postings {
+        if accounts::get_account_by_name(tx, &p.account_id)?.is_none()
+            && accounts::get_account(tx, &p.account_id, &ListOptions::default())?.is_none()
+        {
+            return Err(LdgrError::NotFound(format!(
+                "account not found: {}",
+                p.account_id
+            )));
+        }
+    }
+    let ctx = next_sync_context(tx)?;
+    Ok(transactions::create_transaction_with_sync_in(tx, input, &ctx)?.id)
+}
+
+/// Commit admission for core-owned transactions: refuse to commit once a lock
+/// was requested (the caller then reports `Cancelled`).
+fn commit_gate(s: &Session<'_>) -> Result<(), StorageError> {
+    s.owner.hook("before_commit");
+    s.check()
+        .map_err(|_| StorageError::Conflict("cancelled because the vault was locked".into()))
+}
+
+fn session_key_bytes(key: Vec<u8>) -> Result<[u8; 32], LdgrError> {
+    key.try_into().map_err(|v: Vec<u8>| {
+        LdgrError::InvalidInput(format!(
+            "session key must be exactly 32 bytes, got {}",
+            v.len()
+        ))
+    })
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -1010,15 +1593,6 @@ fn format_parse_errors(errors: Vec<ParseError>) -> LdgrError {
         let _ = write!(msg, "\n  {err}");
     }
     LdgrError::InvalidInput(msg)
-}
-
-fn require_conn<'a>(
-    state: &'a std::sync::MutexGuard<'_, VaultState>,
-) -> Result<&'a Connection, LdgrError> {
-    match &**state {
-        VaultState::Locked => Err(LdgrError::VaultLocked),
-        VaultState::Unlocked { conn, .. } => Ok(conn),
-    }
 }
 
 /// Build a [`SyncContext`] for the next local mutation: the vault's device id
@@ -1100,23 +1674,40 @@ fn validate_date(date: &str) -> Result<(), LdgrError> {
     Ok(())
 }
 
-fn to_ffi_transaction(txn: transactions::Transaction) -> FfiTransaction {
-    FfiTransaction {
+fn to_ffi_transaction(txn: transactions::Transaction) -> Result<FfiTransaction, LdgrError> {
+    let postings = txn
+        .postings
+        .into_iter()
+        .map(|p| {
+            Ok(FfiPosting {
+                amount: stored_quantity(&p)?.map(|q| q.to_string()),
+                id: p.id,
+                account_id: p.account_id,
+                commodity: p.amount_commodity,
+            })
+        })
+        .collect::<Result<_, LdgrError>>()?;
+    Ok(FfiTransaction {
         id: txn.id,
         date: txn.date,
         description: txn.description,
         status: format_transaction_status(txn.status),
-        postings: txn
-            .postings
-            .into_iter()
-            .map(|p| FfiPosting {
-                id: p.id,
-                account_id: p.account_id,
-                amount: p.amount_quantity,
-                commodity: p.amount_commodity,
+        postings,
+    })
+}
+
+/// A posting's stored amount, parsed exactly. A stored value that isn't exact
+/// decimal text is an error naming the posting, never silently dropped (which
+/// would turn it into an inferred amount).
+fn stored_quantity(p: &transactions::Posting) -> Result<Option<rust_decimal::Decimal>, LdgrError> {
+    p.amount_quantity
+        .as_deref()
+        .map(|q| {
+            quantity::parse_exact(q).map_err(|e| {
+                LdgrError::StorageError(format!("posting {} has an invalid amount: {e}", p.id))
             })
-            .collect(),
-    }
+        })
+        .transpose()
 }
 
 /// Write data atomically via temp file + rename.
@@ -1125,7 +1716,11 @@ fn to_ffi_transaction(txn: transactions::Transaction) -> FfiTransaction {
 /// Writes a uniquely named, synced temp file, then hard-links it into place
 /// (which, unlike `rename`, never replaces an existing file) and removes the temp
 /// name. Readers see either no file or the complete one.
-fn publish_new_file(path: &std::path::Path, data: &[u8]) -> Result<(), LdgrError> {
+fn publish_new_file(
+    path: &std::path::Path,
+    data: &[u8],
+    before_link: impl FnOnce() -> Result<(), LdgrError>,
+) -> Result<(), LdgrError> {
     use std::io::Write;
     let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::now_v7().simple()));
     let result = (|| -> Result<(), LdgrError> {
@@ -1135,6 +1730,7 @@ fn publish_new_file(path: &std::path::Path, data: &[u8]) -> Result<(), LdgrError
             .open(&tmp)?;
         file.write_all(data)?;
         file.sync_all()?;
+        before_link()?;
         match std::fs::hard_link(&tmp, path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(LdgrError::Conflict(
@@ -1200,7 +1796,9 @@ impl Drop for CreationLock {
 
 // ── Storage → Accounting Type Conversion ───────────────────────────────────────
 
-fn to_accounting_txns(txns: &[transactions::Transaction]) -> Vec<acct::Transaction> {
+fn to_accounting_txns(
+    txns: &[transactions::Transaction],
+) -> Result<Vec<acct::Transaction>, LdgrError> {
     txns.iter().map(to_accounting_txn).collect()
 }
 
@@ -1216,8 +1814,8 @@ fn to_ffi_sync_event(e: sync_storage::StoredSyncEvent) -> FfiSyncEvent {
     }
 }
 
-fn to_accounting_txn(txn: &transactions::Transaction) -> acct::Transaction {
-    acct::Transaction {
+fn to_accounting_txn(txn: &transactions::Transaction) -> Result<acct::Transaction, LdgrError> {
+    Ok(acct::Transaction {
         date: txn.date.clone(),
         status: match txn.status {
             TransactionStatus::Unmarked => acct::Status::Unmarked,
@@ -1229,26 +1827,48 @@ fn to_accounting_txn(txn: &transactions::Transaction) -> acct::Transaction {
         comment: txn.comment.clone(),
         tags: std::collections::HashMap::new(),
         source_line: 0,
-        postings: txn.postings.iter().map(to_accounting_posting).collect(),
-    }
+        postings: txn
+            .postings
+            .iter()
+            .map(to_accounting_posting)
+            .collect::<Result<_, _>>()?,
+    })
 }
 
-fn to_accounting_posting(p: &transactions::Posting) -> acct::Posting {
-    let amount = match (&p.amount_quantity, &p.amount_commodity) {
-        (Some(qty), commodity) => qty.parse().ok().map(|q| acct::Amount {
-            quantity: q,
-            commodity: commodity.as_deref().unwrap_or("").to_string(),
-        }),
-        _ => None,
-    };
+fn to_accounting_posting(p: &transactions::Posting) -> Result<acct::Posting, LdgrError> {
+    let amount = stored_quantity(p)?.map(|quantity| acct::Amount {
+        quantity,
+        commodity: p.amount_commodity.as_deref().unwrap_or("").to_string(),
+    });
 
-    acct::Posting {
+    Ok(acct::Posting {
         account: p.account_id.clone(),
         amount,
         balance_assertion: None,
         status: acct::Status::Unmarked,
         comment: None,
         tags: std::collections::HashMap::new(),
+    })
+}
+
+/// Test conveniences: unlock-type calls with the current generation.
+#[cfg(test)]
+impl LdgrVault {
+    fn create_vault_now(&self, password: String, name: String) -> Result<String, LdgrError> {
+        self.create_vault(password, name, self.lock_generation())
+    }
+    fn open_now(&self, password: String) -> Result<(), LdgrError> {
+        self.open(password, self.lock_generation())
+    }
+    fn open_with_session_key_now(&self, key: Vec<u8>) -> Result<(), LdgrError> {
+        self.open_with_session_key(key, self.lock_generation())
+    }
+    fn migrate_now(&self, password: String) -> Result<(), LdgrError> {
+        self.migrate(password, self.lock_generation())
+    }
+    #[allow(dead_code)]
+    fn migrate_with_session_key_now(&self, key: Vec<u8>) -> Result<(), LdgrError> {
+        self.migrate_with_session_key(key, self.lock_generation())
     }
 }
 
@@ -1298,7 +1918,7 @@ mod tests {
 
         // Create vault
         let recovery_key = vault
-            .create_vault("test-pw".to_string(), "Test Vault".to_string())
+            .create_vault_now("test-pw".to_string(), "Test Vault".to_string())
             .unwrap();
         assert!(
             !recovery_key.is_empty(),
@@ -1365,7 +1985,7 @@ mod tests {
         assert!(!vault.is_unlocked());
         assert!(vault.vault_name().is_err());
 
-        vault.open("test-pw".to_string()).unwrap();
+        vault.open_now("test-pw".to_string()).unwrap();
         assert!(vault.is_unlocked());
         assert_eq!(vault.vault_name().unwrap(), "Test Vault");
 
@@ -1381,7 +2001,7 @@ mod tests {
 
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Import".to_string())
+            .create_vault_now("pw".to_string(), "Import".to_string())
             .unwrap();
 
         let source = "2024-01-01 Opening\n    Assets:Checking   $100.00\n    Equity:Opening\n\n\
@@ -1401,7 +2021,7 @@ mod tests {
 
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Import".to_string())
+            .create_vault_now("pw".to_string(), "Import".to_string())
             .unwrap();
 
         // `include` is an unsupported directive → parse error, nothing imported.
@@ -1432,12 +2052,12 @@ mod tests {
 
         let vault = LdgrVault::new(path.clone()).unwrap();
         vault
-            .create_vault("correct".to_string(), "Test".to_string())
+            .create_vault_now("correct".to_string(), "Test".to_string())
             .unwrap();
         vault.close();
 
         let vault2 = LdgrVault::new(path).unwrap();
-        let err = vault2.open("wrong".to_string()).unwrap_err();
+        let err = vault2.open_now("wrong".to_string()).unwrap_err();
         assert!(matches!(err, LdgrError::InvalidPassword));
     }
 
@@ -1468,7 +2088,7 @@ mod tests {
 
         let vault = LdgrVault::new(path.clone()).unwrap();
         vault
-            .create_vault("test-pw".to_string(), "Session Test".to_string())
+            .create_vault_now("test-pw".to_string(), "Session Test".to_string())
             .unwrap();
 
         // Export session key while unlocked
@@ -1488,7 +2108,7 @@ mod tests {
         vault.close();
         assert!(!vault.is_unlocked());
 
-        vault.open_with_session_key(key).unwrap();
+        vault.open_with_session_key_now(key).unwrap();
         assert!(vault.is_unlocked());
         assert_eq!(vault.vault_name().unwrap(), "Session Test");
 
@@ -1505,11 +2125,11 @@ mod tests {
 
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Test".to_string())
+            .create_vault_now("pw".to_string(), "Test".to_string())
             .unwrap();
         vault.close();
 
-        let err = vault.open_with_session_key(vec![0u8; 16]).unwrap_err();
+        let err = vault.open_with_session_key_now(vec![0u8; 16]).unwrap_err();
         assert!(matches!(err, LdgrError::InvalidInput(_)));
     }
 
@@ -1520,11 +2140,11 @@ mod tests {
 
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Test".to_string())
+            .create_vault_now("pw".to_string(), "Test".to_string())
             .unwrap();
         vault.close();
 
-        let err = vault.open_with_session_key(vec![0xAB; 32]).unwrap_err();
+        let err = vault.open_with_session_key_now(vec![0xAB; 32]).unwrap_err();
         // Wrong key produces either CryptoError (decryption failed) or
         // InvalidPassword (unwrap failed) depending on how the core surfaces it.
         assert!(
@@ -1539,7 +2159,7 @@ mod tests {
         let path = dir.to_string_lossy().to_string();
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("test-pw".to_string(), "Device A".to_string())
+            .create_vault_now("test-pw".to_string(), "Device A".to_string())
             .unwrap();
 
         let checking = vault
@@ -1596,7 +2216,7 @@ mod tests {
         )
         .unwrap();
         let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().to_string()).unwrap();
-        vault_b.open_with_session_key(session_key).unwrap();
+        vault_b.open_with_session_key_now(session_key).unwrap();
 
         // Sanity: B starts empty and the two devices differ.
         assert!(vault_b.list_transactions().unwrap().is_empty());
@@ -1651,7 +2271,7 @@ mod tests {
         let path = dir.path().to_string_lossy().to_string();
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Empty".to_string())
+            .create_vault_now("pw".to_string(), "Empty".to_string())
             .unwrap();
 
         // Mark everything synced so the outbox is empty.
@@ -1728,7 +2348,7 @@ mod tests {
         let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
         assert!(
             vault
-                .create_vault("pw".to_string(), "Ledger".to_string())
+                .create_vault_now("pw".to_string(), "Ledger".to_string())
                 .is_err()
         );
         assert!(!dir.path().join("vault.ldgr").exists());
@@ -1737,7 +2357,7 @@ mod tests {
         // Once the obstacle is gone, a retry succeeds.
         std::fs::remove_dir(dir.path().join("vault.db.creating")).unwrap();
         vault
-            .create_vault("pw".to_string(), "Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Ledger".to_string())
             .unwrap();
         assert!(dir.path().join("vault.ldgr").exists());
         assert!(!dir.path().join("vault.db.creating").exists());
@@ -1756,7 +2376,7 @@ mod tests {
         std::fs::write(dir.path().join("vault.db"), b"theirs").unwrap();
         let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
         let err = vault
-            .create_vault("pw".to_string(), "Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Ledger".to_string())
             .unwrap_err();
         assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
         assert_eq!(
@@ -1775,7 +2395,7 @@ mod tests {
         std::fs::write(dir.path().join("vault.db"), b"same bytes").unwrap();
         let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
         let err = vault
-            .create_vault("pw".to_string(), "Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Ledger".to_string())
             .unwrap_err();
         assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
         assert_eq!(
@@ -1791,7 +2411,7 @@ mod tests {
         std::fs::write(&foreign, b"someone else's data").unwrap();
         let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
         let err = vault
-            .create_vault("pw".to_string(), "Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Ledger".to_string())
             .unwrap_err();
         assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
         assert_eq!(std::fs::read(&foreign).unwrap(), b"someone else's data");
@@ -1812,12 +2432,12 @@ mod tests {
         .unwrap();
         let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
         vault
-            .create_vault("pw".to_string(), "Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Ledger".to_string())
             .unwrap();
         vault.close();
         assert!(!dir.path().join(".create.pending").exists());
         assert!(!dir.path().join("vault.db.creating").exists());
-        vault.open("pw".to_string()).unwrap();
+        vault.open_now("pw".to_string()).unwrap();
         assert_eq!(vault.vault_name().unwrap(), "Ledger");
     }
 
@@ -1830,7 +2450,7 @@ mod tests {
             }));
         });
         let vault = LdgrVault::new(dir.path().to_string_lossy().to_string()).unwrap();
-        let result = vault.create_vault("pw".to_string(), "Ledger".to_string());
+        let result = vault.create_vault_now("pw".to_string(), "Ledger".to_string());
         BEFORE_STORE_PUBLISH.with(|hook| *hook.borrow_mut() = None);
         assert!(matches!(result, Err(LdgrError::Conflict(_))), "{result:?}");
         assert_eq!(
@@ -1853,7 +2473,7 @@ mod tests {
                 // Poll until the header appears; before that, unlock must fail
                 // without creating a store of its own.
                 loop {
-                    match vault.open("pw".to_string()) {
+                    match vault.open_now("pw".to_string()) {
                         Ok(()) => return vault,
                         Err(LdgrError::NotFound(_)) => std::thread::yield_now(),
                         Err(e) => panic!("unexpected error while racing creation: {e:?}"),
@@ -1863,7 +2483,7 @@ mod tests {
         };
         let creator = LdgrVault::new(path).unwrap();
         creator
-            .create_vault("pw".to_string(), "Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Ledger".to_string())
             .unwrap();
         let opened = opener.join().unwrap();
         // Both handles use the same store: a write through one is visible to the other.
@@ -1893,7 +2513,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let vault = LdgrVault::new(path).unwrap();
                     vault
-                        .create_vault(format!("pw-{i}"), "Ledger".to_string())
+                        .create_vault_now(format!("pw-{i}"), "Ledger".to_string())
                         .map(|_| i)
                 })
             })
@@ -1910,7 +2530,7 @@ mod tests {
         }
         // The published header and store belong together.
         let vault = LdgrVault::new(path).unwrap();
-        vault.open(format!("pw-{}", winners[0])).unwrap();
+        vault.open_now(format!("pw-{}", winners[0])).unwrap();
         assert_eq!(vault.vault_name().unwrap(), "Ledger");
     }
 
@@ -1921,7 +2541,7 @@ mod tests {
 
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Secret Ledger".to_string())
+            .create_vault_now("pw".to_string(), "Secret Ledger".to_string())
             .unwrap();
         vault
             .add_account(
@@ -1953,7 +2573,7 @@ mod tests {
         // replacing vault.db with a plaintext SQLite database.
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("pw".to_string(), "Legacy".to_string())
+            .create_vault_now("pw".to_string(), "Legacy".to_string())
             .unwrap();
         vault.close();
         std::fs::remove_file(&db_path).unwrap();
@@ -1970,7 +2590,7 @@ mod tests {
         assert!(vault.needs_migration().unwrap());
 
         // Explicit migration (mirrors CLI `ldgr migrate`), then open.
-        vault.migrate("pw".to_string()).unwrap();
+        vault.migrate_now("pw".to_string()).unwrap();
         assert!(!vault.needs_migration().unwrap());
         assert!(dir.path().join("vault.db.plaintext.bak").exists());
         assert!(!dir.path().join("vault.db.migrating").exists());
@@ -1980,7 +2600,7 @@ mod tests {
         assert_ne!(&on_disk[..16], SQLITE_MAGIC);
         assert!(!bytes_contain(&on_disk, b"t_probe"));
 
-        vault.open("pw".to_string()).unwrap();
+        vault.open_now("pw".to_string()).unwrap();
         assert!(vault.is_unlocked());
         vault.close();
     }
@@ -1993,7 +2613,7 @@ mod tests {
 
         let vault = LdgrVault::new(path).unwrap();
         vault
-            .create_vault("correct".to_string(), "Legacy".to_string())
+            .create_vault_now("correct".to_string(), "Legacy".to_string())
             .unwrap();
         vault.close();
         std::fs::remove_file(&db_path).unwrap();
@@ -2004,8 +2624,661 @@ mod tests {
 
         // A wrong password must fail before any file is swapped; the plaintext
         // store is left intact (still needs migration).
-        assert!(vault.migrate("wrong".to_string()).is_err());
+        assert!(vault.migrate_now("wrong".to_string()).is_err());
         assert!(vault.needs_migration().unwrap());
         assert!(!dir.path().join("vault.db.plaintext.bak").exists());
+    }
+
+    // ── #362: lifecycle, cancellation, panic safety, exact amounts ─────────────
+
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(60);
+
+    fn unlocked_vault() -> (tempfile::TempDir, Arc<LdgrVault>) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(LdgrVault::new(dir.path().to_string_lossy().into()).unwrap());
+        vault
+            .create_vault_now("pw".into(), "Ledger".into())
+            .unwrap();
+        assert!(vault.is_unlocked());
+        (dir, vault)
+    }
+
+    /// Pause the thread that reaches hook `name`: it signals `reached`, then
+    /// waits for `resume`.
+    fn pause_at(vault: &LdgrVault, name: &'static str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (reached_tx, reached_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel::<()>();
+        let resume_rx = Mutex::new(resume_rx);
+        vault.set_hook(name, move || {
+            let _ = reached_tx.send(());
+            let _ = resume_rx.lock().unwrap().recv_timeout(WAIT);
+        });
+        (reached_rx, resume_tx)
+    }
+
+    fn with_conn<T>(vault: &LdgrVault, f: impl FnOnce(&Connection) -> T) -> T {
+        let state = vault.lock_state();
+        let VaultState::Unlocked { conn, .. } = &*state else {
+            panic!("vault is locked");
+        };
+        f(conn)
+    }
+
+    fn two_accounts(vault: &LdgrVault) -> (String, String) {
+        let a = vault
+            .add_account("Assets:Cash".into(), "asset".into(), Some("USD".into()))
+            .unwrap();
+        let e = vault
+            .add_account("Equity:Opening".into(), "equity".into(), Some("USD".into()))
+            .unwrap();
+        (a, e)
+    }
+
+    fn posting(account: &str, amount: &str) -> FfiNewPosting {
+        FfiNewPosting {
+            account_id: account.into(),
+            amount: Some(amount.into()),
+            commodity: Some("USD".into()),
+        }
+    }
+
+    #[test]
+    fn unlock_queued_behind_a_lock_is_refused() {
+        let (_dir, vault) = unlocked_vault();
+        vault.close();
+        let queued_at = vault.lock_generation();
+        let ticket = vault.request_lock();
+        vault.finish_lock(ticket);
+        assert!(matches!(
+            vault.open("pw".into(), queued_at),
+            Err(LdgrError::Cancelled)
+        ));
+        assert!(!vault.is_unlocked());
+        vault.open_now("pw".into()).unwrap();
+        assert!(vault.is_unlocked());
+    }
+
+    #[test]
+    fn lock_during_unlock_wins() {
+        let (_dir, vault) = unlocked_vault();
+        vault.close();
+        let (reached, resume) = pause_at(&vault, "after_kdf");
+        let v = Arc::clone(&vault);
+        let unlock = std::thread::spawn(move || v.open_now("pw".into()));
+        reached.recv_timeout(WAIT).unwrap();
+        let ticket = vault.request_lock();
+        resume.send(()).unwrap();
+        assert!(matches!(unlock.join().unwrap(), Err(LdgrError::Cancelled)));
+        vault.finish_lock(ticket);
+        assert!(!vault.is_unlocked());
+        assert!(matches!(vault.list_accounts(), Err(LdgrError::VaultLocked)));
+    }
+
+    #[test]
+    fn lock_request_does_not_wait_and_cancels_between_statements() {
+        let (_dir, vault) = unlocked_vault();
+        let (reached, resume) = pause_at(&vault, "balance_loaded");
+        let v = Arc::clone(&vault);
+        let report = std::thread::spawn(move || v.balance(None, None, None));
+        reached.recv_timeout(WAIT).unwrap();
+        // The balance call holds the store; requesting the lock must not wait.
+        let ticket = vault.request_lock();
+        assert!(!vault.is_unlocked());
+        resume.send(()).unwrap();
+        assert!(matches!(report.join().unwrap(), Err(LdgrError::Cancelled)));
+        vault.finish_lock(ticket);
+        assert!(matches!(vault.vault_name(), Err(LdgrError::VaultLocked)));
+    }
+
+    #[test]
+    fn finishing_a_lock_spares_a_newer_session() {
+        let (_dir, vault) = unlocked_vault();
+        let ticket = vault.request_lock();
+        vault.open_now("pw".into()).unwrap();
+        vault.finish_lock(ticket);
+        assert!(vault.is_unlocked());
+        assert_eq!(vault.vault_name().unwrap(), "Ledger");
+    }
+
+    #[test]
+    fn lock_interrupts_running_sql_and_import_rolls_back() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "Opening".into(),
+                "cleared".into(),
+                vec![posting(&a, "10"), posting(&e, "-10")],
+            )
+            .unwrap();
+        let lamport =
+            |v: &LdgrVault| with_conn(v, |c| sync_storage::get_state(c, "lamport_clock").unwrap());
+        let before = (
+            vault.list_transactions().unwrap().len(),
+            vault.pending_sync_events().unwrap().len(),
+            vault.list_accounts().unwrap().len(),
+            lamport(&vault),
+        );
+
+        // Once the import has staged two transactions, a trigger signals from
+        // inside SQLite and then runs a statement that never finishes on its
+        // own: the import only returns if the lock interrupts active SQL.
+        let (running_tx, running) = mpsc::channel();
+        with_conn(&vault, |c| {
+            c.create_scalar_function(
+                "ldgr_test_running",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    let _ = running_tx.send(());
+                    Ok(1)
+                },
+            )
+            .unwrap();
+            c.execute_batch(
+                "CREATE TEMP TABLE big(x);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+                 INSERT INTO big SELECT i FROM n;
+                 CREATE TEMP TRIGGER stall AFTER INSERT ON main.transactions
+                 WHEN (SELECT count(*) FROM main.transactions) >= 3
+                 BEGIN
+                     SELECT ldgr_test_running();
+                     SELECT count(*) FROM big a, big b, big c;
+                 END;",
+            )
+            .unwrap();
+        });
+
+        let journal = "2024-02-01 One\n    Expenses:A  1.00 USD\n    Assets:Cash\n\n\
+                       2024-02-02 Two\n    Expenses:B  2.00 USD\n    Assets:Cash\n\n\
+                       2024-02-03 Three\n    Expenses:C  3.00 USD\n    Assets:Cash\n";
+        let v = Arc::clone(&vault);
+        let (done_tx, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(v.import_journal(journal.into()));
+        });
+        running
+            .recv_timeout(WAIT)
+            .expect("the trigger ran inside the import");
+        let ticket = vault.request_lock();
+        let result = done
+            .recv_timeout(WAIT)
+            .expect("the lock interrupted the running SQL");
+        assert!(matches!(result, Err(LdgrError::Cancelled)), "{result:?}");
+        vault.finish_lock(ticket);
+
+        vault.open_now("pw".into()).unwrap();
+        let after = (
+            vault.list_transactions().unwrap().len(),
+            vault.pending_sync_events().unwrap().len(),
+            vault.list_accounts().unwrap().len(),
+            lamport(&vault),
+        );
+        assert_eq!(
+            after, before,
+            "rows, outbox, accounts and Lamport clock unchanged"
+        );
+    }
+
+    #[test]
+    fn quiesce_waits_for_an_unpublished_connection_and_blocks_unlocks() {
+        let (_dir, vault) = unlocked_vault();
+        vault.close();
+        let (reached, resume) = pause_at(&vault, "before_install");
+        let v = Arc::clone(&vault);
+        let unlock = std::thread::spawn(move || v.open_now("pw".into()));
+        // The unlock now holds an opened, not yet published connection.
+        reached.recv_timeout(WAIT).unwrap();
+
+        let (ran_tx, ran) = mpsc::channel();
+        let v = Arc::clone(&vault);
+        let replace = std::thread::spawn(move || {
+            let inner = Arc::clone(&v);
+            v.quiesce(move || {
+                let active = inner.life().active;
+                let reopen = inner.open_now("pw".into());
+                let _ = ran_tx.send(());
+                (active, reopen)
+            })
+        });
+        assert!(
+            ran.recv_timeout(Duration::from_millis(300)).is_err(),
+            "replacement must wait for the in-flight unlock"
+        );
+        resume.send(()).unwrap();
+        assert!(matches!(unlock.join().unwrap(), Err(LdgrError::Cancelled)));
+        let (active, reopen) = replace.join().unwrap().unwrap();
+        assert_eq!(active, 0);
+        assert!(matches!(reopen, Err(LdgrError::Conflict(_))));
+        assert!(!vault.is_unlocked());
+        vault.set_hook("before_install", || {});
+        vault.open_now("pw".into()).unwrap();
+    }
+
+    #[test]
+    fn panic_is_contained_redacted_and_locks_the_vault() {
+        let (_dir, vault) = unlocked_vault();
+        vault.set_hook("balance_loaded", || {
+            panic!("SECRET-PAYLOAD Assets:Hidden 123.45");
+        });
+        let err = vault
+            .balance(None, None, None)
+            .err()
+            .expect("balance fails");
+        assert!(matches!(err, LdgrError::Internal));
+        assert!(!err.to_string().contains("SECRET"));
+        assert!(!vault.is_unlocked());
+        assert!(matches!(vault.list_accounts(), Err(LdgrError::VaultLocked)));
+        let lines = PANIC_LINES.lock().unwrap().clone();
+        assert!(lines.iter().any(|l| l == REDACTED_PANIC), "{lines:?}");
+        assert!(lines.iter().all(|l| !l.contains("SECRET")), "{lines:?}");
+
+        vault.set_hook("balance_loaded", || {});
+        vault.open_now("pw".into()).unwrap();
+        assert!(vault.balance(None, None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn overflowing_balance_is_a_typed_error() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        let max = "79228162514264337593543950335";
+        for date in ["2024-01-01", "2024-01-02"] {
+            vault
+                .add_transaction(
+                    date.into(),
+                    "Huge".into(),
+                    "cleared".into(),
+                    vec![posting(&a, max), posting(&e, &format!("-{max}"))],
+                )
+                .unwrap();
+        }
+        let err = vault
+            .balance(None, None, None)
+            .err()
+            .expect("balance fails");
+        assert!(
+            matches!(&err, LdgrError::InvalidInput(m) if m.contains("exactly")),
+            "{err:?}"
+        );
+        assert!(
+            vault.is_unlocked(),
+            "an arithmetic limit is not an internal error"
+        );
+    }
+
+    #[test]
+    fn amounts_cross_the_ffi_exactly_and_canonically() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        for amount in ["0.1", "0.2", "007.50"] {
+            vault
+                .add_transaction(
+                    "2024-01-01".into(),
+                    "x".into(),
+                    "cleared".into(),
+                    vec![posting(&a, amount), posting(&e, &format!("-{amount}"))],
+                )
+                .unwrap();
+        }
+        let mut amounts: Vec<_> = vault
+            .list_transactions()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.postings[0].amount.clone().unwrap())
+            .collect();
+        amounts.sort();
+        assert_eq!(amounts, ["0.1", "0.2", "7.50"]);
+        let balances = vault.balance(None, None, None).unwrap();
+        let cash = balances.iter().find(|b| b.account == a).unwrap();
+        assert_eq!(cash.amount, "7.80");
+
+        for bad in [
+            "1e3",
+            "+5",
+            ".5",
+            "5.",
+            "1_000",
+            "1,000",
+            " 5",
+            "0.12345678901234567890123456789",
+        ] {
+            let err = vault
+                .add_transaction(
+                    "2024-01-01".into(),
+                    "x".into(),
+                    "cleared".into(),
+                    vec![posting(&a, bad), posting(&e, "-1")],
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, LdgrError::InvalidInput(_)),
+                "{bad:?}: {err:?}"
+            );
+        }
+        assert_eq!(vault.list_transactions().unwrap().len(), 3);
+        assert_eq!(normalize_amount("007.50".into()).unwrap(), "7.50");
+        assert!(normalize_amount("1e3".into()).is_err());
+    }
+
+    #[test]
+    fn an_invalid_stored_amount_is_an_error_not_an_inferred_amount() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "x".into(),
+                "cleared".into(),
+                vec![posting(&a, "5"), posting(&e, "-5")],
+            )
+            .unwrap();
+        with_conn(&vault, |c| {
+            c.execute(
+                "UPDATE postings SET amount_quantity = '5e0' WHERE amount_quantity = '5'",
+                [],
+            )
+            .unwrap()
+        });
+        assert!(matches!(
+            vault.list_transactions(),
+            Err(LdgrError::StorageError(_))
+        ));
+        assert!(matches!(
+            vault.balance(None, None, None),
+            Err(LdgrError::StorageError(_))
+        ));
+    }
+
+    #[test]
+    fn over_precise_journal_amount_imports_nothing() {
+        let (_dir, vault) = unlocked_vault();
+        let journal = "2024-01-01 x\n    Assets:A  0.12345678901234567890123456789 1\n    Equity\n";
+        let err = vault.import_journal(journal.into()).unwrap_err();
+        assert!(
+            matches!(&err, LdgrError::InvalidInput(m) if m.contains("line 2")),
+            "{err:?}"
+        );
+        assert!(vault.list_transactions().unwrap().is_empty());
+        assert!(vault.list_accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lock_before_the_header_cancels_creation_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(LdgrVault::new(dir.path().to_string_lossy().into()).unwrap());
+        let (reached, resume) = pause_at(&vault, "create_after_kdf");
+        let v = Arc::clone(&vault);
+        let create = std::thread::spawn(move || v.create_vault_now("pw".into(), "L".into()));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.close();
+        resume.send(()).unwrap();
+        assert!(matches!(create.join().unwrap(), Err(LdgrError::Cancelled)));
+        for leftover in [
+            "vault.ldgr",
+            "vault.db",
+            ".create.pending",
+            "vault.db.creating",
+        ] {
+            assert!(!dir.path().join(leftover).exists(), "{leftover}");
+        }
+    }
+
+    #[test]
+    fn lock_after_the_header_still_returns_the_recovery_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(LdgrVault::new(dir.path().to_string_lossy().into()).unwrap());
+        let (reached, resume) = pause_at(&vault, "after_header");
+        let v = Arc::clone(&vault);
+        let create = std::thread::spawn(move || v.create_vault_now("pw".into(), "L".into()));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.close();
+        resume.send(()).unwrap();
+        let key = create.join().unwrap().unwrap();
+        assert_ne!(key.len(), 0, "a recovery key is returned");
+        assert!(!vault.is_unlocked(), "the lock still wins");
+        vault.open_now("pw".into()).unwrap();
+        assert_eq!(vault.vault_name().unwrap(), "L");
+    }
+
+    // ── #362 review round 1 ────────────────────────────────────────────────────
+
+    #[test]
+    fn a_panic_after_publication_still_returns_a_working_recovery_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        vault.set_hook("after_header", || panic!("post-publication failure"));
+        let key = vault.create_vault_now("pw".into(), "L".into()).unwrap();
+        assert!(!vault.is_unlocked(), "the best-effort unlock was abandoned");
+        vault.set_hook("after_header", || {});
+        vault.open_now("pw".into()).unwrap();
+        let unlocked = open_vault(&std::fs::read(&vault.vault_path).unwrap(), b"pw").unwrap();
+        let recovery = ldgr_core::crypto::decode_recovery_key(&key).unwrap();
+        ldgr_core::crypto::verify_recovery_key(&unlocked, &recovery).unwrap();
+    }
+
+    #[test]
+    fn quiesce_waits_for_panic_recovery() {
+        let (_dir, vault) = unlocked_vault();
+        let (reached, resume) = pause_at(&vault, "balance_loaded");
+        vault.set_hook("balance_loaded", {
+            let pause = vault.hooks.lock().unwrap()["balance_loaded"].clone();
+            move || {
+                pause();
+                panic!("boom");
+            }
+        });
+        let v = Arc::clone(&vault);
+        let call = std::thread::spawn(move || v.balance(None, None, None).err());
+        reached.recv_timeout(WAIT).unwrap();
+        let v = Arc::clone(&vault);
+        let replace = std::thread::spawn(move || {
+            let inner = Arc::clone(&v);
+            v.quiesce(move || {
+                let state_locked = matches!(*inner.lock_state(), VaultState::Locked);
+                (inner.life().active, state_locked)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        resume.send(()).unwrap();
+        assert!(matches!(call.join().unwrap(), Some(LdgrError::Internal)));
+        assert_eq!(replace.join().unwrap().unwrap(), (0, true));
+        assert!(!vault.is_unlocked());
+    }
+
+    #[test]
+    fn unlock_queued_during_a_replacement_is_refused_afterwards() {
+        let (_dir, vault) = unlocked_vault();
+        let queued = Mutex::new(None);
+        vault
+            .quiesce(|| *queued.lock().unwrap() = Some(vault.lock_generation()))
+            .unwrap();
+        let generation = queued.lock().unwrap().unwrap();
+        assert!(matches!(
+            vault.open("pw".into(), generation),
+            Err(LdgrError::Cancelled)
+        ));
+        vault.open_now("pw".into()).unwrap();
+    }
+
+    #[test]
+    fn lock_before_the_migration_swap_leaves_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vault.db");
+        let vault = Arc::new(LdgrVault::new(dir.path().to_string_lossy().into()).unwrap());
+        vault
+            .create_vault_now("pw".into(), "Legacy".into())
+            .unwrap();
+        vault.close();
+        std::fs::remove_file(&db_path).unwrap();
+        schema::initialize(&rusqlite::Connection::open(&db_path).unwrap()).unwrap();
+        let (reached, resume) = pause_at(&vault, "before_swap");
+        let v = Arc::clone(&vault);
+        let migrate = std::thread::spawn(move || v.migrate_now("pw".into()));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.close();
+        resume.send(()).unwrap();
+        assert!(matches!(migrate.join().unwrap(), Err(LdgrError::Cancelled)));
+        assert!(vault.needs_migration().unwrap(), "original store untouched");
+        assert!(!dir.path().join("vault.db.plaintext.bak").exists());
+        assert!(!dir.path().join("vault.db.migrating").exists());
+    }
+
+    #[test]
+    fn lock_before_an_ingest_commits_applies_nothing() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let vault_a = vault_with_one_txn(dir_a.path());
+        let batch = vault_a.export_pending_batch().unwrap().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            dir_a.path().join("vault.ldgr"),
+            dir_b.path().join("vault.ldgr"),
+        )
+        .unwrap();
+        let vault_b = Arc::new(LdgrVault::new(dir_b.path().to_string_lossy().into()).unwrap());
+        let key = vault_a.export_session_key().unwrap();
+        vault_b.open_with_session_key_now(key.clone()).unwrap();
+
+        let (reached, resume) = pause_at(&vault_b, "before_commit");
+        let v = Arc::clone(&vault_b);
+        let ct = batch.ciphertext.clone();
+        let ingest = std::thread::spawn(move || v.ingest_batch(ct).err());
+        reached.recv_timeout(WAIT).unwrap();
+        let ticket = vault_b.request_lock();
+        resume.send(()).unwrap();
+        assert!(matches!(ingest.join().unwrap(), Some(LdgrError::Cancelled)));
+        vault_b.finish_lock(ticket);
+
+        vault_b.set_hook("before_commit", || {});
+        vault_b.open_with_session_key_now(key).unwrap();
+        assert!(vault_b.list_transactions().unwrap().is_empty());
+        assert!(vault_b.ingest_batch(batch.ciphertext).unwrap().applied > 0);
+        assert_eq!(vault_b.list_transactions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn replacing_a_transaction_is_atomic() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        let old = vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "old".into(),
+                "cleared".into(),
+                vec![posting(&a, "1"), posting(&e, "-1")],
+            )
+            .unwrap();
+        // A lock right before commit cancels the whole edit.
+        let (reached, resume) = pause_at(&vault, "before_commit");
+        let v = Arc::clone(&vault);
+        let (a2, e2) = (a.clone(), e.clone());
+        let id = old.clone();
+        let edit = std::thread::spawn(move || {
+            v.replace_transaction(
+                id,
+                "2024-01-02".into(),
+                "new".into(),
+                "cleared".into(),
+                vec![posting(&a2, "2"), posting(&e2, "-2")],
+            )
+            .err()
+        });
+        reached.recv_timeout(WAIT).unwrap();
+        let ticket = vault.request_lock();
+        resume.send(()).unwrap();
+        assert!(matches!(edit.join().unwrap(), Some(LdgrError::Cancelled)));
+        vault.finish_lock(ticket);
+        vault.set_hook("before_commit", || {});
+        vault.open_now("pw".into()).unwrap();
+        let txns = vault.list_transactions().unwrap();
+        assert_eq!(txns.len(), 1);
+        assert_eq!(txns[0].id, old);
+
+        let new = vault
+            .replace_transaction(
+                old,
+                "2024-01-02".into(),
+                "new".into(),
+                "cleared".into(),
+                vec![posting(&a, "2"), posting(&e, "-2")],
+            )
+            .unwrap();
+        let txns = vault.list_transactions().unwrap();
+        assert_eq!(txns.len(), 1);
+        assert_eq!(txns[0].id, new);
+        assert_eq!(txns[0].description, "new");
+    }
+
+    // ── #362 review round 2 ────────────────────────────────────────────────────
+
+    #[test]
+    fn quiesce_waits_for_a_detached_connection_to_close() {
+        let (_dir, vault) = unlocked_vault();
+        let (reached, resume) = pause_at(&vault, "teardown_detached");
+        let v = Arc::clone(&vault);
+        let lock = std::thread::spawn(move || v.close());
+        reached.recv_timeout(WAIT).unwrap();
+        let (ran_tx, ran) = mpsc::channel();
+        let v = Arc::clone(&vault);
+        let replace = std::thread::spawn(move || v.quiesce(move || ran_tx.send(()).unwrap()));
+        assert!(
+            ran.recv_timeout(Duration::from_millis(300)).is_err(),
+            "replacement must wait for the connection to close"
+        );
+        resume.send(()).unwrap();
+        lock.join().unwrap();
+        replace.join().unwrap().unwrap();
+        ran.recv_timeout(WAIT).unwrap();
+    }
+
+    #[test]
+    fn lock_during_schema_setup_cancels_the_unlock() {
+        let (_dir, vault) = unlocked_vault();
+        vault.close();
+        let (reached, resume) = pause_at(&vault, "schema_before_commit");
+        let v = Arc::clone(&vault);
+        let unlock = std::thread::spawn(move || v.open_now("pw".into()));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.close();
+        resume.send(()).unwrap();
+        assert!(matches!(unlock.join().unwrap(), Err(LdgrError::Cancelled)));
+        assert!(!vault.is_unlocked());
+        vault.set_hook("schema_before_commit", || {});
+        vault.open_now("pw".into()).unwrap();
+    }
+
+    #[test]
+    fn quiesce_waits_for_a_teardown_that_starts_after_the_drain() {
+        let (_dir, vault) = unlocked_vault();
+        // The panic teardown pauses with the connection detached but open.
+        let (detached, resume) = pause_at(&vault, "teardown_detached");
+        let detached = Mutex::new(detached);
+        let teardown = Mutex::new(None);
+        let fired = std::sync::atomic::AtomicBool::new(false);
+        let weak = Arc::downgrade(&vault);
+        vault.set_hook("quiesce_drained", move || {
+            if fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            // Right after the drain saw zero active calls, a teardown starts.
+            let v = weak.upgrade().unwrap();
+            *teardown.lock().unwrap() = Some(std::thread::spawn(move || v.fail_closed()));
+            detached.lock().unwrap().recv_timeout(WAIT).unwrap();
+        });
+        let (ran_tx, ran) = mpsc::channel();
+        let v = Arc::clone(&vault);
+        let replace = std::thread::spawn(move || v.quiesce(move || ran_tx.send(()).unwrap()));
+        assert!(
+            ran.recv_timeout(Duration::from_millis(300)).is_err(),
+            "replacement must wait for the late teardown"
+        );
+        resume.send(()).unwrap();
+        replace.join().unwrap().unwrap();
+        ran.recv_timeout(WAIT).unwrap();
+        assert!(!vault.is_unlocked());
     }
 }

@@ -143,13 +143,11 @@ struct BudgetView: View {
         let (begin, end) = currentMonthRange()
 
         do {
-            monthlyBalances = try await Task.detached {
-                try client.balance(
-                    accountFilter: nil,
-                    beginDate: begin,
-                    endDate: end
-                )
-            }.value
+            monthlyBalances = try await client.balance(
+                accountFilter: nil,
+                beginDate: begin,
+                endDate: end
+            )
         } catch {
             // Fall back to full balances
             monthlyBalances = store.balances

@@ -89,7 +89,7 @@ final class WatchConnectivityManager: NSObject, @preconcurrency WCSessionDelegat
         let monthlyBalances: [BalanceEntry]
         do {
             monthlyBalances = try await Task.detached {
-                try client.balance(accountFilter: nil, beginDate: begin, endDate: end)
+                try await client.balance(accountFilter: nil, beginDate: begin, endDate: end)
             }.value
         } catch {
             return nil

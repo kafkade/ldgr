@@ -2,7 +2,8 @@
 //!
 //! Schema versioning uses a `schema_version` table with a single row.
 //! Migrations are numbered functions applied in order. All pending
-//! migrations run inside a single transaction for atomicity.
+//! migrations (and the version table itself) run inside a single transaction
+//! for atomicity.
 
 use rusqlite::Connection;
 
@@ -20,18 +21,30 @@ const CURRENT_VERSION: u32 = 6;
 ///
 /// Returns [`StorageError::Database`] if any migration step fails.
 pub fn initialize(conn: &Connection) -> Result<(), StorageError> {
-    // Create schema_version table if it doesn't exist
-    conn.execute_batch(
+    initialize_gated(conn, &|| Ok(()))
+}
+
+/// Like [`initialize`], with `before_commit` run right before the single
+/// transaction (version table, migrations, version row) commits; an error
+/// rolls everything back.
+///
+/// # Errors
+///
+/// Returns [`StorageError`] if a migration step fails or `before_commit` does.
+pub fn initialize_gated(
+    conn: &Connection,
+    before_commit: &dyn Fn() -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER NOT NULL
         );",
     )?;
 
-    let version = current_version(conn)?;
+    let version = current_version(&tx)?;
 
     if version < CURRENT_VERSION {
-        let tx = conn.unchecked_transaction()?;
-
         // Run each pending migration
         for v in (version + 1)..=CURRENT_VERSION {
             run_migration(&tx, v)?;
@@ -46,10 +59,10 @@ pub fn initialize(conn: &Connection) -> Result<(), StorageError> {
         } else {
             tx.execute("UPDATE schema_version SET version = ?1", [CURRENT_VERSION])?;
         }
-
-        tx.commit()?;
     }
 
+    before_commit()?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -337,6 +350,19 @@ fn migrate_v6(conn: &Connection) -> Result<(), StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_gate_leaves_a_fresh_database_untouched() {
+        let conn = Connection::open_in_memory().unwrap();
+        let err = initialize_gated(&conn, &|| Err(StorageError::Conflict("cancelled".into())));
+        assert!(err.is_err());
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tables, 0, "nothing committed, not even the version table");
+        initialize(&conn).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), CURRENT_VERSION);
+    }
 
     fn memory_db() -> Connection {
         Connection::open_in_memory().expect("in-memory SQLite should work")

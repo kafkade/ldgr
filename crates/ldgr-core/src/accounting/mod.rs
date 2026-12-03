@@ -5,6 +5,7 @@
 
 pub mod lots;
 pub mod parser;
+pub mod quantity;
 pub mod query;
 pub mod report_document;
 pub mod reports;

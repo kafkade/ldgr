@@ -316,6 +316,18 @@ pub fn create_transaction_with_sync(
     input: &NewTransaction,
     ctx: &SyncContext,
 ) -> Result<Transaction, StorageError> {
+    let db_tx = conn.unchecked_transaction()?;
+    let result = create_transaction_with_sync_in(&db_tx, input, ctx)?;
+    db_tx.commit()?;
+    Ok(result)
+}
+
+/// Like [`create_transaction_with_sync`], inside a transaction the caller owns and commits.
+pub fn create_transaction_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    input: &NewTransaction,
+    ctx: &SyncContext,
+) -> Result<Transaction, StorageError> {
     if input.postings.is_empty() {
         return Err(StorageError::InvalidInput(
             "transaction must have at least one posting".into(),
@@ -324,8 +336,6 @@ pub fn create_transaction_with_sync(
 
     let txn_id = Uuid::now_v7().to_string();
     let now = now_iso8601();
-
-    let db_tx = conn.unchecked_transaction()?;
 
     db_tx.execute(
         "INSERT INTO transactions (id, date, status, code, description, comment, created_at, modified_at)
@@ -342,7 +352,7 @@ pub fn create_transaction_with_sync(
         ],
     )?;
 
-    let postings = insert_postings(&db_tx, &txn_id, &input.postings, &now)?;
+    let postings = insert_postings(db_tx, &txn_id, &input.postings, &now)?;
 
     let payload = crate::sync::payload::to_bytes(&crate::sync::payload::TransactionPayload {
         id: txn_id.clone(),
@@ -360,7 +370,7 @@ pub fn create_transaction_with_sync(
     })?;
 
     super::sync::record_event(
-        &db_tx,
+        db_tx,
         &ctx.device_id,
         "transaction",
         &txn_id,
@@ -369,8 +379,6 @@ pub fn create_transaction_with_sync(
         ctx.lamport_clock,
         1,
     )?;
-
-    db_tx.commit()?;
 
     Ok(Transaction {
         id: txn_id,
@@ -514,7 +522,17 @@ pub fn soft_delete_transaction_with_sync(
     ctx: &SyncContext,
 ) -> Result<(), StorageError> {
     let db_tx = conn.unchecked_transaction()?;
+    soft_delete_transaction_with_sync_in(&db_tx, id, ctx)?;
+    db_tx.commit()?;
+    Ok(())
+}
 
+/// Like [`soft_delete_transaction_with_sync`], inside a transaction the caller owns and commits.
+pub fn soft_delete_transaction_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    ctx: &SyncContext,
+) -> Result<(), StorageError> {
     // Read the current version so the delete event carries the resulting
     // (post-delete) entity version for the remote apply path's staleness check.
     let current_version: i64 = db_tx
@@ -547,7 +565,7 @@ pub fn soft_delete_transaction_with_sync(
     let version_u32 = new_version as u32;
 
     super::sync::record_event(
-        &db_tx,
+        db_tx,
         &ctx.device_id,
         "transaction",
         id,
@@ -557,7 +575,6 @@ pub fn soft_delete_transaction_with_sync(
         version_u32,
     )?;
 
-    db_tx.commit()?;
     Ok(())
 }
 

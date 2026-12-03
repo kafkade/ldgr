@@ -7,6 +7,8 @@ use std::collections::HashMap;
 
 use rust_decimal::Decimal;
 
+use super::quantity;
+
 use super::types::{
     AccountDeclaration, Amount, CommodityDeclaration, Journal, Posting, PriceDirective, Status,
     Transaction,
@@ -496,17 +498,19 @@ fn parse_amount(s: &str) -> Result<Amount, String> {
             })
         }
         2 => {
-            // Either `42.50 USD` or `USD 42.50`
-            if let Ok(q) = parse_decimal(parts[0]) {
+            // Either `42.50 USD` or `USD 42.50`. The quantity is the token shaped
+            // like a number, decided before parsing, so an unrepresentable number
+            // is an error rather than being taken as the commodity.
+            if quantity::looks_like_quantity(parts[0]) {
                 // `42.50 USD` — postfix
                 Ok(Amount {
-                    quantity: q,
+                    quantity: parse_decimal(parts[0])?,
                     commodity: parts[1].to_string(),
                 })
-            } else if let Ok(q) = parse_decimal(parts[1]) {
+            } else if quantity::looks_like_quantity(parts[1]) {
                 // `USD 42.50` — prefix word commodity
                 Ok(Amount {
-                    quantity: q,
+                    quantity: parse_decimal(parts[1])?,
                     commodity: parts[0].to_string(),
                 })
             } else {
@@ -517,9 +521,9 @@ fn parse_amount(s: &str) -> Result<Amount, String> {
     }
 }
 
+/// Exact quantity parsing ([`quantity::parse_exact`]): never rounds.
 fn parse_decimal(s: &str) -> Result<Decimal, String> {
-    s.parse::<Decimal>()
-        .map_err(|e| format!("invalid number '{s}': {e}"))
+    quantity::parse_exact(s).map_err(|e| format!("invalid amount: {e}"))
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -667,6 +671,33 @@ fn extract_tags(comment: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- Exact amounts (N-08) ---
+
+    #[test]
+    fn over_precise_amount_is_an_error_not_a_commodity() {
+        // Lossy parsing would round the first token; trying the second token as
+        // the quantity would turn the number into a commodity name.
+        let input = "2024-01-01 x\n    Assets:A  0.12345678901234567890123456789 1\n    Equity\n";
+        let errors = parse_journal(input).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].line, 2);
+        assert!(
+            errors[0].to_string().contains("decimal places"),
+            "{}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn amounts_parse_exactly_or_fail_with_the_line() {
+        let input = "2024-01-01 x\n    Assets:A  12345678901234567890.1234567890 USD\n    Equity\n";
+        let errors = parse_journal(input).unwrap_err();
+        assert_eq!(errors[0].line, 2);
+        let ok = parse_journal("2024-01-01 x\n    Assets:A  0.10 USD\n    Equity\n").unwrap();
+        let amount = ok.transactions[0].postings[0].amount.as_ref().unwrap();
+        assert_eq!(amount.quantity.to_string(), "0.10");
+    }
 
     // --- Basic parsing ---
 

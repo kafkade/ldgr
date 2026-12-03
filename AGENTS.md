@@ -105,8 +105,15 @@ Unsupported features (includes, automated or periodic transactions, lot notation
   the FFI as exact decimal strings. Never floating point for money.
 - **Errors:** `thiserror` in libraries, `anyhow` only in binaries. Crypto errors never expose key
   material; import errors carry file and line context.
-- **UniFFI / Swift:** the `LdgrSwift` wrapper converts the generated API to async/await with
-  `withCheckedThrowingContinuation`. No panics may cross the FFI.
+- **UniFFI / Swift:** `LdgrClient` (in `LdgrSwift`) is the store's single owner: an actor on a
+  dedicated serial executor, so blocking FFI calls never run on the main actor. Locking is
+  `close()` (nonblocking request; the actor tears down after the call in flight) and unlocks take
+  the lock generation read before queueing. Every exported Rust entry point runs inside the
+  panic guard in `crates/ldgr-ffi/src/lib.rs` (typed `Internal` error, store closed, redacted
+  panic hook); keep it that way for new exports, and keep `panic = "unwind"`.
+- **Amounts in text:** `ldgr_core::accounting::quantity` is the one exact grammar
+  (`-?DIGITS(.DIGITS)?`, never rounded) for the FFI, the journal parser and stored values; sums
+  that must be exact use `checked_exact_add` / `try_compute_balance`.
 - **Licensing:** Apache-2.0 everywhere except `crates/ldgr-server/` (AGPL-3.0). Don't move code
   between the server and the core without considering license implications.
 - **WASM budget:** the dormant `core` WASM build must stay under 2 MB compressed if it is revived;

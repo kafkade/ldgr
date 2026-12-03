@@ -293,7 +293,17 @@ pub fn create_account_with_sync(
     ctx: &SyncContext,
 ) -> Result<Account, StorageError> {
     let db_tx = conn.unchecked_transaction()?;
+    let result = create_account_with_sync_in(&db_tx, input, ctx)?;
+    db_tx.commit()?;
+    Ok(result)
+}
 
+/// Like [`create_account_with_sync`], inside a transaction the caller owns and commits.
+pub fn create_account_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    input: &NewAccount,
+    ctx: &SyncContext,
+) -> Result<Account, StorageError> {
     let id = Uuid::now_v7().to_string();
     let now = now_iso8601();
 
@@ -337,7 +347,7 @@ pub fn create_account_with_sync(
     .map_err(|e| StorageError::InvalidInput(format!("failed to serialize account payload: {e}")))?;
 
     super::sync::record_event(
-        &db_tx,
+        db_tx,
         &ctx.device_id,
         "account",
         &id,
@@ -346,8 +356,6 @@ pub fn create_account_with_sync(
         ctx.lamport_clock,
         1,
     )?;
-
-    db_tx.commit()?;
 
     Ok(Account {
         id,

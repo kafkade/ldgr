@@ -96,7 +96,7 @@ final class WidgetDataManager {
         let monthlyBalances: [BalanceEntry]
         do {
             monthlyBalances = try await Task.detached {
-                try client.balance(
+                try await client.balance(
                     accountFilter: nil,
                     beginDate: fmt.string(from: startOfMonth),
                     endDate: fmt.string(from: startOfNext)

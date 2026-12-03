@@ -53,7 +53,7 @@ struct MacRootView: View {
         .frame(minWidth: 820, minHeight: 520)
         .task {
             await store.reload(client: client)
-            syncManager.configure(client: client)
+            await syncManager.configure(client: client)
             await syncManager.refreshStatus(client: client)
         }
         .sheet(isPresented: $showNewTransaction) {

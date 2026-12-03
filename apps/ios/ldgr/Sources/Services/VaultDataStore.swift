@@ -17,26 +17,24 @@ final class VaultDataStore {
 
     /// Full reload from the encrypted vault.
     ///
-    /// Dispatches vault I/O to a background thread so the main actor
-    /// is never blocked by crypto or SQLite operations.
+    /// One consistent read on the store's owner actor (off the main actor). A
+    /// result that arrives after the vault was locked is discarded.
     func reload(client: LdgrClient) async {
         isLoading = true
         defer { isLoading = false }
 
         do {
-            let result = try await Task.detached {
-                let name = try client.vaultName()
-                let accts = try client.listAccounts()
-                let txns = try client.listTransactions()
-                let bals = try client.balance()
-                return (name, accts, txns, bals)
-            }.value
-
-            vaultName = result.0
-            accounts = result.1
-            transactions = result.2
-            balances = result.3
+            let session = client.session
+            let snapshot = try await client.snapshot()
+            // Discard a result from a session that has since ended.
+            guard session != nil, client.session == session else { return }
+            vaultName = snapshot.vaultName
+            accounts = snapshot.accounts
+            transactions = snapshot.transactions
+            balances = snapshot.balances
             errorMessage = nil
+        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
+            // Locked while loading: nothing to show.
         } catch {
             errorMessage = error.localizedDescription
         }

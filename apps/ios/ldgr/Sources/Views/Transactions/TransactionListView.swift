@@ -197,7 +197,7 @@ struct TransactionListView: View {
     private func deleteTransaction(_ tx: Transaction) {
         Task {
             do {
-                try client.deleteTransaction(id: tx.id)
+                try await client.deleteTransaction(id: tx.id)
                 await store.reload(client: client)
             } catch {
                 errorMessage = error.localizedDescription

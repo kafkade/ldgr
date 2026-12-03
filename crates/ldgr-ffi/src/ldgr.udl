@@ -1,4 +1,7 @@
-namespace ldgr {};
+namespace ldgr {
+    [Throws=LdgrError]
+    string normalize_amount(string amount);
+};
 
 [Error]
 enum LdgrError {
@@ -10,6 +13,8 @@ enum LdgrError {
     "NotFound",
     "Conflict",
     "IoError",
+    "Cancelled",
+    "Internal",
 };
 
 dictionary FfiAccount {
@@ -102,10 +107,18 @@ interface LdgrVault {
     constructor(string path);
 
     [Throws=LdgrError]
-    string create_vault(string password, string name);
+    string create_vault(string password, string name, u64 generation);
 
     [Throws=LdgrError]
-    void open(string password);
+    void open(string password, u64 generation);
+
+    u64 lock_generation();
+
+    u64 request_lock();
+
+    u64? current_session();
+
+    void finish_lock(u64 ticket);
 
     void close();
 
@@ -116,16 +129,16 @@ interface LdgrVault {
     FfiKdfParams kdf_params();
 
     [Throws=LdgrError]
-    void open_with_session_key(sequence<u8> key);
+    void open_with_session_key(sequence<u8> key, u64 generation);
 
     [Throws=LdgrError]
     boolean needs_migration();
 
     [Throws=LdgrError]
-    void migrate(string password);
+    void migrate(string password, u64 generation);
 
     [Throws=LdgrError]
-    void migrate_with_session_key(sequence<u8> key);
+    void migrate_with_session_key(sequence<u8> key, u64 generation);
 
     boolean is_unlocked();
 
@@ -142,6 +155,9 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     string add_transaction(string date, string description, string status, sequence<FfiNewPosting> postings);
+
+    [Throws=LdgrError]
+    string replace_transaction(string id, string date, string description, string status, sequence<FfiNewPosting> postings);
 
     [Throws=LdgrError]
     sequence<FfiTransaction> list_transactions();

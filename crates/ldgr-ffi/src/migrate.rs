@@ -51,15 +51,27 @@ pub fn is_plaintext_sqlite(path: &Path) -> Result<bool, LdgrError> {
 
 /// Migrate the store at `db_path` to encrypted form if it is currently
 /// plaintext. Returns `true` if a migration was performed.
-pub fn migrate_if_plaintext(db_path: &Path, session_key: &[u8; 32]) -> Result<bool, LdgrError> {
+///
+/// `before_swap` runs right before the file swap (the commit point); an error
+/// leaves the original untouched. Once the swap starts it runs to completion
+/// (or restores the original).
+pub fn migrate_if_plaintext(
+    db_path: &Path,
+    session_key: &[u8; 32],
+    before_swap: impl FnOnce() -> Result<(), LdgrError>,
+) -> Result<bool, LdgrError> {
     if !is_plaintext_sqlite(db_path)? {
         return Ok(false);
     }
-    migrate_plaintext_to_encrypted(db_path, session_key)?;
+    migrate_plaintext_to_encrypted(db_path, session_key, before_swap)?;
     Ok(true)
 }
 
-fn migrate_plaintext_to_encrypted(db_path: &Path, session_key: &[u8; 32]) -> Result<(), LdgrError> {
+fn migrate_plaintext_to_encrypted(
+    db_path: &Path,
+    session_key: &[u8; 32],
+    before_swap: impl FnOnce() -> Result<(), LdgrError>,
+) -> Result<(), LdgrError> {
     let dir = db_path.parent().unwrap_or_else(|| Path::new("."));
     let tmp_enc: PathBuf = dir.join("vault.db.migrating");
     let backup: PathBuf = dir.join("vault.db.plaintext.bak");
@@ -112,6 +124,11 @@ fn migrate_plaintext_to_encrypted(db_path: &Path, session_key: &[u8; 32]) -> Res
         Ok(())
     };
     if let Err(e) = verify() {
+        let _ = fs::remove_file(&tmp_enc);
+        return Err(e);
+    }
+
+    if let Err(e) = before_swap() {
         let _ = fs::remove_file(&tmp_enc);
         return Err(e);
     }
@@ -200,9 +217,9 @@ mod tests {
         let before = std::fs::read(&db_path).unwrap();
         assert_eq!(&before[..16], SQLITE_MAGIC);
 
-        assert!(migrate_if_plaintext(&db_path, &KEY).unwrap());
+        assert!(migrate_if_plaintext(&db_path, &KEY, || Ok(())).unwrap());
         // Running again is a no-op (already encrypted).
-        assert!(!migrate_if_plaintext(&db_path, &KEY).unwrap());
+        assert!(!migrate_if_plaintext(&db_path, &KEY, || Ok(())).unwrap());
 
         // The on-disk file is no longer a plaintext SQLite database, and neither
         // the schema table names nor the seeded probe data survive in the clear.

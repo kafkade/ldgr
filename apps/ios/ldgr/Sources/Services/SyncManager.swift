@@ -49,6 +49,12 @@ final class SyncManager {
 
     private var transport: SyncTransport
     private var vaultId: String?
+    /// Incremented on every `configure`, so a configure that finished after a
+    /// newer one doesn't overwrite it.
+    private var configuration = 0
+    /// Revoked by `invalidate()`, so store writes a cycle has queued against the
+    /// retired transport are refused when the store gets to them.
+    private var ticket = SyncTicket()
 
     init(transport: SyncTransport = NoSyncTransport(), vaultId: String? = nil) {
         self.transport = transport
@@ -63,13 +69,20 @@ final class SyncManager {
     /// fully configured or the user is not signed in.
     ///
     /// Call this on appear and after a successful sign-in / sign-out.
-    func configure(client: LdgrClient) {
+    func configure(client: LdgrClient) async {
+        // Retire the current transport before suspending: no cycle can start
+        // against it, and a running cycle sees a new configuration.
+        invalidate()
         #if LDGR_SERVER_SYNC
+        let attempt = configuration
         let config = ServerConfigStore.load()
+        let token = KeychainManager.retrieveServerAuthToken()
+        let deviceId = try? await client.syncStatus().deviceId
+        guard attempt == configuration else { return }
         guard config.isComplete,
               let baseURL = config.baseURLValue,
-              let token = KeychainManager.retrieveServerAuthToken(),
-              let deviceId = try? client.syncStatus().deviceId
+              let token,
+              let deviceId
         else {
             transport = NoSyncTransport()
             vaultId = nil
@@ -92,19 +105,26 @@ final class SyncManager {
         #endif
     }
 
+    /// Stop syncing with the current transport right away (sign-out, or before
+    /// a reconfiguration completes).
+    func invalidate() {
+        ticket.revoke()
+        ticket = SyncTicket()
+        configuration += 1
+        transport = NoSyncTransport()
+        vaultId = nil
+        isServerConfigured = false
+    }
+
     // MARK: - Status
 
     /// Refresh sync status + conflicts from the vault.
     func refreshStatus(client: LdgrClient) async {
         do {
-            let result = try await Task.detached {
-                let status = try client.syncStatus()
-                let conflicts = try client.listConflicts()
-                return (status, conflicts)
-            }.value
-
-            status = result.0
-            conflicts = result.1
+            let newStatus = try await client.syncStatus()
+            let newConflicts = try await client.listConflicts()
+            status = newStatus
+            conflicts = newConflicts
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -127,25 +147,36 @@ final class SyncManager {
         isSyncing = true
         defer { isSyncing = false }
 
+        // Pin the cycle to this configuration and store session: a sign-out or
+        // lock while a step is awaited must not let the cycle acknowledge,
+        // ingest or advance the cursor against a different one.
+        let transport = self.transport
+        let cycleVault = vaultId
+        let cycleConfiguration = configuration
+        let ticket = self.ticket
+        guard let session = client.session else { return }
+        let stillCurrent = { [weak self] in
+            self?.configuration == cycleConfiguration && client.session == session
+        }
+
         do {
             // ── Push ──────────────────────────────────────────────────────────
-            if let batch = try await Task.detached(operation: {
-                try client.exportPendingBatch()
-            }).value {
+            if let batch = try await client.exportPendingBatch(session: session, ticket: ticket) {
+                guard stillCurrent() else { return }
                 try await transport.push(batchId: batch.batchId, ciphertext: batch.ciphertext)
+                guard stillCurrent() else { return }
                 let eventIds = batch.eventIds
-                try await Task.detached(operation: {
-                    try client.markEventsSynced(eventIds: eventIds)
-                }).value
+                try await client.markEventsSynced(eventIds: eventIds, session: session, ticket: ticket)
             }
 
             // ── Pull ──────────────────────────────────────────────────────────
+            guard stillCurrent() else { return }
             let (blobs, cursor) = try await transport.fetchRemoteBatches(since: currentCursor)
             for blob in blobs {
-                _ = try await Task.detached(operation: {
-                    try client.ingestBatch(ciphertext: blob)
-                }).value
+                guard stillCurrent() else { return }
+                _ = try await client.ingestBatch(ciphertext: blob, session: session, ticket: ticket)
             }
+            guard stillCurrent(), vaultId == cycleVault else { return }
             currentCursor = cursor
 
             await refreshStatus(client: client)
@@ -161,9 +192,7 @@ final class SyncManager {
         resolution: ConflictResolution
     ) async {
         do {
-            try await Task.detached {
-                try client.resolveConflict(id: conflictId, resolution: resolution)
-            }.value
+            try await client.resolveConflict(id: conflictId, resolution: resolution)
             await refreshStatus(client: client)
         } catch {
             errorMessage = error.localizedDescription

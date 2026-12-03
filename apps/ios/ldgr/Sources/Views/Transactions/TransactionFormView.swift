@@ -26,7 +26,7 @@ struct TransactionFormView: View {
             && postingRows.count >= 2
             && postingRows.allSatisfy { !$0.accountId.isEmpty }
             && postingRows.allSatisfy { row in
-                row.amount.isEmpty || Decimal(string: row.amount) != nil
+                row.amount.isEmpty || (try? LdgrAmount.normalize(row.amount)) != nil
             }
     }
 
@@ -121,26 +121,33 @@ struct TransactionFormView: View {
         errorMessage = nil
 
         let dateString = formatDate(date)
-        let postings = postingRows.map { row in
-            NewPosting(
-                accountId: row.accountId,
-                amount: row.amount.isEmpty ? nil : row.amount,
-                commodity: row.commodity.isEmpty ? nil : row.commodity
-            )
-        }
-
         do {
-            // Add new transaction first (safe ordering for corrections)
-            _ = try client.addTransaction(
-                date: dateString,
-                description: txDescription.trimmingCharacters(in: .whitespaces),
-                status: status,
-                postings: postings
-            )
+            // Amounts go to the vault as the exact text Rust validated (N-08).
+            let postings = try postingRows.map { row in
+                NewPosting(
+                    accountId: row.accountId,
+                    amount: row.amount.isEmpty ? nil : try LdgrAmount.normalize(row.amount),
+                    commodity: row.commodity.isEmpty ? nil : row.commodity
+                )
+            }
 
-            // If correcting, delete the old transaction
+            let description = txDescription.trimmingCharacters(in: .whitespaces)
             if let old = editingTransaction {
-                try client.deleteTransaction(id: old.id)
+                // A correction replaces the old transaction in one atomic step.
+                _ = try await client.replaceTransaction(
+                    id: old.id,
+                    date: dateString,
+                    description: description,
+                    status: status,
+                    postings: postings
+                )
+            } else {
+                _ = try await client.addTransaction(
+                    date: dateString,
+                    description: description,
+                    status: status,
+                    postings: postings
+                )
             }
 
             await store.reload(client: client)

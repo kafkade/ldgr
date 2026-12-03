@@ -145,7 +145,11 @@ const SALT: &[u8] = b"argon-salt-16byte";
 fn real_device_a(dir: &std::path::Path) -> (LdgrVault, String) {
     let vault = LdgrVault::new(dir.to_string_lossy().to_string()).expect("new vault A");
     vault
-        .create_vault("test-pw".to_string(), "Device A".to_string())
+        .create_vault(
+            "test-pw".to_string(),
+            "Device A".to_string(),
+            vault.lock_generation(),
+        )
         .expect("create vault A");
 
     let checking = vault
@@ -197,7 +201,7 @@ fn sibling_device_b(
     std::fs::copy(src_dir.join("vault.ldgr"), dir_b.join("vault.ldgr")).expect("copy vault.ldgr");
     let vault = LdgrVault::new(dir_b.to_string_lossy().to_string()).expect("new vault B");
     vault
-        .open_with_session_key(session_key)
+        .open_with_session_key(session_key, vault.lock_generation())
         .expect("unlock B with session key");
     vault
 }

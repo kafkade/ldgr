@@ -48,7 +48,7 @@ struct SyncSettingsView: View {
             #if LDGR_SERVER_SYNC
             loadConfig()
             #endif
-            syncManager.configure(client: client)
+            await syncManager.configure(client: client)
             await syncManager.refreshStatus(client: client)
         }
         .refreshable {
@@ -480,7 +480,7 @@ struct SyncSettingsView: View {
         }
 
         let resolvedVault = try await claimVault(session: session, existing: vault)
-        let deviceId = try client.syncStatus().deviceId
+        let deviceId = try await client.syncStatus().deviceId
 
         try KeychainManager.storeServerAuthToken(token)
         try KeychainManager.storeServerDeviceId(deviceId)
@@ -491,7 +491,7 @@ struct SyncSettingsView: View {
 
         password = ""
         serverInfo = nil
-        syncManager.configure(client: client)
+        await syncManager.configure(client: client)
         await syncManager.refreshStatus(client: client)
     }
 
@@ -528,7 +528,8 @@ struct SyncSettingsView: View {
         // session-level, so the user can sign back in with just their password.
         password = ""
         serverInfo = nil
-        syncManager.configure(client: client)
+        syncManager.invalidate()
+        Task { await syncManager.configure(client: client) }
     }
     #endif
 }
