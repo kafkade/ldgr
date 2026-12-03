@@ -197,6 +197,11 @@ The aggregate depends only on gating jobs for shipped code and fails closed: an 
 that is skipped fails `CI`. Dormant jobs are named `Dormant: …` and are not in its `needs`.
 Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
 
+Hosted macOS runners are capacity-constrained: a job never picked up by a runner is cancelled after
+~15 minutes and fails `CI`. Keep macOS jobs to one per run (the Swift job also runs the macOS Rust
+tests). `.github/workflows/ci-retry.yml` (not a required check) reruns the failed jobs of the latest
+CI run for a branch, up to twice, only when a job was cancelled because no runner acquired it.
+
 ## PR Title Format
 
 Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`. For
