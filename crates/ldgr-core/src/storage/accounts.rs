@@ -619,7 +619,7 @@ pub fn ensure_account_name_free(
 ) -> Result<(), StorageError> {
     let existing: Option<String> = conn
         .query_row(
-            "SELECT name FROM accounts
+            "SELECT id FROM accounts
              WHERE deleted = 0 AND lower(name) = lower(?1) AND id IS NOT ?2
              LIMIT 1",
             rusqlite::params![name, except_id],
@@ -627,9 +627,10 @@ pub fn ensure_account_name_free(
         )
         .optional()?;
     match existing {
-        Some(other) => Err(StorageError::ConstraintViolation(format!(
-            "an account named '{other}' already exists"
-        ))),
+        // The message leaves the name out (N-12); the user just typed it.
+        Some(_) => Err(StorageError::ConstraintViolation(
+            "another account already has this name (ignoring case)".into(),
+        )),
         None => Ok(()),
     }
 }

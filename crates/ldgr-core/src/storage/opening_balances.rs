@@ -63,22 +63,17 @@ pub fn record_opening_balances_in(
         let account = accounts::get_account(db_tx, &b.account_id, &ListOptions::default())?
             .ok_or_else(|| StorageError::NotFound(format!("account '{}'", b.account_id)))?;
         if account.id == equity_id {
-            return Err(invalid(format!(
-                "'{}' is the equity account the opening balances are posted against",
-                account.name
-            )));
+            return Err(invalid(
+                "an account can't take an opening balance and also be the offset account".into(),
+            ));
         }
         if b.amount.is_zero() {
-            return Err(invalid(format!(
-                "the opening balance of '{}' is zero",
-                account.name
-            )));
+            return Err(invalid("an opening balance is zero".into()));
         }
         if !seen.insert((account.id.clone(), b.commodity.clone())) {
-            return Err(invalid(format!(
-                "'{}' appears more than once for the same commodity",
-                account.name
-            )));
+            return Err(invalid(
+                "an account appears more than once for the same commodity".into(),
+            ));
         }
         let total = totals.entry(b.commodity.clone()).or_insert(Decimal::ZERO);
         *total = checked_exact_add(*total, b.amount)
@@ -128,12 +123,12 @@ fn resolve_equity(
     };
     match existing {
         Some(a) if a.account_type != AccountType::Equity => Err(StorageError::InvalidInput(
-            format!("'{}' is not an equity account", a.name),
+            "the offset account isn't an equity account".to_string(),
         )),
         Some(a) => Ok(a.id),
-        None if equity_account.is_some() => {
-            Err(StorageError::NotFound(format!("account '{wanted}'")))
-        }
+        None if equity_account.is_some() => Err(StorageError::NotFound(
+            "the offset account doesn't exist".into(),
+        )),
         None => {
             accounts::ensure_account_name_free(db_tx, DEFAULT_OPENING_EQUITY, None)?;
             let ctx = next_context(db_tx)?;

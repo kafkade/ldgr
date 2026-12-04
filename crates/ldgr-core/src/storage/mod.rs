@@ -6,6 +6,8 @@
 //! This module is gated behind the `sqlite` feature flag.
 
 #[cfg(feature = "sqlite")]
+pub mod account_tree;
+#[cfg(feature = "sqlite")]
 pub mod accounts;
 #[cfg(all(feature = "sqlite", feature = "budget"))]
 pub mod budgets;

@@ -222,6 +222,7 @@ struct MacRootView: View {
 
         do {
             let summary = try await client.importJournal(source: source)
+            store.ledgerChanged()
             await store.reload(client: client)
             await syncManager.refreshStatus(client: client)
             let txnLabel = summary.transactionsImported == 1 ? "transaction" : "transactions"

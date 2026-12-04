@@ -10,7 +10,18 @@ struct TransactionFormView: View {
     let store: VaultDataStore
     let editingTransaction: Transaction?
 
+    init(client: LdgrClient, store: VaultDataStore, editingTransaction: Transaction?, session: UInt64? = nil) {
+        self.client = client
+        self.store = store
+        self.editingTransaction = editingTransaction
+        self.session = session ?? client.session
+    }
+
     @Environment(\.dismiss) private var dismiss
+
+    /// The session the form was presented in (fixed when it is created): saves
+    /// never reach a vault unlocked later, and without one nothing is saved.
+    private let session: UInt64?
 
     @State private var date = Date()
     /// Set once the user picks a date. Until then an edit saves the stored
@@ -133,6 +144,10 @@ struct TransactionFormView: View {
         isSaving = true
         defer { isSaving = false }
         errorMessage = nil
+        guard let session else {
+            errorMessage = "The vault was locked, so this wasn't saved."
+            return
+        }
 
         let dateString = CivilDate.toSave(
             original: editingTransaction?.date, picked: date, edited: dateEdited
@@ -156,19 +171,24 @@ struct TransactionFormView: View {
                     date: dateString,
                     description: description,
                     status: status,
-                    postings: postings
+                    postings: postings,
+                    session: session
                 )
             } else {
                 _ = try await client.addTransaction(
                     date: dateString,
                     description: description,
                     status: status,
-                    postings: postings
+                    postings: postings,
+                    session: session
                 )
             }
 
+            store.ledgerChanged()
             await store.reload(client: client)
             dismiss()
+        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
+            errorMessage = "The vault was locked, so this wasn't saved."
         } catch LdgrClientError.conflict {
             // Refresh so reopening the form loads the current version.
             await store.reload(client: client)
@@ -278,6 +298,7 @@ private struct PostingRowView: View {
 
             HStack(spacing: 8) {
                 TextField("Amount", text: $row.amount)
+                    .autocorrectionDisabled()
                     #if os(iOS)
                     .keyboardType(.decimalPad)
                     #endif

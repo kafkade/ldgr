@@ -101,7 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LDGR_ALLOWED_ORIGINS` on `ldgr-server`: a comma-separated allowlist of browser origins permitted to call the admin/sync API cross-origin (methods `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`, `authorization`/`content-type` headers, credentials disabled). It is empty by default, so cross-origin browser requests are denied unless you explicitly opt in — needed only when serving the web admin panel from a different origin than the server
 - Accounts can be renamed and archived in the iPhone and Mac app's ledger engine (the screens follow in a later build). Renaming keeps the account's history; an archived account keeps its history and balances but is hidden from account lists and pickers and accepts no new postings until it is restored
 - Opening balances: starting balances for several accounts are recorded together as one balanced transaction against an equity account (`Equity:Opening Balances` by default, created when missing); if any entry is invalid, nothing is recorded
-- Account registers in the iPhone and Mac app's ledger engine (the screens follow in a later build): one account, an account with its sub-accounts, or several accounts at once, newest first, with the running balance per commodity after each entry. Search by payee, description or amount, filter by date range and status, and page through long histories. Running balances always reflect the full history, whatever the filters
+- Accounts screen in the iPhone and Mac app: accounts shown as a hierarchy (`Assets` › `Bank` › `Checking`) with each account's balance per commodity, parents including their sub-accounts. Create, rename, archive and restore accounts, show archived accounts on request, and record opening balances for several accounts at once
+- Account register screen in the iPhone and Mac app: one account's transactions (optionally with its sub-accounts) newest first, with the running balance per commodity after each one. Search by payee, description or amount, filter by status and date range, and page through long histories (more load as you scroll on iPhone; Load More on the Mac, where the register is a table). Running balances always reflect the full history, whatever the filters. Selecting a transaction opens its current version for editing
 
 ### Changed
 
@@ -123,6 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Account balances now appear on the accounts and register screens; they were never shown because balances were looked up by account name instead of the account itself
+- A balance too large to total exactly no longer hides your accounts and transactions: the rest of the ledger still loads, and on the accounts and register screens the affected balance is shown as incomplete or unavailable instead of a wrong or zero total
 - `ldgr-server` router now uses axum 0.8 `{param}` path syntax; the previous `:param` syntax panicked at router construction under axum 0.8
 - CLI vault writes (add account, rename account, add/import/delete transaction) now record sync-outbox events, so locally created changes are actually included in the next push instead of being silently skipped
 - iOS vault writes (add account, add/delete transaction) now record sync-outbox events, so locally created changes are actually included in the next push instead of being silently skipped

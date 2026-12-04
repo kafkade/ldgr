@@ -195,9 +195,11 @@ struct TransactionListView: View {
     // MARK: - Actions
 
     private func deleteTransaction(_ tx: Transaction) {
+        guard let session = client.session else { return }
         Task {
             do {
-                try await client.deleteTransaction(id: tx.id)
+                try await client.deleteTransaction(id: tx.id, session: session)
+                store.ledgerChanged()
                 await store.reload(client: client)
             } catch {
                 errorMessage = error.localizedDescription

@@ -22,7 +22,9 @@
 //!   (legacy, imported or synced data), or stored text that isn't an exact
 //!   decimal, is returned as `None`, left out of the balances, and every later
 //!   row has `balance_incomplete` set. Such a row never stops the register
-//!   from loading, and nothing is inferred from an unreadable amount.
+//!   from loading, and nothing is inferred from an unreadable amount. A
+//!   commodity whose balance can't be totalled exactly is left out of that
+//!   balance from then on, with `balance_incomplete` set.
 //! - **Privacy.** `Debug` output of queries and rows omits ledger data.
 //! - **Filters.** Inclusive date range, any of the given statuses, and a search
 //!   term matched case-insensitively against the description (which holds the
@@ -120,8 +122,8 @@ impl std::fmt::Debug for RegisterPage {
 ///
 /// # Errors
 ///
-/// [`StorageError::InvalidInput`] for a bad page size or a total that can't be
-/// computed exactly, and [`StorageError::NotFound`] for an unknown account.
+/// [`StorageError::InvalidInput`] for a bad page size and
+/// [`StorageError::NotFound`] for an unknown account.
 pub fn register(
     conn: &Connection,
     query: &RegisterQuery,
@@ -169,7 +171,7 @@ pub fn register(
             _ => false,
         };
         if !same && let Some(h) = header.take() {
-            let matched = fold.transaction(&h, &postings, scope.as_ref(), query, &search)?;
+            let matched = fold.transaction(&h, &postings, scope.as_ref(), query, &search);
             postings.clear();
             if !matched.is_empty() {
                 total += matched.len();
@@ -243,7 +245,10 @@ fn scope_accounts(
 }
 
 /// Borrow a TEXT (or NULL) column without allocating.
-fn text<'r>(row: &'r rusqlite::Row<'_>, idx: usize) -> Result<Option<&'r str>, StorageError> {
+pub(crate) fn text<'r>(
+    row: &'r rusqlite::Row<'_>,
+    idx: usize,
+) -> Result<Option<&'r str>, StorageError> {
     row.get_ref(idx)?.as_str_or_null().map_err(|e| {
         StorageError::Database(rusqlite::Error::FromSqlConversionFailure(
             idx,
@@ -275,21 +280,22 @@ impl Header {
 
 /// A stored amount: omitted, exact decimal text, or unreadable text.
 #[derive(Clone, Copy)]
-enum Stored {
+pub(crate) enum Stored {
     Omitted,
     Exact(Decimal),
     Unreadable,
 }
 
-struct StoredPosting {
-    posting_id: String,
-    account_id: String,
-    quantity: Stored,
-    commodity: String,
+pub(crate) struct StoredPosting {
+    pub(crate) posting_id: String,
+    pub(crate) account_id: String,
+    pub(crate) quantity: Stored,
+    pub(crate) commodity: String,
 }
 
 impl StoredPosting {
-    fn from_row(row: &rusqlite::Row<'_>) -> Result<Self, StorageError> {
+    /// Read columns 5 (id), 6 (account), 7 (quantity) and 8 (commodity).
+    pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> Result<Self, StorageError> {
         let commodity = text(row, 8);
         let quantity = match (text(row, 7), &commodity) {
             (_, Err(_)) | (Err(_), _) => Stored::Unreadable,
@@ -305,10 +311,42 @@ impl StoredPosting {
     }
 }
 
+/// Resolve one transaction's stored amounts leniently: omitted amounts are
+/// inferred, and nothing is inferred when any amount is unreadable.
+pub(crate) fn resolve_postings(postings: &[StoredPosting]) -> Vec<Option<ResolvedAmount>> {
+    if postings
+        .iter()
+        .any(|p| matches!(p.quantity, Stored::Unreadable))
+    {
+        return postings
+            .iter()
+            .map(|p| match p.quantity {
+                Stored::Exact(quantity) => Some(ResolvedAmount {
+                    quantity,
+                    commodity: p.commodity.clone(),
+                    inferred: false,
+                }),
+                Stored::Omitted | Stored::Unreadable => None,
+            })
+            .collect();
+    }
+    let amounts: Vec<_> = postings
+        .iter()
+        .map(|p| PostingAmount {
+            quantity: match p.quantity {
+                Stored::Exact(q) => Some(q),
+                Stored::Omitted | Stored::Unreadable => None,
+            },
+            commodity: &p.commodity,
+        })
+        .collect();
+    balancing::resolve_lenient(&amounts)
+}
+
 #[derive(Default)]
 struct Fold {
-    scope: BTreeMap<String, Decimal>,
-    accounts: HashMap<String, BTreeMap<String, Decimal>>,
+    scope: Totals,
+    accounts: HashMap<String, Totals>,
     incomplete: bool,
 }
 
@@ -322,43 +360,16 @@ impl Fold {
         scope: Option<&HashSet<String>>,
         query: &RegisterQuery,
         search: &Search,
-    ) -> Result<Vec<RegisterRow>, StorageError> {
-        let resolved = if postings
-            .iter()
-            .any(|p| matches!(p.quantity, Stored::Unreadable))
-        {
-            // Nothing can be inferred from an unreadable amount.
-            postings
-                .iter()
-                .map(|p| match p.quantity {
-                    Stored::Exact(quantity) => Some(ResolvedAmount {
-                        quantity,
-                        commodity: p.commodity.clone(),
-                        inferred: false,
-                    }),
-                    Stored::Omitted | Stored::Unreadable => None,
-                })
-                .collect()
-        } else {
-            let amounts: Vec<_> = postings
-                .iter()
-                .map(|p| PostingAmount {
-                    quantity: match p.quantity {
-                        Stored::Exact(q) => Some(q),
-                        Stored::Omitted | Stored::Unreadable => None,
-                    },
-                    commodity: &p.commodity,
-                })
-                .collect();
-            balancing::resolve_lenient(&amounts)
-        };
+    ) -> Vec<RegisterRow> {
+        let resolved = resolve_postings(postings);
         let mut out = Vec::new();
         for (p, amount) in postings.iter().zip(resolved) {
             if scope.is_some_and(|s| !s.contains(&p.account_id)) {
                 continue;
             }
             if !self.accounts.contains_key(&p.account_id) {
-                self.accounts.insert(p.account_id.clone(), BTreeMap::new());
+                self.accounts
+                    .insert(p.account_id.clone(), Totals::default());
             }
             let account = self
                 .accounts
@@ -366,8 +377,10 @@ impl Fold {
                 .expect("inserted above");
             match &amount {
                 Some(a) => {
-                    add(&mut self.scope, a)?;
-                    add(account, a)?;
+                    let exact = self.scope.add(a);
+                    if !(account.add(a) && exact) {
+                        self.incomplete = true;
+                    }
                 }
                 None => self.incomplete = true,
             }
@@ -383,31 +396,61 @@ impl Fold {
                 posting_id: p.posting_id.clone(),
                 account_id: p.account_id.clone(),
                 amount,
-                running_balance: nonzero(&self.scope),
-                account_balance: nonzero(account),
+                running_balance: self.scope.nonzero(),
+                account_balance: account.nonzero(),
                 balance_incomplete: self.incomplete,
             });
         }
-        Ok(out)
+        out
     }
 }
 
-fn add(totals: &mut BTreeMap<String, Decimal>, a: &ResolvedAmount) -> Result<(), StorageError> {
-    let total = totals.entry(a.commodity.clone()).or_insert(Decimal::ZERO);
-    *total = quantity::checked_exact_add(*total, a.quantity).ok_or_else(|| {
-        StorageError::InvalidInput(
-            "running balance can't be totalled exactly (amounts too large or too precise)".into(),
-        )
-    })?;
-    Ok(())
-}
+/// Exact per-commodity sums. A commodity whose sum can't be represented
+/// exactly is dropped for good (`None`) instead of failing the whole read.
+#[derive(Default, Clone)]
+pub(crate) struct Totals(BTreeMap<String, Option<Decimal>>);
 
-fn nonzero(totals: &BTreeMap<String, Decimal>) -> Vec<(String, Decimal)> {
-    totals
-        .iter()
-        .filter(|(_, v)| !v.is_zero())
-        .map(|(c, v)| (c.clone(), *v))
-        .collect()
+impl Totals {
+    /// Add an amount; `false` if its commodity's sum is (now) unavailable.
+    pub(crate) fn add(&mut self, a: &ResolvedAmount) -> bool {
+        self.add_parts(&a.commodity, a.quantity)
+    }
+
+    fn add_parts(&mut self, commodity: &str, quantity: Decimal) -> bool {
+        if !self.0.contains_key(commodity) {
+            self.0.insert(commodity.to_string(), Some(Decimal::ZERO));
+        }
+        let slot = self.0.get_mut(commodity).expect("inserted above");
+        *slot = slot.and_then(|sum| quantity::checked_exact_add(sum, quantity));
+        slot.is_some()
+    }
+
+    /// Add every sum of `other`; `false` if any commodity is unavailable.
+    pub(crate) fn merge(&mut self, other: &Self) -> bool {
+        let mut exact = true;
+        for (commodity, sum) in &other.0 {
+            if let Some(q) = sum {
+                exact &= self.add_parts(commodity, *q);
+            } else {
+                self.0.insert(commodity.clone(), None);
+                exact = false;
+            }
+        }
+        exact
+    }
+
+    /// Whether some commodity's sum was dropped.
+    pub(crate) fn has_unavailable(&self) -> bool {
+        self.0.values().any(Option::is_none)
+    }
+
+    /// Available non-zero sums, by commodity.
+    pub(crate) fn nonzero(&self) -> Vec<(String, Decimal)> {
+        self.0
+            .iter()
+            .filter_map(|(c, v)| v.filter(|v| !v.is_zero()).map(|v| (c.clone(), v)))
+            .collect()
+    }
 }
 
 fn matches(
@@ -734,6 +777,35 @@ mod tests {
         assert!(page.rows[0].balance_incomplete && page.rows[1].balance_incomplete);
         assert!(!page.rows[2].balance_incomplete);
         assert_eq!(bal(&page.rows[0].running_balance), ["5 EUR", "51.00 USD"]);
+    }
+
+    #[test]
+    fn an_overflowing_commodity_is_dropped_not_fatal() {
+        let conn = setup();
+        let a = account(&conn, "Assets:A", AccountType::Asset);
+        let e = account(&conn, "Equity:E", AccountType::Equity);
+        let max = "79228162514264337593543950335";
+        for d in ["2024-01-01", "2024-01-02"] {
+            txn(
+                &conn,
+                d,
+                "big",
+                Cleared,
+                &[(&a, Some(max), "BIG"), (&e, None, "")],
+            );
+        }
+        txn(
+            &conn,
+            "2024-01-03",
+            "small",
+            Cleared,
+            &[(&a, Some("5"), "USD"), (&e, None, "")],
+        );
+        let page = run(&conn, &query(&[&a]));
+        assert_eq!(descs(&page), ["small", "big", "big"]);
+        assert_eq!(bal(&page.rows[0].running_balance), ["5 USD"]);
+        assert!(page.rows[0].balance_incomplete && page.rows[1].balance_incomplete);
+        assert!(!page.rows[2].balance_incomplete);
     }
 
     #[test]
