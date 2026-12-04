@@ -338,6 +338,106 @@ final class LdgrSwiftTests: XCTestCase {
         }
     }
 
+    func testAccountTreeAndOpeningBalances() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let checking = try await client.addAccount(name: "Assets:Bank:Checking", type: .asset, commodity: "USD")
+        let card = try await client.addAccount(name: "Liabilities:Card", type: .liability)
+        do {
+            _ = try await client.addOpeningBalances(
+                date: "2024-01-01",
+                balances: [
+                    OpeningBalance(accountId: checking, amount: "100", commodity: "USD"),
+                    OpeningBalance(accountId: card, amount: "1e3", commodity: "USD"),
+                ]
+            )
+            XCTFail("an invalid entry refuses the batch")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+        let empty = try await client.listTransactions()
+        XCTAssertTrue(empty.isEmpty, "nothing written")
+
+        _ = try await client.addOpeningBalances(
+            date: "2024-01-01",
+            balances: [
+                OpeningBalance(accountId: checking, amount: "100.00", commodity: "USD"),
+                OpeningBalance(accountId: checking, amount: "5", commodity: "EUR"),
+                OpeningBalance(accountId: card, amount: "-20", commodity: "USD"),
+            ]
+        )
+        let tree = try await client.accountTree()
+        XCTAssertEqual(tree.map(\.name), [
+            "Assets", "Assets:Bank", "Assets:Bank:Checking",
+            "Equity", "Equity:Opening Balances",
+            "Liabilities", "Liabilities:Card",
+        ])
+        let bank = try XCTUnwrap(tree.first { $0.name == "Assets:Bank" })
+        XCTAssertNil(bank.accountId)
+        XCTAssertEqual(bank.depth, 1)
+        XCTAssertEqual(bank.total, [
+            CommodityAmount(amount: "5", commodity: "EUR"),
+            CommodityAmount(amount: "100.00", commodity: "USD"),
+        ])
+        let page = try await client.register(RegisterQuery(accountIds: [checking]))
+        XCTAssertEqual(page.total, 2)
+
+        // No ledger data in diagnostics.
+        var dumped = ""
+        dump(tree, to: &dumped)
+        dump(page.rows, to: &dumped)
+        let printed = "\(tree) \(String(reflecting: page.rows)) \(bank.total)"
+        for text in [dumped, printed] {
+            XCTAssertFalse(text.contains("Checking") || text.contains("100.00") || text.contains("USD"), text)
+        }
+    }
+
+    func testSnapshotSurvivesAnOverflowingBalance() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset)
+        let equity = try await client.addAccount(name: "Equity:Opening", type: .equity)
+        let max = "79228162514264337593543950335"
+        for date in ["2024-01-01", "2024-01-02"] {
+            _ = try await client.addTransaction(
+                date: date, description: "Huge",
+                postings: [
+                    NewPosting(accountId: cash, amount: max, commodity: "BIG"),
+                    NewPosting(accountId: equity, amount: "-" + max, commodity: "BIG"),
+                ]
+            )
+        }
+        let snapshot = try await client.snapshot()
+        XCTAssertNotNil(snapshot.balanceError)
+        XCTAssertTrue(snapshot.balances.isEmpty)
+        XCTAssertEqual(snapshot.accounts.count, 2)
+        XCTAssertEqual(snapshot.transactions.count, 2)
+        let tree = try await client.accountTree()
+        XCTAssertEqual(tree.first { $0.accountId == cash }?.isIncomplete, true)
+    }
+
+    func testWritesBoundToAnEndedSessionAreRefused() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = try XCTUnwrap(client.session)
+        await client.closeAndWait()
+        try await client.unlock(password: "pw")
+        do {
+            _ = try await client.addAccount(name: "Assets:Late", type: .asset, session: old)
+            XCTFail("a write from an ended session must not reach the new one")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        do {
+            _ = try await client.register(RegisterQuery(), session: old)
+            XCTFail("a read from an ended session must not run")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        let accounts = try await client.listAccounts()
+        XCTAssertTrue(accounts.isEmpty)
+    }
+
     func testRegisterPagesWithRunningBalances() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }

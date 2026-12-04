@@ -97,6 +97,19 @@ dictionary FfiRegisterPage {
     u64 total;
 };
 
+dictionary FfiAccountNode {
+    string name;
+    string segment;
+    u32 depth;
+    string? account_id;
+    string account_type;
+    boolean archived;
+    sequence<FfiAmount> own;
+    sequence<FfiAmount> total;
+    boolean own_incomplete;
+    boolean incomplete;
+};
+
 dictionary FfiBalanceEntry {
     string account;
     string amount;
@@ -197,6 +210,9 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     sequence<FfiAccount> list_accounts(boolean include_archived);
+
+    [Throws=LdgrError]
+    sequence<FfiAccountNode> account_tree(boolean include_archived);
 
     [Throws=LdgrError]
     void rename_account(string id, string new_name);

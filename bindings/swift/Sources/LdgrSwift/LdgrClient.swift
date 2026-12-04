@@ -27,7 +27,7 @@ import os
 // MARK: - Public Types
 
 /// Account type classification.
-public enum AccountKind: String, Sendable {
+public enum AccountKind: String, Sendable, CaseIterable {
     case asset
     case liability
     case income
@@ -36,7 +36,7 @@ public enum AccountKind: String, Sendable {
 }
 
 /// Transaction clearing status.
-public enum TransactionKind: String, Sendable {
+public enum TransactionKind: String, Sendable, CaseIterable {
     case unmarked
     case pending
     case cleared
@@ -125,13 +125,68 @@ public struct LedgerSnapshot: Sendable {
     public let vaultName: String
     public let accounts: [Account]
     public let transactions: [Transaction]
+    /// Empty when ``balanceError`` is set.
     public let balances: [BalanceEntry]
+    /// Why the balance report couldn't be computed (amounts too large or too
+    /// precise to total exactly); the rest of the snapshot is still valid.
+    public let balanceError: String?
+}
+
+/// A node of the account hierarchy (``LdgrClient/accountTree(includeArchived:session:)``).
+public struct AccountNode: Sendable, Identifiable, Equatable {
+    public var id: String { name }
+    /// Full name, e.g. `Assets:Bank:Checking`.
+    public let name: String
+    /// Last segment, e.g. `Checking`.
+    public let segment: String
+    /// 0 for a root.
+    public let depth: Int
+    /// `nil` for an implicit parent (a name prefix with no account of its own).
+    public let accountId: String?
+    public let type: AccountKind
+    public let isArchived: Bool
+    /// The account's own balance, per commodity.
+    public let own: [CommodityAmount]
+    /// Own plus every sub-account, per commodity (archived ones included).
+    public let total: [CommodityAmount]
+    /// Some of the account's own amounts couldn't be resolved or totalled
+    /// exactly, so ``own`` may be missing part of them (an empty ``own`` then
+    /// means unavailable, not zero).
+    public let isOwnIncomplete: Bool
+    /// The same for the whole subtree (``total``).
+    public let isIncomplete: Bool
+}
+
+// Ledger data (names, amounts, descriptions) never appears in descriptions,
+// debug output or mirrors (release-alpha N-12).
+extension AccountNode: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "AccountNode(depth: \(depth))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+// `description` is the transaction's own field, so `print` falls back to
+// `debugDescription`.
+extension RegisterRow: CustomDebugStringConvertible, CustomReflectable {
+    public var debugDescription: String { "RegisterRow(\(postingId))" }
+    public var customMirror: Mirror { Mirror(self, children: ["postingId": postingId]) }
+}
+
+extension CommodityAmount: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "CommodityAmount(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// An exact amount in one commodity (`""` when there is none).
-public struct CommodityAmount: Sendable, Equatable {
+public struct CommodityAmount: Sendable, Hashable {
     public let amount: String
     public let commodity: String
+
+    public init(amount: String, commodity: String) {
+        self.amount = amount
+        self.commodity = commodity
+    }
 }
 
 /// What ``LdgrClient/register(_:)`` lists.
@@ -620,9 +675,10 @@ public actor LdgrClient {
     public nonisolated func addAccount(
         name: String,
         type: AccountKind,
-        commodity: String? = nil
+        commodity: String? = nil,
+        session: UInt64? = nil
     ) async throws(LdgrClientError) -> String {
-        try await submit {
+        try await submit(session: session) {
             try $0.addAccount(name: name, accountType: type.rawValue, commodity: commodity)
         }
     }
@@ -633,21 +689,46 @@ public actor LdgrClient {
         try await submit { try Self.accounts($0, includeArchived: includeArchived) }
     }
 
+    /// The account hierarchy with own and sub-account balances, depth first.
+    /// Never fails on ledger data: see ``AccountNode/isIncomplete``.
+    public nonisolated func accountTree(
+        includeArchived: Bool = false, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> [AccountNode] {
+        try await submit(session: session) { vault in
+            try vault.accountTree(includeArchived: includeArchived).map { n in
+                AccountNode(
+                    name: n.name,
+                    segment: n.segment,
+                    depth: Int(n.depth),
+                    accountId: n.accountId,
+                    type: AccountKind(rawValue: n.accountType) ?? .asset,
+                    isArchived: n.archived,
+                    own: n.own.map { CommodityAmount(amount: $0.amount, commodity: $0.commodity) },
+                    total: n.total.map { CommodityAmount(amount: $0.amount, commodity: $0.commodity) },
+                    isOwnIncomplete: n.ownIncomplete,
+                    isIncomplete: n.incomplete
+                )
+            }
+        }
+    }
+
     /// Rename an account. It keeps its identity, type and history; the name
     /// must start with its type's root (`Assets:`, `Liabilities:`, `Equity:`,
     /// `Income:` or `Expenses:`) and not match another account, ignoring case.
-    public nonisolated func renameAccount(id: String, to newName: String) async throws(LdgrClientError) {
-        try await submit { try $0.renameAccount(id: id, newName: newName) }
+    public nonisolated func renameAccount(
+        id: String, to newName: String, session: UInt64? = nil
+    ) async throws(LdgrClientError) {
+        try await submit(session: session) { try $0.renameAccount(id: id, newName: newName) }
     }
 
     /// Archive an account: hidden from pickers, refuses new postings, history kept.
-    public nonisolated func archiveAccount(id: String) async throws(LdgrClientError) {
-        try await submit { try $0.archiveAccount(id: id) }
+    public nonisolated func archiveAccount(id: String, session: UInt64? = nil) async throws(LdgrClientError) {
+        try await submit(session: session) { try $0.archiveAccount(id: id) }
     }
 
     /// Restore an archived account.
-    public nonisolated func unarchiveAccount(id: String) async throws(LdgrClientError) {
-        try await submit { try $0.unarchiveAccount(id: id) }
+    public nonisolated func unarchiveAccount(id: String, session: UInt64? = nil) async throws(LdgrClientError) {
+        try await submit(session: session) { try $0.unarchiveAccount(id: id) }
     }
 
     /// Record opening balances as one balanced transaction against
@@ -657,9 +738,10 @@ public actor LdgrClient {
     public nonisolated func addOpeningBalances(
         date: String,
         balances: [OpeningBalance],
-        equityAccount: String? = nil
+        equityAccount: String? = nil,
+        session: UInt64? = nil
     ) async throws(LdgrClientError) -> String {
-        try await submit {
+        try await submit(session: session) {
             try $0.addOpeningBalances(
                 date: date,
                 balances: balances.map {
@@ -680,9 +762,10 @@ public actor LdgrClient {
         date: String,
         description: String,
         status: TransactionKind = .unmarked,
-        postings: [NewPosting]
+        postings: [NewPosting],
+        session: UInt64? = nil
     ) async throws(LdgrClientError) -> String {
-        try await submit {
+        try await submit(session: session) {
             try $0.addTransaction(
                 date: date,
                 description: description,
@@ -705,9 +788,10 @@ public actor LdgrClient {
         date: String,
         description: String,
         status: TransactionKind = .unmarked,
-        postings: [NewPosting]
+        postings: [NewPosting],
+        session: UInt64? = nil
     ) async throws(LdgrClientError) -> UInt64 {
-        try await submit {
+        try await submit(session: session) {
             try $0.updateTransaction(
                 id: id,
                 expectedVersion: expectedVersion,
@@ -720,13 +804,15 @@ public actor LdgrClient {
     }
 
     /// One transaction, or `nil` if it doesn't exist or was deleted.
-    public nonisolated func transaction(id: String) async throws(LdgrClientError) -> Transaction? {
-        try await submit { try $0.getTransaction(id: id).map(Self.transaction) }
+    public nonisolated func transaction(id: String, session: UInt64? = nil) async throws(LdgrClientError) -> Transaction? {
+        try await submit(session: session) { try $0.getTransaction(id: id).map(Self.transaction) }
     }
 
     /// A page of the register: see ``RegisterQuery`` and ``RegisterRow``.
-    public nonisolated func register(_ query: RegisterQuery) async throws(LdgrClientError) -> RegisterPage {
-        try await submit { vault in
+    public nonisolated func register(
+        _ query: RegisterQuery, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> RegisterPage {
+        try await submit(session: session) { vault in
             let page = try vault.register(query: FfiRegisterQuery(
                 accountIds: query.accountIds,
                 includeSubaccounts: query.includeSubaccounts,
@@ -767,8 +853,8 @@ public actor LdgrClient {
     }
 
     /// Soft-delete a transaction.
-    public nonisolated func deleteTransaction(id: String) async throws(LdgrClientError) {
-        try await submit { try $0.deleteTransaction(id: id) }
+    public nonisolated func deleteTransaction(id: String, session: UInt64? = nil) async throws(LdgrClientError) {
+        try await submit(session: session) { try $0.deleteTransaction(id: id) }
     }
 
     /// Compute account balances. Totals are exact; a total that can't be
@@ -784,14 +870,24 @@ public actor LdgrClient {
     }
 
     /// Name, accounts, transactions and balances read in one call on the
-    /// owner actor, so they describe the same state of the ledger.
+    /// owner actor, so they describe the same state of the ledger. A balance
+    /// report that can't be totalled exactly doesn't fail the snapshot: see
+    /// ``LedgerSnapshot/balanceError``.
     public nonisolated func snapshot() async throws(LdgrClientError) -> LedgerSnapshot {
         try await submit { vault in
-            LedgerSnapshot(
+            var balances: [BalanceEntry] = []
+            var balanceError: String?
+            do {
+                balances = try Self.balances(vault)
+            } catch LdgrError.InvalidInput(let message) {
+                balanceError = message
+            }
+            return LedgerSnapshot(
                 vaultName: try vault.vaultName(),
                 accounts: try Self.accounts(vault, includeArchived: true),
                 transactions: try Self.transactions(vault),
-                balances: try Self.balances(vault)
+                balances: balances,
+                balanceError: balanceError
             )
         }
     }

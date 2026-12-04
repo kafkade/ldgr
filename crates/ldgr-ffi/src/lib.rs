@@ -26,6 +26,7 @@ use ldgr_core::crypto::{
     self, Argon2Params, UnlockedVault, derive_db_key, encode_recovery_key, open_vault,
     restore_vault_from_session, serialize_vault,
 };
+use ldgr_core::storage::account_tree;
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
 use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::journal_import;
@@ -226,6 +227,26 @@ pub struct FfiRegisterPage {
     pub rows: Vec<FfiRegisterRow>,
     /// Rows matching the query across all pages.
     pub total: u64,
+}
+
+/// A node of the account hierarchy: see [`LdgrVault::account_tree`].
+pub struct FfiAccountNode {
+    pub name: String,
+    pub segment: String,
+    pub depth: u32,
+    /// `None` for an implicit parent (a name prefix with no account).
+    pub account_id: Option<String>,
+    pub account_type: String,
+    pub archived: bool,
+    /// The account's own balance, per commodity.
+    pub own: Vec<FfiAmount>,
+    /// Own plus every sub-account, per commodity.
+    pub total: Vec<FfiAmount>,
+    /// Some of the account's own amounts couldn't be resolved or totalled
+    /// exactly, so `own` may miss part of them.
+    pub own_incomplete: bool,
+    /// The same for the whole subtree (`total`).
+    pub incomplete: bool,
 }
 
 pub struct FfiBalanceEntry {
@@ -1305,6 +1326,34 @@ impl LdgrVault {
     /// Rename an account. It keeps its id, type and postings; the new name
     /// follows the same rules as [`Self::add_account`]. Sub-accounts keep their
     /// own names.
+    /// The account hierarchy with own and sub-account balances per commodity,
+    /// depth first. Never fails on ledger data: unresolvable amounts or
+    /// inexact totals set `incomplete`. See `ldgr_core::storage::account_tree`.
+    pub fn account_tree(&self, include_archived: bool) -> Result<Vec<FfiAccountNode>, LdgrError> {
+        self.with_store(|s| {
+            let nodes =
+                account_tree::account_tree(s.conn, include_archived, &|| s.check().is_err())?;
+            let nodes = nodes
+                .into_iter()
+                .map(|n| FfiAccountNode {
+                    depth: u32::try_from(n.depth).unwrap_or(u32::MAX),
+                    account_type: format_account_type(n.account_type),
+                    own: ffi_amounts(n.own),
+                    total: ffi_amounts(n.total),
+                    name: n.name,
+                    segment: n.segment,
+                    account_id: n.account_id,
+                    archived: n.archived,
+                    own_incomplete: n.own_incomplete,
+                    incomplete: n.incomplete,
+                })
+                .collect();
+            // Nothing read is returned once a lock was requested.
+            s.check()?;
+            Ok(nodes)
+        })
+    }
+
     pub fn rename_account(&self, id: String, new_name: String) -> Result<(), LdgrError> {
         self.guarded(|| {
             self.write(|tx, _| {
@@ -1827,15 +1876,16 @@ fn register_query(q: FfiRegisterQuery) -> Result<register::RegisterQuery, LdgrEr
     })
 }
 
+fn ffi_amounts(v: Vec<(String, rust_decimal::Decimal)>) -> Vec<FfiAmount> {
+    v.into_iter()
+        .map(|(commodity, q)| FfiAmount {
+            amount: q.to_string(),
+            commodity,
+        })
+        .collect()
+}
+
 fn to_ffi_register_row(r: register::RegisterRow) -> Result<FfiRegisterRow, LdgrError> {
-    let amounts = |v: Vec<(String, rust_decimal::Decimal)>| {
-        v.into_iter()
-            .map(|(commodity, q)| FfiAmount {
-                amount: q.to_string(),
-                commodity,
-            })
-            .collect()
-    };
     Ok(FfiRegisterRow {
         transaction_version: ffi_version(r.transaction_version)?,
         transaction_id: r.transaction_id,
@@ -1849,8 +1899,8 @@ fn to_ffi_register_row(r: register::RegisterRow) -> Result<FfiRegisterRow, LdgrE
             amount: a.quantity.to_string(),
             commodity: a.commodity,
         }),
-        running_balance: amounts(r.running_balance),
-        account_balance: amounts(r.account_balance),
+        running_balance: ffi_amounts(r.running_balance),
+        account_balance: ffi_amounts(r.account_balance),
         balance_incomplete: r.balance_incomplete,
     })
 }
@@ -3781,6 +3831,38 @@ mod tests {
             Some("payee 4999"),
         );
         time("all accounts, first page", vec![], 0, None);
+        let start = std::time::Instant::now();
+        let nodes = vault.account_tree(false).unwrap();
+        println!(
+            "account tree: {:?} ({} nodes)",
+            start.elapsed(),
+            nodes.len()
+        );
+    }
+
+    #[test]
+    fn account_tree_crosses_the_ffi_and_survives_overflow() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        let max = "79228162514264337593543950335";
+        for date in ["2024-01-01", "2024-01-02"] {
+            vault
+                .add_transaction(
+                    date.into(),
+                    "Huge".into(),
+                    "cleared".into(),
+                    vec![posting(&a, max), posting(&e, &format!("-{max}"))],
+                )
+                .unwrap();
+        }
+        let tree = vault.account_tree(false).unwrap();
+        let names: Vec<_> = tree.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["Assets", "Assets:Cash", "Equity", "Equity:Opening"]);
+        let cash = &tree[1];
+        assert_eq!(cash.account_id.as_deref(), Some(a.as_str()));
+        assert_eq!((cash.depth, cash.account_type.as_str()), (1, "asset"));
+        assert!(cash.incomplete && cash.total.is_empty());
+        assert!(tree[0].account_id.is_none() && tree[0].incomplete);
     }
 
     // ── #362 review round 2 ────────────────────────────────────────────────────

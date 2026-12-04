@@ -14,6 +14,15 @@ final class VaultDataStore {
     private(set) var vaultName: String = ""
     private(set) var isLoading = false
     var errorMessage: String?
+    /// Bumped whenever the ledger may have changed (a committed write or a
+    /// reload), so screens with their own queries (register, account tree)
+    /// fetch again. Writes bump it even if the reload that follows fails.
+    private(set) var revision = 0
+
+    /// Record that a write committed; call before ``reload(client:)``.
+    func ledgerChanged() {
+        revision += 1
+    }
 
     /// Full reload from the encrypted vault.
     ///
@@ -32,7 +41,9 @@ final class VaultDataStore {
             accounts = snapshot.accounts
             transactions = snapshot.transactions
             balances = snapshot.balances
-            errorMessage = nil
+            // Balances that can't be totalled don't hide accounts or transactions.
+            errorMessage = snapshot.balanceError
+            revision += 1
         } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
             // Locked while loading: nothing to show.
         } catch {
@@ -94,18 +105,6 @@ final class VaultDataStore {
         return order.compactMap { kind in
             guard let accts = grouped[kind], !accts.isEmpty else { return nil }
             return (type: kind, accounts: accts.sorted { $0.name < $1.name })
-        }
-    }
-
-    /// Balance for a specific account.
-    func balance(forAccount name: String) -> BalanceEntry? {
-        balances.first { $0.account == name }
-    }
-
-    /// Transactions that involve a specific account (by ID).
-    func transactions(forAccountId id: String) -> [Transaction] {
-        sortedTransactions.filter { tx in
-            tx.postings.contains { $0.accountId == id }
         }
     }
 }

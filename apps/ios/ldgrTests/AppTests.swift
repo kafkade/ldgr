@@ -97,4 +97,150 @@ final class AppTests: XCTestCase {
         )
         XCTAssertEqual(CivilDate.toSave(original: nil, picked: picked, edited: false, timeZone: apia), "2024-02-29")
     }
+
+    // MARK: - Accounts and register (#366)
+
+    @MainActor
+    private func ledgerVault() async throws -> (LdgrClient, URL, String) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let client = try LdgrClient(path: directory.path)
+        _ = try await client.createVault(password: "app-test-password", name: "Ledger")
+        var journal = ""
+        for i in 0..<201 {
+            let day = 1 + i % 28
+            journal += "2024-01-\(String(format: "%02d", day)) Shop \(i)\n"
+            journal += "    Expenses:Food  \(i).50 USD\n    Assets:Bank:Checking\n\n"
+        }
+        _ = try await client.importJournal(source: journal)
+        let checking = try await client.listAccounts().first { $0.name == "Assets:Bank:Checking" }
+        return (client, directory, try XCTUnwrap(checking).id)
+    }
+
+    /// R-06: pages load on demand, filters start over, and a query bound to an
+    /// ended session publishes nothing.
+    @MainActor
+    func testRegisterModelPagesFiltersAndDropsStaleSessions() async throws {
+        let (client, directory, checking) = try await ledgerVault()
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+
+        let model = RegisterModel(accountId: checking)
+        await model.reload(client: client, session: client.session)
+        XCTAssertEqual(model.rows.count, Int(RegisterModel.pageSize))
+        XCTAssertEqual(model.total, 201)
+        XCTAssertTrue(model.canLoadMore)
+        await model.loadMore(client: client)
+        XCTAssertEqual(model.rows.count, 201)
+        XCTAssertEqual(Set(model.rows.map(\.postingId)).count, 201)
+        XCTAssertFalse(model.canLoadMore)
+
+        model.search = "shop 200"
+        await model.reload(client: client, session: client.session)
+        XCTAssertEqual(model.rows.map(\.description), ["Shop 200"])
+        XCTAssertEqual(model.rows.first?.amount?.display, "-200.50 USD")
+
+        model.search = ""
+        model.statuses = [.cleared]
+        await model.reload(client: client, session: client.session)
+        XCTAssertEqual(model.total, 0)
+
+        let old = client.session
+        await client.closeAndWait()
+        try await client.unlock(password: "app-test-password")
+        model.statuses = []
+        await model.reload(client: client, session: old)
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.hasLoaded)
+    }
+
+    /// R-04: the tree has implicit parents and rolls balances up; collapsing a
+    /// parent hides its subtree.
+    @MainActor
+    func testAccountTreeModelHierarchy() async throws {
+        let (client, directory, checking) = try await ledgerVault()
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+
+        let tree = AccountTreeModel()
+        await tree.load(client: client, session: client.session)
+        XCTAssertEqual(tree.nodes.map(\.name), [
+            "Assets", "Assets:Bank", "Assets:Bank:Checking", "Expenses", "Expenses:Food",
+        ])
+        let bank = try XCTUnwrap(tree.nodes.first { $0.name == "Assets:Bank" })
+        XCTAssertNil(bank.accountId)
+        XCTAssertTrue(tree.hasChildren(bank, in: tree.shownNodes))
+        XCTAssertEqual(tree.node(accountId: checking)?.total, bank.total)
+        XCTAssertEqual(tree.visibleNodes(collapsed: ["Assets"]).map(\.name), [
+            "Assets", "Expenses", "Expenses:Food",
+        ])
+
+        try await client.archiveAccount(id: checking)
+        await tree.load(client: client, session: client.session)
+        XCTAssertEqual(tree.shownNodes.map(\.name), ["Expenses", "Expenses:Food"])
+        XCTAssertFalse(tree.shownNodes.isEmpty)
+        // An open register still finds its archived account.
+        XCTAssertEqual(tree.node(accountId: checking)?.isArchived, true)
+        tree.showArchived = true
+        XCTAssertEqual(tree.shownNodes.count, tree.nodes.count)
+
+        // An archived parent stays as the path to an active child, even after
+        // a deeper archived sibling subtree.
+        let savings = try await client.addAccount(name: "Assets:Bank:Savings", type: .asset)
+        let deep = try await client.addAccount(name: "Assets:Bank:Checking:Old", type: .asset)
+        try await client.archiveAccount(id: deep)
+        _ = savings
+        await tree.load(client: client, session: client.session)
+        tree.showArchived = false
+        XCTAssertEqual(tree.shownNodes.map(\.name), [
+            "Assets", "Assets:Bank", "Assets:Bank:Savings", "Expenses", "Expenses:Food",
+        ])
+    }
+
+    /// An appended page uses the query of the rows it extends; invalidating
+    /// (a filter or ledger change) stops appends until the new query loads.
+    @MainActor
+    func testRegisterAppendsNeverMixQueries() async throws {
+        let (client, directory, checking) = try await ledgerVault()
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let model = RegisterModel(accountId: checking)
+        await model.reload(client: client, session: client.session)
+        model.search = "shop 1"  // changed, not yet reloaded (debouncing)
+        await model.loadMore(client: client)
+        XCTAssertEqual(model.rows.count, 201, "the append used the unchanged query")
+        model.invalidate()
+        XCTAssertTrue(model.rows.isEmpty)
+        await model.loadMore(client: client)
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertFalse(model.canLoadMore)
+    }
+
+    /// Picking another account replaces a filled-in commodity but never one
+    /// the user typed.
+    func testOpeningBalanceCommodityFollowsTheAccount() {
+        var line = OpeningBalancesView.Line()
+        line.select(accountId: "usd", commodity: "USD")
+        XCTAssertEqual(line.commodity, "USD")
+        line.select(accountId: "eur", commodity: "EUR")
+        XCTAssertEqual(line.commodity, "EUR")
+        line.select(accountId: "none", commodity: nil)
+        XCTAssertEqual(line.commodity, "")
+        line.typeCommodity("CHF")
+        line.select(accountId: "usd", commodity: "USD")
+        XCTAssertEqual(line.commodity, "CHF")
+        // Cleared back to the default without reselecting: saves the default.
+        line.typeCommodity("")
+        XCTAssertEqual(line.commodityToSave(default: "USD"), "USD")
+        XCTAssertNil(line.commodityToSave(default: nil))
+        line.select(accountId: "usd", commodity: "USD")
+        XCTAssertEqual(line.commodity, "USD")
+        line.typeCommodity("CHF")
+        XCTAssertEqual(line.commodityToSave(default: "USD"), "CHF")
+    }
+
+    func testBalanceStateNeverPassesUnavailableOffAsZero() {
+        XCTAssertEqual(BalanceState([], incomplete: false).spoken, "zero")
+        XCTAssertEqual(BalanceState([], incomplete: true).spoken, "unavailable")
+        XCTAssertEqual(BalanceState(nil, incomplete: false).spoken, "not loaded")
+        let usd = CommodityAmount(amount: "-5.00", commodity: "USD")
+        XCTAssertEqual(BalanceState([usd], incomplete: true).spoken, "-5.00 USD, incomplete")
+    }
 }
