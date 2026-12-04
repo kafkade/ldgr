@@ -42,7 +42,7 @@ pub fn run(
 
 fn print_table(report: &ldgr_core::accounting::RegisterReport) {
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
+    table.load_style(UTF8_FULL_CONDENSED);
     table.set_header(vec!["Date", "Description", "Account", "Amount", "Balance"]);
 
     let mut prev_date = String::new();

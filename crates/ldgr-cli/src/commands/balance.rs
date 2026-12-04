@@ -43,7 +43,7 @@ pub fn run(
 
 fn print_table(report: &ldgr_core::accounting::BalanceReport, flat: bool) {
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
+    table.load_style(UTF8_FULL_CONDENSED);
     table.set_header(vec!["Account", "Balance"]);
 
     for ab in &report.accounts {
