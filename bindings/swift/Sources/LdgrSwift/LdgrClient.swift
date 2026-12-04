@@ -4,8 +4,10 @@
 /// Usage:
 /// ```swift
 /// let client = try LdgrClient(path: FileManager.documentsPath)
-/// let recoveryKey = try await client.createVault(password: "secret", name: "My Finances")
-/// // IMPORTANT: Show recoveryKey to the user and have them save it!
+/// let pending = try await client.beginVaultCreation(password: strongPassword, name: "My Finances")
+/// // Show pending.recoveryKey once (no copy or share), let the user write it
+/// // down, then confirm with the key *as they re-typed it*:
+/// try await client.confirmVaultCreation(pending, recoveryKey: reEnteredKey)
 ///
 /// let accountId = try await client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
 /// let txId = try await client.addTransaction(
@@ -40,6 +42,70 @@ public enum TransactionKind: String, Sendable, CaseIterable {
     case unmarked
     case pending
     case cleared
+}
+
+/// A vault being created: show ``recoveryKey`` once, then confirm it.
+public struct PendingVault: Sendable {
+    public let attempt: UInt64
+    /// Show once; never copy it to the clipboard or share it by default.
+    public let recoveryKey: String
+    let generation: UInt64
+}
+
+extension PendingVault: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "PendingVault(\(attempt))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["attempt": attempt]) }
+}
+
+/// What's in the vault directory (R-03).
+public enum StoreState: Sendable, Equatable {
+    /// No vault: set one up.
+    case empty
+    /// A vault that can be unlocked.
+    case vault
+    /// A plaintext store from an earlier build (only a reset removes it).
+    case legacyPlaintext
+    /// The vault's data is missing or empty.
+    case missingStore
+    /// Data without a vault header.
+    case orphanStore
+    /// A vault this version can't read.
+    case unsupported
+
+    init(_ ffi: FfiStoreState) {
+        switch ffi {
+        case .empty: self = .empty
+        case .vault: self = .vault
+        case .legacyPlaintext: self = .legacyPlaintext
+        case .missingStore: self = .missingStore
+        case .orphanStore: self = .orphanStore
+        case .unsupported: self = .unsupported
+        }
+    }
+}
+
+/// The verdict on a candidate master password (computed in Rust).
+public struct PassphraseCheck: Sendable, Equatable {
+    public let length: Int
+    /// 0 (weakest) to 4.
+    public let score: Int
+    public let isAcceptable: Bool
+    public let warning: String?
+    public let suggestions: [String]
+}
+
+public enum LdgrPassphrase {
+    /// Check a candidate master password against the policy (at least 12
+    /// characters and a zxcvbn score of 3+, the vault name counting against
+    /// it). Pure and fast enough to call as the user types.
+    public static func check(_ password: String, vaultName: String) -> PassphraseCheck {
+        let c = checkPassphrase(password: password, vaultName: vaultName)
+        return PassphraseCheck(
+            length: Int(c.length), score: Int(c.score), isAcceptable: c.acceptable,
+            warning: c.warning, suggestions: c.suggestions
+        )
+    }
 }
 
 /// A posting to write. Leave `amount` out on at most one posting to have it
@@ -349,6 +415,11 @@ public enum LdgrClientError: Error, LocalizedError, Sendable, Equatable {
     /// An internal error. Carries no details; the vault was locked as a
     /// precaution and must be unlocked again.
     case `internal`
+    /// The key was right but the vault's data is missing, empty or damaged;
+    /// only a reset can recover.
+    case storeUnreadable
+    /// The vault's data was written by a newer version of ldgr.
+    case storeTooNew
 
     public var errorDescription: String? {
         switch self {
@@ -362,6 +433,8 @@ public enum LdgrClientError: Error, LocalizedError, Sendable, Equatable {
         case .ioError(let msg): return "I/O error: \(msg)"
         case .cancelled: return "Cancelled because the vault was locked."
         case .internal: return "Internal error. The vault was locked; unlock it again."
+        case .storeUnreadable: return "The vault's data is missing or unreadable."
+        case .storeTooNew: return "The vault was created by a newer version of ldgr."
         }
     }
 
@@ -387,6 +460,10 @@ public enum LdgrClientError: Error, LocalizedError, Sendable, Equatable {
             self = .cancelled
         case .Internal:
             self = .internal
+        case .StoreUnreadable:
+            self = .storeUnreadable
+        case .StoreTooNew:
+            self = .storeTooNew
         }
     }
 
@@ -538,56 +615,106 @@ public actor LdgrClient {
 
     // MARK: - Create and unlock
 
-    /// Create a new vault. Returns the recovery key.
+    /// Start creating a vault (R-01). Checks the master-password policy in
+    /// Rust (``LdgrPassphrase/check(_:vaultName:)``), derives the keys and
+    /// returns the recovery key to show **once**. Nothing is written until
+    /// ``confirmVaultCreation(_:recoveryKey:)`` gets the key back; a lock or
+    /// ``cancelVaultCreation()`` discards it.
     ///
-    /// Runs Argon2 key derivation on the actor's executor. If a lock is
-    /// requested after the vault was written, the recovery key is still
-    /// returned (the vault exists) but the vault stays locked — check
-    /// ``isUnlocked``.
-    ///
-    /// - Important: Present the recovery key to the user immediately.
-    ///   It cannot be retrieved later.
-    public nonisolated func createVault(password: String, name: String) async throws(LdgrClientError) -> String {
+    /// - Throws: ``LdgrClientError/invalidInput(_:)`` for a weak password,
+    ///   ``LdgrClientError/conflict(_:)`` if a vault already exists.
+    public nonisolated func beginVaultCreation(
+        password: String, name: String
+    ) async throws(LdgrClientError) -> PendingVault {
         let generation = vault.lockGeneration()
-        return try await performCreate(password: password, name: name, generation: generation)
+        let pending = try await performBegin(password: password, name: name, generation: generation)
+        return PendingVault(attempt: pending.attempt, recoveryKey: pending.recoveryKey, generation: generation)
     }
 
-    private func performCreate(password: String, name: String, generation: UInt64) throws(LdgrClientError) -> String {
-        try bridged { try vault.createVault(password: password, name: name, generation: generation) }
+    private func performBegin(
+        password: String, name: String, generation: UInt64
+    ) throws(LdgrClientError) -> FfiPendingVault {
+        try bridged { try vault.beginVaultCreation(password: password, name: name, generation: generation) }
     }
 
-    /// Unlock with the master password, migrating a legacy plaintext store
-    /// first if needed (one lock generation covers the whole attempt).
+    /// Finish creating the vault with the recovery key as the user re-entered
+    /// it (case, spaces and dashes don't matter). A wrong key throws
+    /// ``LdgrClientError/invalidInput(_:)`` and can be retried; a discarded
+    /// attempt throws ``LdgrClientError/cancelled``. On success the vault is
+    /// written and unlocked — unless a lock arrived after it was written, in
+    /// which case it exists but is locked (check ``isUnlocked``).
+    public nonisolated func confirmVaultCreation(
+        _ pending: PendingVault, recoveryKey: String
+    ) async throws(LdgrClientError) {
+        try await performConfirm(pending, recoveryKey: recoveryKey)
+    }
+
+    private func performConfirm(_ pending: PendingVault, recoveryKey: String) throws(LdgrClientError) {
+        try bridged {
+            try vault.confirmVaultCreation(
+                attempt: pending.attempt, recoveryKey: recoveryKey, generation: pending.generation
+            )
+        }
+    }
+
+    /// Discard a vault being created (nothing was written). Never waits.
+    public nonisolated func cancelVaultCreation() {
+        vault.cancelVaultCreation()
+    }
+
+    /// What's in the vault directory (R-03), read without a key. Advisory:
+    /// unlocking re-checks, and nothing is removed except by a successful
+    /// unlock (legacy plaintext copies) or ``resetVault()``.
+    public nonisolated func storeState() async throws(LdgrClientError) -> StoreState {
+        try await performStoreState()
+    }
+
+    private func performStoreState() throws(LdgrClientError) -> StoreState {
+        try bridged { StoreState(try vault.storeState()) }
+    }
+
+    /// Delete the vault in this directory, whatever its state (R-03's explicit
+    /// reset). Refused while it is unlocked here or open elsewhere. Returns
+    /// the state afterwards.
+    public nonisolated func resetVault() async throws(LdgrClientError) -> StoreState {
+        try await performReset()
+    }
+
+    private func performReset() throws(LdgrClientError) -> StoreState {
+        try bridged { StoreState(try vault.resetVault()) }
+    }
+
+    /// The current lock generation. Read it **before** any prompt or delay
+    /// that precedes an unlock and pass it to ``unlock(password:generation:)``
+    /// or ``unlock(sessionKey:generation:)``: a lock in between then cancels
+    /// the unlock instead of reopening the vault behind a locked screen.
+    public nonisolated var lockGeneration: UInt64 { vault.lockGeneration() }
+
+    /// Unlock with the master password. Only a supported, encrypted vault
+    /// opens; a legacy or damaged store is left untouched (see
+    /// ``storeState()``).
     public nonisolated func unlock(password: String) async throws(LdgrClientError) {
-        let generation = vault.lockGeneration()
-        try await performUnlock(generation: generation) { vault, generation in
-            if try vault.needsMigration() {
-                try vault.migrate(password: password, generation: generation)
-            }
-            try vault.open(password: password, generation: generation)
-        }
+        try await unlock(password: password, generation: vault.lockGeneration())
     }
 
-    /// Unlock with the generation read earlier (tests: simulate an unlock that
-    /// was queued before a lock).
-    nonisolated func unlock(password: String, generation: UInt64) async throws(LdgrClientError) {
+    /// Unlock with the master password, cancelled if a lock happened after
+    /// `generation` was read.
+    public nonisolated func unlock(password: String, generation: UInt64) async throws(LdgrClientError) {
         try await performUnlock(generation: generation) { vault, generation in
             try vault.open(password: password, generation: generation)
         }
     }
 
-    /// The current lock generation (tests).
-    nonisolated var lockGeneration: UInt64 { vault.lockGeneration() }
-
-    /// Unlock with a previously exported session key (biometric unlock),
-    /// migrating a legacy plaintext store first if needed.
+    /// Unlock with a session key from the Keychain (biometric unlock).
     public nonisolated func unlock(sessionKey: Data) async throws(LdgrClientError) {
-        let generation = vault.lockGeneration()
+        try await unlock(sessionKey: sessionKey, generation: vault.lockGeneration())
+    }
+
+    /// Unlock with a session key, cancelled if a lock happened after
+    /// `generation` was read.
+    public nonisolated func unlock(sessionKey: Data, generation: UInt64) async throws(LdgrClientError) {
         let key = [UInt8](sessionKey)
         try await performUnlock(generation: generation) { vault, generation in
-            if try vault.needsMigration() {
-                try vault.migrateWithSessionKey(key: key, generation: generation)
-            }
             try vault.openWithSessionKey(key: key, generation: generation)
         }
     }
@@ -597,51 +724,6 @@ public actor LdgrClient {
         _ body: @Sendable (LdgrVault, UInt64) throws -> Void
     ) throws(LdgrClientError) {
         try bridged { try body(vault, generation) }
-    }
-
-    /// Unlock with the master password (no migration). Prefer
-    /// ``unlock(password:)``.
-    public nonisolated func open(password: String) async throws(LdgrClientError) {
-        let generation = vault.lockGeneration()
-        try await performUnlock(generation: generation) { vault, generation in
-            try vault.open(password: password, generation: generation)
-        }
-    }
-
-    /// Unlock with a session key (no migration). Prefer ``unlock(sessionKey:)``.
-    public nonisolated func openWithSessionKey(_ key: Data) async throws(LdgrClientError) {
-        let generation = vault.lockGeneration()
-        let bytes = [UInt8](key)
-        try await performUnlock(generation: generation) { vault, generation in
-            try vault.openWithSessionKey(key: bytes, generation: generation)
-        }
-    }
-
-    /// Whether the on-disk working store is a legacy **plaintext** database that
-    /// must be migrated before it can be opened. ``unlock(password:)`` and
-    /// ``unlock(sessionKey:)`` do this automatically.
-    public func needsMigration() throws(LdgrClientError) -> Bool {
-        try bridged { try vault.needsMigration() }
-    }
-
-    /// Migrate a legacy plaintext working store to the encrypted format (keeps
-    /// the original as `.plaintext.bak`). Leaves the vault locked. Prefer
-    /// ``unlock(password:)``.
-    public nonisolated func migrate(password: String) async throws(LdgrClientError) {
-        let generation = vault.lockGeneration()
-        try await performUnlock(generation: generation) { vault, generation in
-            try vault.migrate(password: password, generation: generation)
-        }
-    }
-
-    /// Migrate a legacy plaintext working store using a session key. Leaves the
-    /// vault locked. Prefer ``unlock(sessionKey:)``.
-    public nonisolated func migrateWithSessionKey(_ key: Data) async throws(LdgrClientError) {
-        let generation = vault.lockGeneration()
-        let bytes = [UInt8](key)
-        try await performUnlock(generation: generation) { vault, generation in
-            try vault.migrateWithSessionKey(key: bytes, generation: generation)
-        }
     }
 
     // MARK: - Session binding
@@ -978,8 +1060,10 @@ public actor LdgrClient {
     /// - Throws: ``LdgrClientError/invalidInput(_:)`` with offending line
     ///   numbers when the journal cannot be parsed; nothing is written in that
     ///   case.
-    public nonisolated func importJournal(source: String) async throws(LdgrClientError) -> ImportSummary {
-        try await submit { vault in
+    public nonisolated func importJournal(
+        source: String, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> ImportSummary {
+        try await submit(session: session) { vault in
             let ffi = try vault.importJournal(source: source)
             return ImportSummary(
                 accountsCreated: ffi.accountsCreated,

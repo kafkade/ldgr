@@ -111,8 +111,11 @@ require(len(tests) == 1 and tests[0].get("skipped") == "NO" and
 for path in ("ldgr/ldgr.entitlements", "ldgr-macos/ldgr-macos.entitlements"):
     with (root / path).open("rb") as file:
         entitlements = plistlib.load(file)
-    require("com.apple.security.application-groups" not in entitlements,
-            f"{path}: App Groups are dormant")
+    # Only the legacy group, kept so LegacyCleanup can reach summaries earlier
+    # builds left there (R-03); nothing may write to it.
+    require(entitlements.get("com.apple.security.application-groups") ==
+            ["group.com.kafkade.ldgr"],
+            f"{path}: App Groups are only for legacy cleanup")
     require(entitlements["com.apple.developer.icloud-container-identifiers"] ==
             ["iCloud.com.kafkade.ldgr"], f"{path}: wrong iCloud container")
     require(entitlements["com.apple.developer.icloud-services"] == ["CloudKit"],
@@ -125,6 +128,20 @@ for path in ("ldgr/ldgr.entitlements", "ldgr-macos/ldgr-macos.entitlements"):
     else:
         require(entitlements["com.apple.security.app-sandbox"] is True,
                 "macOS needs App Sandbox")
+# The App Group is reachable only from the cleanup, which only removes.
+sources = root / "ldgr/Sources"
+for source in sources.rglob("*.swift"):
+    rel = source.relative_to(sources).as_posix()
+    if rel.startswith("Intents/") or rel in (
+            "Services/WatchConnectivityManager.swift", "Services/WidgetDataManager.swift"):
+        continue
+    text = source.read_text()
+    if "suiteName" in text or "forSecurityApplicationGroupIdentifier" in text:
+        require(rel == "Services/LegacyCleanup.swift",
+                f"{rel}: only LegacyCleanup may open the App Group")
+cleanup = (sources / "Services/LegacyCleanup.swift").read_text()
+require(not any(w in cleanup for w in (".set(", "write(", "createFile(", "register(")),
+        "LegacyCleanup must only remove legacy data")
 print("project: one iPhone + Mac app, hosted tests, capabilities and dormant exclusions ok")
 PY
 }

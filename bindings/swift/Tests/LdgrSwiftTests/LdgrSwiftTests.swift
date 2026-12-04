@@ -17,7 +17,7 @@ final class LdgrSwiftTests: XCTestCase {
         let client = try LdgrClient(path: tmpDir.path)
 
         // 1. Init vault
-        let recoveryKey = try await client.createVault(password: "test123", name: "Test Vault")
+        let recoveryKey = try await client.createVault(password: "correct horse battery staple wobbly", name: "Test Vault")
         XCTAssertFalse(recoveryKey.isEmpty, "Recovery key should be non-empty")
         XCTAssertTrue(client.isUnlocked)
         let name = try await client.vaultName()
@@ -48,7 +48,7 @@ final class LdgrSwiftTests: XCTestCase {
         client.close()
         XCTAssertFalse(client.isUnlocked)
 
-        try await client.open(password: "test123")
+        try await client.unlock(password: "correct horse battery staple wobbly")
         XCTAssertTrue(client.isUnlocked)
 
         // Data persisted
@@ -64,11 +64,11 @@ final class LdgrSwiftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let client = try LdgrClient(path: tmpDir.path)
-        _ = try await client.createVault(password: "correct", name: "Test")
+        _ = try await client.createVault(password: "correct horse battery staple wobbly", name: "Test")
         client.close()
 
         do {
-            try await client.open(password: "wrong")
+            try await client.unlock(password: "wrong")
             XCTFail("Should have thrown")
         } catch {
             XCTAssertEqual(error, .invalidPassword)
@@ -86,7 +86,7 @@ final class LdgrSwiftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let client = try LdgrClient(path: tmpDir.path)
-        _ = try await client.createVault(password: "test123", name: "Secret Ledger")
+        _ = try await client.createVault(password: "correct horse battery staple wobbly", name: "Secret Ledger")
         _ = try await client.addAccount(name: "Assets:SecretBank", type: .asset, commodity: "USD")
         client.close()
 
@@ -105,9 +105,8 @@ final class LdgrSwiftTests: XCTestCase {
             "schema must not be readable in plaintext"
         )
 
-        // A freshly created (already encrypted) vault does not need migration.
-        let needsMigration = try await client.needsMigration()
-        XCTAssertFalse(needsMigration)
+        let state = try await client.storeState()
+        XCTAssertEqual(state, .vault)
     }
 
     /// The shipped XCFramework must use SQLCipher's CommonCrypto provider
@@ -119,7 +118,7 @@ final class LdgrSwiftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let client = try LdgrClient(path: tmpDir.path)
-        _ = try await client.createVault(password: "test123", name: "Provider Check")
+        _ = try await client.createVault(password: "correct horse battery staple wobbly", name: "Provider Check")
         let provider = try await client.storageCipherProvider()
         XCTAssertEqual(provider, "commoncrypto")
         client.close()
@@ -131,7 +130,7 @@ final class LdgrSwiftTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let client = try LdgrClient(path: dir.path)
-        _ = try await client.createVault(password: "pw", name: name)
+        _ = try await client.createVault(password: "correct horse battery staple wobbly", name: name)
         return (client, dir)
     }
 
@@ -214,7 +213,7 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertFalse(client.isUnlocked)
 
         // Only committed writes exist, each one whole.
-        try await client.unlock(password: "pw")
+        try await client.unlock(password: "correct horse battery staple wobbly")
         // Every write that reported success committed; no other write did.
         let stored = try await client.listTransactions().count
         XCTAssertEqual(stored, outcomes.filter { $0 == "write" }.count)
@@ -229,7 +228,7 @@ final class LdgrSwiftTests: XCTestCase {
         // …and a lock is requested before it runs.
         client.close()
         do {
-            try await client.unlock(password: "pw", generation: queuedAt)
+            try await client.unlock(password: "correct horse battery staple wobbly", generation: queuedAt)
             XCTFail("an unlock queued before a lock must not unlock")
         } catch {
             XCTAssertEqual(error, .cancelled)
@@ -243,7 +242,7 @@ final class LdgrSwiftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let old = try XCTUnwrap(client.session)
         await client.closeAndWait()
-        try await client.unlock(password: "pw")
+        try await client.unlock(password: "correct horse battery staple wobbly")
         let current = try XCTUnwrap(client.session)
         XCTAssertNotEqual(old, current)
         do {
@@ -421,7 +420,7 @@ final class LdgrSwiftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let old = try XCTUnwrap(client.session)
         await client.closeAndWait()
-        try await client.unlock(password: "pw")
+        try await client.unlock(password: "correct horse battery staple wobbly")
         do {
             _ = try await client.addAccount(name: "Assets:Late", type: .asset, session: old)
             XCTFail("a write from an ended session must not reach the new one")
@@ -549,5 +548,75 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertEqual(LdgrClientError(from: .Cancelled(message: "x")), .cancelled)
         struct Other: Error {}
         XCTAssertEqual(LdgrClientError.from(Other()), .internal)
+    }
+
+    // MARK: - Vault creation and store safety (#363)
+
+    func testCreationNeedsTheRecoveryKeyBackAndAStrongPassword() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        defer { client.close() }
+
+        XCTAssertFalse(LdgrPassphrase.check("password1234", vaultName: "Home").isAcceptable)
+        do {
+            _ = try await client.beginVaultCreation(password: "password1234", name: "Home")
+            XCTFail("weak passwords are refused in Rust")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+        let pending = try await client.beginVaultCreation(
+            password: "correct horse battery staple wobbly", name: "Home"
+        )
+        let before = try await client.storeState()
+        XCTAssertEqual(before, .empty, "nothing is written before confirmation")
+        do {
+            try await client.confirmVaultCreation(pending, recoveryKey: "0000-0000")
+            XCTFail("a wrong key must not create the vault")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+        try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey.lowercased())
+        XCTAssertTrue(client.isUnlocked)
+        XCTAssertFalse("\(pending)".contains(pending.recoveryKey))
+
+        do {
+            _ = try await client.resetVault()
+            XCTFail("an unlocked vault can't be reset")
+        } catch {
+            guard case .conflict = error else { return XCTFail("\(error)") }
+        }
+        await client.closeAndWait()
+        let after = try await client.resetVault()
+        XCTAssertEqual(after, .empty)
+    }
+
+    func testCancelledCreationLeavesNothing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        let pending = try await client.beginVaultCreation(
+            password: "correct horse battery staple wobbly", name: "Home"
+        )
+        client.close()
+        do {
+            try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
+            XCTFail("a lock discards the attempt")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        let state = try await client.storeState()
+        XCTAssertEqual(state, .empty)
+    }
+}
+
+extension LdgrClient {
+    /// Test helper: both creation steps, confirming with the shown key.
+    func createVault(password: String, name: String) async throws(LdgrClientError) -> String {
+        let pending = try await beginVaultCreation(password: password, name: name)
+        try await confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
+        return pending.recoveryKey
     }
 }

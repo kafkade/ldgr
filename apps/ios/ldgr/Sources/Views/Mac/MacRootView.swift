@@ -61,9 +61,7 @@ struct MacRootView: View {
             TransactionFormView(client: client, store: store, editingTransaction: nil)
         }
         .sheet(isPresented: $showSettings) {
-            NavigationStack {
-                SyncSettingsView(client: client, syncManager: syncManager)
-            }
+            SettingsView(appState: appState, client: client, syncManager: syncManager)
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -179,9 +177,7 @@ struct MacRootView: View {
     }
 
     private func lockVault() {
-        guard appState.status == .unlocked else { return }
-        client.close()
-        appState.transitionToLocked()
+        appState.lock(client: client)
     }
 
     // MARK: - Import
@@ -198,8 +194,9 @@ struct MacRootView: View {
     private func handleImportResult(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
-            Task { await importJournal(from: url) }
+            // Bound to the session open now: a relock meanwhile cancels it.
+            guard let url = urls.first, let session = client.session else { return }
+            Task { await importJournal(from: url, session: session) }
         case .failure(let error):
             infoMessage = error.localizedDescription
         }
@@ -207,7 +204,7 @@ struct MacRootView: View {
 
     /// Read the selected journal file and apply it to the vault, then refresh
     /// the shared store so the imported data appears immediately.
-    private func importJournal(from url: URL) async {
+    private func importJournal(from url: URL, session: UInt64) async {
         let needsScope = url.startAccessingSecurityScopedResource()
         defer {
             if needsScope { url.stopAccessingSecurityScopedResource() }
@@ -222,7 +219,7 @@ struct MacRootView: View {
         }
 
         do {
-            let summary = try await client.importJournal(source: source)
+            let summary = try await client.importJournal(source: source, session: session)
             store.ledgerChanged()
             await store.reload(client: client)
             await syncManager.refreshStatus(client: client)
@@ -234,6 +231,8 @@ struct MacRootView: View {
             \(summary.transactionsImported) \(txnLabel), \
             \(summary.accountsCreated) new \(acctLabel).
             """
+        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
+            // Locked meanwhile: nothing was imported.
         } catch {
             infoMessage = error.localizedDescription
         }

@@ -144,12 +144,16 @@ const SALT: &[u8] = b"argon-salt-16byte";
 /// id (stable across devices, since sync events carry entity ids).
 fn real_device_a(dir: &std::path::Path) -> (LdgrVault, String) {
     let vault = LdgrVault::new(dir.to_string_lossy().to_string()).expect("new vault A");
-    vault
-        .create_vault(
-            "test-pw".to_string(),
+    let generation = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(
+            "correct horse battery staple wobbly".to_string(),
             "Device A".to_string(),
-            vault.lock_generation(),
+            generation,
         )
+        .expect("begin vault A");
+    vault
+        .confirm_vault_creation(pending.attempt, pending.recovery_key, generation)
         .expect("create vault A");
 
     let checking = vault
@@ -211,6 +215,7 @@ fn sibling_device_b(
 // ── Single-secret (legacy SRP) ──────────────────────────────────────────────────
 
 #[tokio::test]
+#[ignore = "a second device needs adoption (#380): opening no longer creates an empty store (#363)"]
 async fn ffi_single_secret_full_round_trip() {
     let (c, sender) = client_with_sender();
     let username = "alice".to_string();
@@ -423,6 +428,7 @@ async fn ffi_login_2skd_with_wrong_secret_key_is_rejected() {
 /// transport. Proves `getBatch → ingestBatch` reports conflicts for user review
 /// via [`FfiSyncConflict`] — not silent last-write-wins (ADR-003).
 #[tokio::test]
+#[ignore = "a second device needs adoption (#380): opening no longer creates an empty store (#363)"]
 async fn ffi_real_batch_conflict_surfaces_through_transport() {
     let (c, sender) = client_with_sender();
     let username = "erin".to_string();

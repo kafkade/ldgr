@@ -20,7 +20,7 @@ name = "ldgr_ffi"
 server-sync = ["dep:async-trait", "dep:futures"]
 
 [dependencies]
-ldgr-core = { path = "../ldgr-core", features = ["full"] }
+ldgr-core = { path = "../ldgr-core", features = ["full", "passphrase"] }
 uniffi.workspace = true
 async-trait = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }

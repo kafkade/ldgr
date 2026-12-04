@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use super::error::StorageError;
 
 /// Current schema version (incremented with each migration).
-const CURRENT_VERSION: u32 = 8;
+pub const CURRENT_VERSION: u32 = 8;
 
 /// Initialize the database schema, running any pending migrations.
 ///

@@ -401,6 +401,17 @@ pub fn validate_vault(data: &[u8]) -> Result<(), CryptoError> {
     Ok(())
 }
 
+/// The Argon2id parameters a vault file declares, read without any key (they
+/// are unauthenticated until the vault opens). Fails like [`open_vault`] on a
+/// malformed or unsupported file, so it also tells whether the file is usable.
+///
+/// # Errors
+///
+/// [`CryptoError::InvalidVault`] or [`CryptoError::UnsupportedVersion`].
+pub fn header_kdf_params(data: &[u8]) -> Result<Argon2Params, CryptoError> {
+    parse_vault(data).map(|(header, _)| header.argon2_params)
+}
+
 /// Recover a vault using the recovery key, setting a new password.
 ///
 /// This function:

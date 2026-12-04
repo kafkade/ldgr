@@ -34,15 +34,14 @@ struct HomeView: View {
                 }
                 ToolbarItem(placement: .platformLeading) {
                     Button {
-                        client.close()
-                        appState.transitionToLocked()
+                        appState.lock(client: client)
                     } label: {
                         Image(systemName: "lock")
                     }
                 }
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(appState: appState, client: client)
+                SettingsView(appState: appState, client: client, syncManager: SyncManager())
             }
             .task {
                 await loadData()

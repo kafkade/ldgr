@@ -12,6 +12,8 @@ mod envelope;
 mod errors;
 mod kdf;
 mod keys;
+#[cfg(feature = "passphrase")]
+pub mod passphrase;
 mod recovery;
 mod secret_key;
 #[cfg(feature = "sync")]
@@ -29,13 +31,14 @@ pub use kdf::{
 pub use keys::{
     AuthKey, DatabaseKey, ItemKey, MasterEncryptionKey, MasterKey, RecoveryKey, VaultKey,
 };
-pub use recovery::{decode_recovery_key, encode_recovery_key};
+pub use recovery::{decode_recovery_key, encode_recovery_key, recovery_key_matches};
 pub use secret_key::SecretKey;
 #[cfg(feature = "sync")]
 pub(crate) use two_skd::derive_x_seed;
 pub use vault::{
-    UnlockedVault, VaultHeader, VaultMetadata, create_vault, open_vault, recover_vault,
-    restore_vault_from_session, serialize_vault, validate_vault, verify_recovery_key,
+    UnlockedVault, VaultHeader, VaultMetadata, create_vault, header_kdf_params, open_vault,
+    recover_vault, restore_vault_from_session, serialize_vault, validate_vault,
+    verify_recovery_key,
 };
 pub use wrap::{
     WrappedKey, unwrap_item_key, unwrap_vault_key, unwrap_vault_key_with_recovery, wrap_item_key,

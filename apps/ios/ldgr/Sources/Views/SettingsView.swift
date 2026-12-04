@@ -5,6 +5,7 @@ import LdgrSwift
 struct SettingsView: View {
     @Bindable var appState: AppState
     let client: LdgrClient
+    let syncManager: SyncManager
 
     @Environment(\.dismiss) private var dismiss
     @State private var biometricEnabled: Bool = false
@@ -15,24 +16,44 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 // Security section
-                Section("Security") {
+                Section {
                     let bioType = appState.biometricType
-                    if bioType != .none {
-                        Toggle(isOn: $biometricEnabled) {
+                    if BiometricManager.canAuthenticateOwner() {
+                        Toggle(isOn: Binding(
+                            get: { biometricEnabled },
+                            set: { newValue in
+                                biometricEnabled = newValue
+                                Task { await toggleBiometric(enabled: newValue) }
+                            }
+                        )) {
                             Label(
-                                BiometricManager.label(for: bioType),
+                                "Unlock with \(bioType == .none ? "Device Password" : BiometricManager.label(for: bioType))",
                                 systemImage: BiometricManager.systemImage(for: bioType)
                             )
                         }
-                        .onChange(of: biometricEnabled) { _, newValue in
-                            Task { await toggleBiometric(enabled: newValue) }
-                        }
                     }
 
-                    Picker("Auto-Lock", selection: $appState.autoLockInterval) {
+                    Picker("Lock After Leaving", selection: $appState.autoLockInterval) {
                         ForEach(AppState.AutoLockInterval.allCases) { interval in
                             Text(interval.label).tag(interval)
                         }
+                    }
+                    Picker("Lock When Idle For", selection: $appState.inactivityLimit) {
+                        ForEach(AppState.InactivityLimit.allCases) { limit in
+                            Text(limit.label).tag(limit)
+                        }
+                    }
+                } header: {
+                    Text("Security")
+                } footer: {
+                    Text("Locking closes the vault and clears what's on screen. The master password always works.")
+                }
+
+                Section {
+                    NavigationLink {
+                        SyncSettingsView(client: client, syncManager: syncManager)
+                    } label: {
+                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
                     }
                 }
 
@@ -45,6 +66,15 @@ struct SettingsView: View {
                             Text(name)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+
+                    if let cleanup = LegacyCleanup.lastOutcome {
+                        LabeledContent("Earlier builds' data", value: {
+                            switch cleanup {
+                            case .cleaned: return "Removed"
+                            case .containerUnavailable: return "Couldn't check"
+                            }
+                        }())
                     }
 
                     if let accountCount {
@@ -60,9 +90,8 @@ struct SettingsView: View {
                 // Actions
                 Section {
                     Button(role: .destructive) {
-                        client.close()
-                        appState.transitionToLocked()
                         dismiss()
+                        appState.lock(client: client)
                     } label: {
                         Label("Lock Vault", systemImage: "lock")
                     }
@@ -90,22 +119,32 @@ struct SettingsView: View {
     // MARK: - Biometric Toggle
 
     private func toggleBiometric(enabled: Bool) async {
+        appState.deviceUnlockEnabled = enabled
         if enabled {
+            let epoch = appState.lockEpoch
             // Store session key for biometric unlock
-            guard let key = try? await client.exportSessionKey() else {
-                biometricEnabled = false
-                appState.setError("Could not export session key. Please re-enter your password.")
+            guard let key = try? await client.exportSessionKey(),
+                  appState.lockEpoch == epoch, appState.deviceUnlockEnabled else {
+                if appState.lockEpoch == epoch {
+                    biometricEnabled = false
+                    appState.deviceUnlockEnabled = false
+                }
                 return
             }
             do {
                 try KeychainManager.storeSessionKey(key)
             } catch {
                 biometricEnabled = false
-                appState.setError("Failed to enable biometrics: \(error.localizedDescription)")
+                appState.deviceUnlockEnabled = false
+                appState.setError("Couldn't turn on device unlock: \(error.localizedDescription)")
             }
         } else {
-            // Remove session key
-            try? KeychainManager.deleteSessionKey()
+            do {
+                try KeychainManager.deleteSessionKey()
+            } catch {
+                // Still off (the unlock screen honours the setting), but say so.
+                appState.setError("Device unlock is off, but its Keychain item couldn't be removed: \(error.localizedDescription)")
+            }
         }
     }
 }

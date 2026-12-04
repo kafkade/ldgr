@@ -104,9 +104,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accounts screen in the iPhone and Mac app: accounts shown as a hierarchy (`Assets` › `Bank` › `Checking`) with each account's balance per commodity, parents including their sub-accounts. Create, rename, archive and restore accounts, show archived accounts on request, and record opening balances for several accounts at once
 - Account register screen in the iPhone and Mac app: one account's transactions (optionally with its sub-accounts) newest first, with the running balance per commodity after each one. Search by payee, description or amount, filter by status and date range, and page through long histories (more load as you scroll on iPhone; Load More on the Mac, where the register is a table). Running balances always reflect the full history, whatever the filters. Selecting a transaction opens its current version for editing
 - Commodities and prices in the iPhone and Mac app (Accounts › Commodities & Prices): every currency, stock or other commodity your amounts use is listed. Define one to set how many decimal places its amounts show; amounts are rounded on screen only and stored exactly as entered. Enter, edit and delete manual prices (1 unit of a commodity in another, on a date), one per pair and day. Commodity definitions and prices are vault data and sync with the rest of the ledger
+- Settings in the iPhone and Mac app to lock the vault after a period without use (1, 5 or 15 minutes), in addition to locking when you leave the app
 
 ### Changed
 
+- Creating a vault in the iPhone and Mac app now needs a strong master password (at least 12 characters and hard to guess, with live feedback) and asks you to type the recovery key back before anything is saved. The recovery key is shown once, without copy or share buttons; if setup is cancelled or the app is closed first, nothing is written
+- Face ID, Touch ID and device unlock now fall back to the device passcode (or the Mac's login password on Macs without Touch ID) and are available whenever the device can authenticate you. Changing your enrolled fingerprints or face turns device unlock off until you next unlock with your master password; it can also be turned off in Settings
+- New vaults use stronger key-derivation settings, so creating or unlocking a vault with the master password takes a little longer
+- A vault the app can't open — unencrypted data from an earlier build, missing or empty data, or a damaged or unsupported vault — is no longer upgraded automatically or replaced by an empty vault. The app explains what it found and offers an explicit reset that asks you to type DELETE
 - The iPhone and Mac app now requires iOS 26 or macOS 26
 - The CLI and self-hosted server are dormant while ldgr focuses on the iPhone + Mac alpha: no new CLI or server binaries, crates or container images are published. Previously published releases and images are unaffected
 - iPhone and Mac now run as a single ldgr app sharing one bundle identifier, app icon and settings, instead of separate iOS and macOS apps
@@ -120,11 +125,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Unencrypted copies left by earlier builds are removed: the `vault.db.plaintext.bak` backup once the encrypted vault opens, and the widget summaries earlier builds stored outside the vault. Copies in older device backups made by the system aren't affected
 - Self-hosted server sync is not included in the iPhone and Mac app while the alpha moves to iCloud sync. Sync settings now show that iCloud sync is coming in a later alpha build, and changes stay on the device until then
 - The Apple Watch app, watch complications, home screen widgets and Siri shortcuts are no longer part of the app. The app no longer writes net worth, spending or portfolio summaries outside the encrypted vault for them
 
 ### Fixed
 
+- Locking from one window of the Mac app now locks every window, and an unlock or import still in progress when the vault locks no longer reopens it or writes to it
+- The iPhone app-switcher privacy cover now also hides sheets that are open (such as a transaction form or the recovery key)
 - Account balances now appear on the accounts and register screens; they were never shown because balances were looked up by account name instead of the account itself
 - A balance too large to total exactly no longer hides your accounts and transactions: the rest of the ledger still loads, and on the accounts and register screens the affected balance is shown as incomplete or unavailable instead of a wrong or zero total
 - `ldgr-server` router now uses axum 0.8 `{param}` path syntax; the previous `:param` syntax panicked at router construction under axum 0.8

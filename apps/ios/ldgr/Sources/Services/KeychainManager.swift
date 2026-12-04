@@ -13,7 +13,11 @@ import Security
 /// generic-password items behave exactly like on iOS. See `baseQuery()`.
 enum KeychainManager {
     private static let service = "com.kafkade.ldgr"
-    private static let sessionKeyAccount = "vault-session-key"
+    /// The device-only vault key item (ADR-013 §5, provisional). Versioned so
+    /// an item written by an earlier build with weaker access control is never
+    /// read: see ``deleteLegacySessionKey()``.
+    private static let sessionKeyAccount = "vault-device-key-v1"
+    private static let legacySessionKeyAccount = "vault-session-key"
     private static let serverAuthTokenAccount = "server-auth-token"
     private static let serverDeviceIdAccount = "server-device-id"
     private static let serverSecretKeyAccount = "server-secret-key"
@@ -45,30 +49,20 @@ enum KeychainManager {
         return query
     }
 
-    /// Access-control flags gating the biometric-protected session key.
-    ///
-    /// - iOS: `.biometryCurrentSet` — requires the currently-enrolled biometric
-    ///   set; adding or removing a fingerprint/face invalidates the item and
-    ///   forces a password re-entry.
-    /// - macOS: `.userPresence` — allows Touch ID, a paired Apple Watch, or the
-    ///   account password as fallback, matching native macOS unlock UX. (macOS
-    ///   does not support `.biometryCurrentSet`-style invalidation with the
-    ///   watch/password fallbacks the platform expects.)
-    private static var sessionKeyAccessControlFlags: SecAccessControlCreateFlags {
-        #if os(macOS)
-        return .userPresence
-        #else
-        return .biometryCurrentSet
-        #endif
-    }
+    /// Access-control flags for the vault key item (ADR-013 §5, provisional):
+    /// the currently enrolled Face ID / Touch ID **or** the device passcode
+    /// (the Mac's login password on Macs without Touch ID). Changing the
+    /// enrolled biometrics invalidates the item, so the next unlock needs the
+    /// master password and writes a new one.
+    static let sessionKeyAccessControlFlags: SecAccessControlCreateFlags = [
+        .biometryCurrentSet, .or, .devicePasscode,
+    ]
 
     // MARK: - Store
 
-    /// Store the session key with biometric protection.
-    ///
-    /// On iOS uses `.biometryCurrentSet` so the item is invalidated if the user
-    /// adds or removes a fingerprint/face — requiring a password re-entry. On
-    /// macOS uses `.userPresence` (Touch ID / Apple Watch / password fallback).
+    /// Store the vault key, device-only (`WhenUnlockedThisDeviceOnly`), gated
+    /// by ``sessionKeyAccessControlFlags``. Call only after the key opened the
+    /// vault.
     static func storeSessionKey(_ key: Data) throws {
         // Delete any existing item first
         try? deleteSessionKey()
@@ -137,6 +131,12 @@ enum KeychainManager {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.deleteFailed(status)
         }
+    }
+
+    /// Remove the item written by earlier builds (weaker access control).
+    /// Deleting never prompts.
+    static func deleteLegacySessionKey() {
+        _ = SecItemDelete(baseQuery(account: legacySessionKeyAccount) as CFDictionary)
     }
 
     // MARK: - Query

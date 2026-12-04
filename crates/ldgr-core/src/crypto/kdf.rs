@@ -45,6 +45,18 @@ impl Argon2Params {
         }
     }
 
+    /// The alpha's candidate floor for new vaults: 128 MiB, 3 iterations,
+    /// 4 lanes (ADR-013 §4, **provisional** until it is measured on the
+    /// weakest supported iPhone and Mac and recorded in the ADR).
+    #[must_use]
+    pub fn alpha_floor() -> Self {
+        Self {
+            memory_cost_kib: 128 * 1024,
+            iterations: 3,
+            parallelism: 4,
+        }
+    }
+
     /// WASM defaults: 64 MB memory, 3 iterations, 1 thread.
     ///
     /// Single-threaded since WASM has limited threading support.

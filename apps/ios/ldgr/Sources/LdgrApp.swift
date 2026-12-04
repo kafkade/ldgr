@@ -1,20 +1,30 @@
 import SwiftUI
 import LdgrSwift
+#if os(macOS)
+import AppKit
+#endif
 
 /// Stable scene identifiers used for multi-window support.
 enum LdgrScene {
     static let main = "main"
 }
 
-/// App entry point. Monitors scene phase for auto-lock and privacy protection.
+/// App entry point: one vault client for every window, auto-lock on leaving
+/// the foreground and after inactivity, and the app-switcher privacy cover.
 @main
 struct LdgrApp: App {
     @State private var appState = AppState()
+    /// Created once per process and shared by every window (N-11): a lock
+    /// from any window closes the one store.
     @State private var client: LdgrClient?
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Overlay to hide sensitive content in the app switcher.
+    /// Overlay that hides content in the app switcher.
     @State private var showPrivacyOverlay = false
+    @State private var activity: ActivityMonitor?
+    #if os(iOS)
+    @State private var cover = PrivacyCover()
+    #endif
 
     var body: some Scene {
         WindowGroup(id: LdgrScene.main) {
@@ -27,12 +37,28 @@ struct LdgrApp: App {
                 }
             }
             .animation(.easeInOut(duration: 0.15), value: showPrivacyOverlay)
-            .onAppear {
-                initializeClient()
+            .task {
+                await startOnce()
             }
-            .onChange(of: scenePhase) { oldPhase, newPhase in
-                handleScenePhase(from: oldPhase, to: newPhase)
+            .task {
+                // Foreground inactivity lock (R-02).
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(10))
+                    if appState.shouldLockForInactivity() { lockVault() }
+                }
             }
+            #if os(iOS)
+            .onChange(of: scenePhase) { _, newPhase in
+                handleScenePhase(newPhase)
+            }
+            #else
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                if appState.didLeaveForeground() { lockVault() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if appState.shouldLockOnReturn() { lockVault() }
+            }
+            #endif
         }
         #if os(macOS)
         .defaultSize(width: 1040, height: 680)
@@ -43,43 +69,51 @@ struct LdgrApp: App {
         #endif
     }
 
-    private func initializeClient() {
+    /// First window only: create the client, clean up legacy artifacts, read
+    /// the vault directory, and start watching for activity.
+    @MainActor
+    private func startOnce() async {
+        guard client == nil else { return }
+        LegacyCleanup.run()
         do {
-            client = try LdgrClient(path: appState.vaultPath)
+            let newClient = try LdgrClient(path: appState.vaultPath)
+            client = newClient
+            await appState.refreshStoreState(client: newClient)
         } catch {
             appState.setError("Failed to initialize vault: \(error.localizedDescription)")
         }
+        if activity == nil {
+            let monitor = ActivityMonitor { [appState] in appState.noteActivity() }
+            monitor.start()
+            activity = monitor
+        }
     }
 
-    private func handleScenePhase(from oldPhase: ScenePhase, to newPhase: ScenePhase) {
+    #if os(iOS)
+    private func handleScenePhase(_ newPhase: ScenePhase) {
         switch newPhase {
         case .inactive:
-            // App switcher / control center — hide content
+            // App switcher / Control Center: hide content, sheets included.
             showPrivacyOverlay = true
-
+            cover.show()
         case .background:
-            // Definitely backgrounded — record timestamp and lock
             showPrivacyOverlay = true
-            appState.didEnterBackground()
-            if appState.autoLockInterval == .immediate {
-                lockVault()
-            }
-
+            cover.show()
+            if appState.didLeaveForeground() { lockVault() }
         case .active:
+            // Lock first, then uncover: content is never shown after the
+            // limit has passed.
+            if appState.shouldLockOnReturn() { lockVault() }
             showPrivacyOverlay = false
-            if appState.shouldLockOnForeground() {
-                lockVault()
-            }
-
+            cover.hide()
         @unknown default:
             break
         }
     }
+    #endif
 
     private func lockVault() {
-        guard appState.status == .unlocked else { return }
-        client?.close()
-        appState.transitionToLocked()
+        appState.lock(client: client)
     }
 }
 
@@ -95,6 +129,7 @@ struct PrivacyOverlayView: View {
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 48))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text("ldgr")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.secondary)
