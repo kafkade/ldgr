@@ -8,7 +8,6 @@ struct UnlockView: View {
 
     @State private var password = ""
     @State private var isUnlocking = false
-    @State private var isMigrating = false
     @State private var showBiometricError = false
     @State private var biometricErrorMessage = ""
 
@@ -55,7 +54,7 @@ struct UnlockView: View {
                             if isUnlocking && !appState.isBiometricEnabled {
                                 ProgressView()
                                     .padding(.trailing, 4)
-                                Text(isMigrating ? "Encrypting…" : "Unlocking…")
+                                Text("Unlocking…")
                             } else {
                                 Text("Unlock")
                             }
@@ -72,10 +71,11 @@ struct UnlockView: View {
                 if appState.isBiometricEnabled {
                     let bioType = appState.biometricType
                     Button {
-                        Task { await unlockWithBiometrics() }
+                        let attempt = (epoch: appState.lockEpoch, generation: client.lockGeneration)
+                        Task { await unlockWithBiometrics(attempt) }
                     } label: {
                         Label(
-                            BiometricManager.label(for: bioType),
+                            BiometricManager.unlockLabel(for: bioType),
                             systemImage: BiometricManager.systemImage(for: bioType)
                         )
                         .font(.title2)
@@ -87,15 +87,14 @@ struct UnlockView: View {
                 Spacer()
             }
             .padding()
-            .onAppear {
-                // Auto-trigger biometrics if available
-                if appState.isBiometricEnabled && appState.status == .locked {
-                    Task {
-                        // Small delay to let the UI settle
-                        try? await Task.sleep(for: .milliseconds(300))
-                        await unlockWithBiometrics()
-                    }
-                }
+            .task {
+                // Offer device unlock right away. The attempt is bound to the
+                // lock state *before* the delay and the prompt.
+                guard appState.isBiometricEnabled, appState.status == .locked else { return }
+                let attempt = (epoch: appState.lockEpoch, generation: client.lockGeneration)
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                await unlockWithBiometrics(attempt)
             }
             .alert("Biometric Unlock Unavailable", isPresented: $showBiometricError) {
                 Button("OK") {}
@@ -108,70 +107,82 @@ struct UnlockView: View {
     // MARK: - Password Unlock
 
     private func unlockWithPassword() async {
+        let attempt = (epoch: appState.lockEpoch, generation: client.lockGeneration)
         isUnlocking = true
         appState.transitionToUnlocking()
         defer {
             isUnlocking = false
-            isMigrating = false
             password = ""
         }
-
         do {
-            // `unlock` first upgrades a legacy plaintext working store to the
-            // encrypted format if needed (issue #315; explicit, verified,
-            // reversible — mirrors the CLI's `ldgr migrate`), then opens it, as
-            // one attempt that a lock request cancels.
-            try await client.unlock(password: password)
-
-            // Store session key for biometric unlock if biometrics are available
-            if BiometricManager.availableType() != .none {
-                if let key = try? await client.exportSessionKey() {
-                    try? KeychainManager.storeSessionKey(key)
-                }
+            try await client.unlock(password: password, generation: attempt.generation)
+            guard appState.lockEpoch == attempt.epoch, client.isUnlocked else {
+                return appState.unlockFailed()
             }
-
-            guard client.isUnlocked else { return appState.transitionToLocked() }
+            // The key just opened the vault: (re)write the device-only item,
+            // e.g. after a biometry change invalidated the old one.
+            if appState.deviceUnlockEnabled, BiometricManager.canAuthenticateOwner(),
+               let key = try? await client.exportSessionKey(),
+               appState.lockEpoch == attempt.epoch, appState.deviceUnlockEnabled {
+                try? KeychainManager.storeSessionKey(key)
+            }
+            // Rechecked after the last suspension: a lock meanwhile wins.
+            guard appState.lockEpoch == attempt.epoch, client.isUnlocked else {
+                return appState.unlockFailed()
+            }
             appState.transitionToUnlocked()
+        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
+            appState.unlockFailed()
+        } catch LdgrClientError.storeUnreadable {
+            appState.apply(.missingStore)
+        } catch LdgrClientError.storeTooNew {
+            appState.apply(.unsupported)
+        } catch LdgrClientError.invalidPassword {
+            appState.unlockFailed("That password isn't right.")
         } catch {
-            appState.setError(error.localizedDescription)
+            appState.unlockFailed(error.localizedDescription)
         }
     }
 
-    // MARK: - Biometric Unlock
+    // MARK: - Device Unlock
 
-    private func unlockWithBiometrics() async {
+    private func unlockWithBiometrics(_ attempt: (epoch: UInt64, generation: UInt64)) async {
+        guard appState.lockEpoch == attempt.epoch else { return }
         isUnlocking = true
         appState.transitionToUnlocking()
-        defer {
-            isUnlocking = false
-            isMigrating = false
-        }
+        defer { isUnlocking = false }
 
         do {
-            // Keychain read triggers biometric prompt
+            // Reading the item shows the Face ID / Touch ID / passcode prompt.
             let keyData = try KeychainManager.retrieveSessionKey()
-
-            // Upgrades a legacy plaintext working store using the cached session
-            // key, so a biometric user is not forced to re-enter their password
-            // just to migrate (issue #315), then opens it.
-            try await client.unlock(sessionKey: keyData)
-            guard client.isUnlocked else { return appState.transitionToLocked() }
+            guard appState.lockEpoch == attempt.epoch else { return appState.unlockFailed() }
+            // Bound to the generation read before the prompt: a lock while it
+            // was showing cancels this, and the store stays closed.
+            try await client.unlock(sessionKey: keyData, generation: attempt.generation)
+            guard appState.lockEpoch == attempt.epoch, client.isUnlocked else {
+                return appState.unlockFailed()
+            }
             appState.transitionToUnlocked()
         } catch let error as KeychainError {
             switch error {
             case .biometricFailed:
-                // User cancelled — just go back to locked
-                appState.transitionToLocked()
+                appState.unlockFailed()
             case .notFound:
-                // Biometric enrollment was invalidated (e.g., new fingerprint)
-                biometricErrorMessage = "Biometric data has changed. Please unlock with your password to re-enable \(BiometricManager.label(for: appState.biometricType))."
+                // Biometrics changed, which invalidates the item.
+                biometricErrorMessage = "Your Face ID or Touch ID settings changed. Unlock with your master password to turn device unlock back on."
                 showBiometricError = true
-                appState.transitionToLocked()
+                appState.unlockFailed()
             default:
-                appState.setError(error.localizedDescription)
+                appState.unlockFailed(error.localizedDescription)
             }
+        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
+            appState.unlockFailed()
+        } catch LdgrClientError.storeUnreadable {
+            appState.apply(.missingStore)
+        } catch LdgrClientError.storeTooNew {
+            appState.apply(.unsupported)
         } catch {
-            appState.setError(error.localizedDescription)
+            appState.unlockFailed(error.localizedDescription)
         }
     }
 }

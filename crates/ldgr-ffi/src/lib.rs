@@ -23,8 +23,9 @@ use ldgr_core::accounting::quantity;
 use ldgr_core::accounting::reports;
 use ldgr_core::accounting::types as acct;
 use ldgr_core::crypto::{
-    self, Argon2Params, UnlockedVault, derive_db_key, encode_recovery_key, open_vault,
-    restore_vault_from_session, serialize_vault,
+    self, Argon2Params, RecoveryKey, UnlockedVault, derive_db_key, encode_recovery_key,
+    header_kdf_params, open_vault, recovery_key_matches, restore_vault_from_session,
+    serialize_vault,
 };
 use ldgr_core::storage::account_tree;
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
@@ -78,6 +79,13 @@ pub enum LdgrError {
     /// contain ledger data; the vault was locked as a precaution.
     #[error("internal error; the vault was locked")]
     Internal,
+    /// The vault's working store is missing, empty or fails its keyed check
+    /// (the key itself was right). Only a reset can recover (R-03).
+    #[error("the vault's data is missing or unreadable")]
+    StoreUnreadable,
+    /// The working store was written by a newer version of ldgr.
+    #[error("the vault was created by a newer version of ldgr")]
+    StoreTooNew,
 }
 
 impl From<crypto::CryptoError> for LdgrError {
@@ -272,6 +280,40 @@ pub struct FfiPrice {
     pub date: String,
 }
 
+/// A vault being created: show `recovery_key` once, then pass `attempt` and
+/// the re-entered key to [`LdgrVault::confirm_vault_creation`].
+pub struct FfiPendingVault {
+    pub attempt: u64,
+    pub recovery_key: String,
+}
+
+/// The verdict on a candidate master password (no password text).
+pub struct FfiPassphraseCheck {
+    pub length: u32,
+    /// zxcvbn score, 0–4.
+    pub score: u8,
+    pub acceptable: bool,
+    pub warning: Option<String>,
+    pub suggestions: Vec<String>,
+}
+
+/// What's in the vault directory (R-03), read without any key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiStoreState {
+    /// Nothing (or only an interrupted creation, which creation cleans up).
+    Empty,
+    /// A supported vault header with its encrypted store.
+    Vault,
+    /// A plaintext store from an earlier build (or its migration backup).
+    LegacyPlaintext,
+    /// A vault header whose store is missing or empty.
+    MissingStore,
+    /// A store without a vault header.
+    OrphanStore,
+    /// A vault header this version can't read.
+    Unsupported,
+}
+
 pub struct FfiBalanceEntry {
     pub account: String,
     pub amount: String,
@@ -338,7 +380,19 @@ enum VaultState {
         conn: Connection,
         /// Generation this session was unlocked under.
         session: u64,
+        /// Shared lease on the vault directory, released after `conn` closes
+        /// (fields drop in order), so a reset can't delete an open store.
+        _lease: OpenLease,
     },
+}
+
+/// A vault being created: keys derived and held in memory (zeroized on drop),
+/// nothing written until the recovery key is confirmed (R-01).
+struct PendingCreation {
+    attempt: u64,
+    generation: u64,
+    vault: UnlockedVault,
+    recovery: RecoveryKey,
 }
 
 // ── LdgrVault Object ───────────────────────────────────────────────────────────
@@ -364,15 +418,81 @@ fn open_encrypted_db(
     path: &std::path::Path,
     session_key: &[u8; 32],
 ) -> Result<Connection, LdgrError> {
-    let conn = Connection::open(path)?;
-    ensure_sqlcipher(&conn)?;
+    key_db(Connection::open(path)?, session_key)
+}
+
+/// Open the vault's **existing** working store (R-03): never creates the file,
+/// and refuses a store that isn't an initialized ledger (missing, empty, or
+/// from a newer build) before any schema write, so an unlock can never turn a
+/// lost store into an empty vault.
+fn open_existing_store(
+    path: &std::path::Path,
+    session_key: &[u8; 32],
+) -> Result<Connection, LdgrError> {
+    // Only *confirmed* problems are `StoreUnreadable` (the app then offers a
+    // reset); anything else — busy, locked, I/O — stays a retryable error.
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() == 0 => return Err(LdgrError::StoreUnreadable),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(LdgrError::StoreUnreadable);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let flags = rusqlite::OpenFlags::default() - rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+    let conn = Connection::open_with_flags(path, flags)?;
+    apply_key(&conn, session_key)?;
+    // The key already opened the vault header, so a store that isn't a
+    // database under it is damaged or isn't this vault's.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(store_read_error)?;
+    let version: Option<u32> = conn
+        .query_row("SELECT version FROM schema_version LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(store_read_error)?;
+    match version {
+        None | Some(0) => Err(LdgrError::StoreUnreadable),
+        Some(v) if v > schema::CURRENT_VERSION => Err(LdgrError::StoreTooNew),
+        Some(_) => Ok(conn),
+    }
+}
+
+/// A keyed read's error: confirmed damage (not a database under this key,
+/// corrupt, or no ledger schema) is `StoreUnreadable`; anything else (busy,
+/// locked, I/O, …) keeps its retryable type.
+fn store_read_error(e: rusqlite::Error) -> LdgrError {
+    if let Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) =
+        e.sqlite_error_code()
+    {
+        return LdgrError::StoreUnreadable;
+    }
+    if let rusqlite::Error::SqliteFailure(_, Some(msg)) = &e
+        && msg.contains("no such table")
+    {
+        return LdgrError::StoreUnreadable;
+    }
+    e.into()
+}
+
+/// Key a connection with the store key derived from the session key, and
+/// check `SQLCipher` is active and keyed.
+fn apply_key(conn: &Connection, session_key: &[u8; 32]) -> Result<(), LdgrError> {
+    ensure_sqlcipher(conn)?;
     let db_key = derive_db_key(session_key)?;
     let pragma = db_key.to_pragma_hex();
     let stmt = Zeroizing::new(format!("PRAGMA key = \"{}\";", pragma.as_str()));
     // Fixed message: the raw error could include the statement, i.e. the key.
     conn.execute_batch(&stmt)
         .map_err(|_| LdgrError::StorageError("failed to key the encrypted working store".into()))?;
-    ensure_keyed(&conn, "main")?;
+    ensure_keyed(conn, "main")
+}
+
+fn key_db(conn: Connection, session_key: &[u8; 32]) -> Result<Connection, LdgrError> {
+    apply_key(&conn, session_key)?;
     // Force a page read so a wrong key (or an unmigrated plaintext store) fails
     // now with a clear error rather than at the first query.
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
@@ -622,6 +742,11 @@ pub struct LdgrVault {
     state: Mutex<VaultState>,
     lifecycle: Mutex<Lifecycle>,
     quiescent: std::sync::Condvar,
+    pending: Mutex<Option<PendingCreation>>,
+    next_attempt: std::sync::atomic::AtomicU64,
+    /// Bumped by cancel and lock so a `begin` still deriving keys can't store
+    /// its attempt afterwards.
+    creation_epoch: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     hooks: Mutex<std::collections::HashMap<&'static str, TestHook>>,
 }
@@ -651,6 +776,9 @@ impl LdgrVault {
                     active: 0,
                 }),
                 quiescent: std::sync::Condvar::new(),
+                pending: Mutex::new(None),
+                next_attempt: std::sync::atomic::AtomicU64::new(1),
+                creation_epoch: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(test)]
                 hooks: Mutex::new(std::collections::HashMap::new()),
             })
@@ -751,6 +879,8 @@ impl LdgrVault {
             self.hook("teardown_detached");
             drop(old);
         });
+        // After a contained panic, nothing half-created survives either.
+        let _ = catch_ldgr_panic(|| self.discard_pending());
     }
 
     /// Run `f` against the unlocked store (admitted, generation-checked).
@@ -765,6 +895,7 @@ impl LdgrVault {
                 vault,
                 conn,
                 session,
+                ..
             } = &*state
             else {
                 return Err(LdgrError::VaultLocked);
@@ -821,6 +952,7 @@ impl LdgrVault {
         generation: u64,
         vault: UnlockedVault,
         conn: Connection,
+        lease: OpenLease,
     ) -> Result<(), LdgrError> {
         let old = {
             let mut state = self.lock_state();
@@ -838,6 +970,7 @@ impl LdgrVault {
                     vault,
                     conn,
                     session: generation,
+                    _lease: lease,
                 },
             )
         };
@@ -885,15 +1018,20 @@ impl LdgrVault {
     /// generation are refused. Returns the ticket for [`Self::finish_lock`].
     pub fn request_lock(&self) -> u64 {
         catch_ldgr_panic(|| {
-            let mut life = self.life();
-            life.generation = life.generation.wrapping_add(1);
-            let ticket = life.generation;
-            if matches!(life.phase, Phase::Unlocked { .. } | Phase::Closing { .. }) {
-                life.phase = Phase::Closing { ticket };
-            }
-            if let Some(handle) = &life.interrupt {
-                handle.interrupt();
-            }
+            let ticket = {
+                let mut life = self.life();
+                life.generation = life.generation.wrapping_add(1);
+                let ticket = life.generation;
+                if matches!(life.phase, Phase::Unlocked { .. } | Phase::Closing { .. }) {
+                    life.phase = Phase::Closing { ticket };
+                }
+                if let Some(handle) = &life.interrupt {
+                    handle.interrupt();
+                }
+                ticket
+            };
+            // A lock discards a vault being created (its keys are zeroized).
+            self.discard_pending();
             ticket
         })
         .unwrap_or_else(|| {
@@ -1017,24 +1155,222 @@ impl LdgrVault {
     /// vault header is published the vault exists, so the recovery key is
     /// returned even if a lock arrived meanwhile or reopening the store failed;
     /// the store is then left locked (check `is_unlocked`).
-    pub fn create_vault(
+    /// Start creating a vault (R-01): checks the master-password policy,
+    /// derives the keys (Argon2id at the alpha floor) and returns the recovery
+    /// key to show, with an attempt id. **Nothing is written** until
+    /// [`Self::confirm_vault_creation`] gets the key back; a lock, a new
+    /// attempt or [`Self::cancel_vault_creation`] discards it.
+    pub fn begin_vault_creation(
         &self,
         password: String,
         name: String,
         generation: u64,
-    ) -> Result<String, LdgrError> {
+    ) -> Result<FfiPendingVault, LdgrError> {
+        let password = Zeroizing::new(password);
         self.admitted(|| {
             self.check_unlock(generation)?;
-            self.create_vault_inner(&password, &name, generation)
+            if !crypto::passphrase::check_passphrase(&password, &name).acceptable {
+                return Err(LdgrError::InvalidInput(
+                    "the master password doesn't meet the strength policy".to_string(),
+                ));
+            }
+            self.begin_inner(&password, &name, generation)
         })
     }
 
-    fn create_vault_inner(
+    fn begin_inner(
         &self,
         password: &str,
         name: &str,
         generation: u64,
-    ) -> Result<String, LdgrError> {
+    ) -> Result<FfiPendingVault, LdgrError> {
+        let epoch = {
+            let mut slot = self.pending_slot();
+            *slot = None;
+            self.creation_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .wrapping_add(1)
+        };
+        if self.classify()? != FfiStoreState::Empty {
+            return Err(LdgrError::Conflict(
+                "the vault folder isn't empty; reset it first".to_string(),
+            ));
+        }
+        let (vault, recovery) =
+            crypto::create_vault(password.as_bytes(), name, &Argon2Params::alpha_floor())?;
+        let recovery_key = encode_recovery_key(&recovery);
+        self.hook("begin_after_kdf");
+        self.check_unlock(generation)?;
+        let attempt = self
+            .next_attempt
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut pending = self.pending_slot();
+        // Checked again under the slot: a lock or cancel clears it after
+        // bumping the generation or the creation epoch, so a stale attempt
+        // can't be stored afterwards.
+        self.check_unlock(generation)?;
+        if self
+            .creation_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != epoch
+        {
+            return Err(LdgrError::Cancelled);
+        }
+        *pending = Some(PendingCreation {
+            attempt,
+            generation,
+            vault,
+            recovery,
+        });
+        Ok(FfiPendingVault {
+            attempt,
+            recovery_key,
+        })
+    }
+
+    /// Finish creating the vault once the user has re-entered the recovery
+    /// key. A wrong key is `InvalidInput` and the attempt stays open to retry;
+    /// a stale or discarded attempt is `Cancelled`. On success the vault is
+    /// written and unlocked (or, if a lock arrived after it was written, left
+    /// complete but locked).
+    pub fn confirm_vault_creation(
+        &self,
+        attempt: u64,
+        recovery_key: String,
+        generation: u64,
+    ) -> Result<(), LdgrError> {
+        let entry = Zeroizing::new(recovery_key);
+        self.admitted(|| {
+            self.check_unlock(generation)?;
+            let pending = {
+                let mut slot = self.pending_slot();
+                match slot.take() {
+                    Some(p) if p.attempt == attempt && p.generation == generation => {
+                        if !recovery_key_matches(&p.recovery, &entry) {
+                            *slot = Some(p);
+                            return Err(LdgrError::InvalidInput(
+                                "the recovery key doesn't match".to_string(),
+                            ));
+                        }
+                        p
+                    }
+                    other => {
+                        *slot = other;
+                        return Err(LdgrError::Cancelled);
+                    }
+                }
+            };
+            self.publish_new_vault(pending.vault, generation)
+        })
+    }
+
+    /// Classify the vault directory without a key (R-03). Advisory: opening
+    /// re-checks everything, and only a successful open or an explicit reset
+    /// removes anything.
+    pub fn store_state(&self) -> Result<FfiStoreState, LdgrError> {
+        guard(|| self.classify())
+    }
+
+    fn classify(&self) -> Result<FfiStoreState, LdgrError> {
+        let db = &self.db_path;
+        let backup = has_legacy_backup(&self.vault_dir);
+        if !self.vault_path.exists() {
+            if !db.exists() {
+                // A plaintext backup may be the only copy of an old ledger.
+                return Ok(if backup {
+                    FfiStoreState::LegacyPlaintext
+                } else {
+                    FfiStoreState::Empty
+                });
+            }
+            let marker = self.vault_dir.join(".create.pending");
+            let staged = self.vault_dir.join("vault.db.creating");
+            if marker.exists() && same_file(&staged, db) {
+                return Ok(FfiStoreState::Empty);
+            }
+            return Ok(if migrate::is_plaintext_sqlite(db)? {
+                FfiStoreState::LegacyPlaintext
+            } else {
+                FfiStoreState::OrphanStore
+            });
+        }
+        let header = std::fs::read(&self.vault_path)?;
+        if header_kdf_params(&header).is_err() {
+            return Ok(FfiStoreState::Unsupported);
+        }
+        if !db.exists() {
+            return Ok(if backup {
+                FfiStoreState::LegacyPlaintext
+            } else {
+                FfiStoreState::MissingStore
+            });
+        }
+        if migrate::is_plaintext_sqlite(db)? {
+            return Ok(FfiStoreState::LegacyPlaintext);
+        }
+        if std::fs::metadata(db)?.len() == 0 {
+            return Ok(FfiStoreState::MissingStore);
+        }
+        Ok(FfiStoreState::Vault)
+    }
+
+    /// Delete the vault in this directory, whatever state it is in (R-03's
+    /// explicit reset): the header, the store and every leftover from an
+    /// interrupted creation or migration, including legacy plaintext copies.
+    /// Refused while this or any other handle has the vault open or is
+    /// creating it. Returns the state afterwards (`Empty` unless a file
+    /// couldn't be deleted).
+    pub fn reset_vault(&self) -> Result<FfiStoreState, LdgrError> {
+        self.admitted(|| {
+            if self.life().phase != Phase::Locked {
+                return Err(LdgrError::Conflict(
+                    "lock the vault before resetting it".to_string(),
+                ));
+            }
+            self.discard_pending();
+            if !self.vault_dir.exists() {
+                return Ok(FfiStoreState::Empty);
+            }
+            let _create = CreationLock::acquire(&self.vault_dir)?;
+            let _lease = OpenLease::exclusive_now(&self.vault_dir)?;
+            self.hook("reset_locked");
+            let mut failed = 0usize;
+            for name in RESET_FILES {
+                match std::fs::remove_file(self.vault_dir.join(name)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => failed += 1,
+                }
+            }
+            if failed > 0 {
+                return Err(LdgrError::IoError(format!(
+                    "{failed} file(s) in the vault folder couldn't be deleted"
+                )));
+            }
+            self.classify()
+        })
+    }
+
+    /// Discard a vault being created (nothing was written).
+    pub fn cancel_vault_creation(&self) {
+        let _ = catch_ldgr_panic(|| self.discard_pending());
+    }
+
+    /// Drop the pending attempt and invalidate any still deriving keys.
+    fn discard_pending(&self) {
+        let mut slot = self.pending_slot();
+        *slot = None;
+        self.creation_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn pending_slot(&self) -> std::sync::MutexGuard<'_, Option<PendingCreation>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn publish_new_vault(&self, vault: UnlockedVault, generation: u64) -> Result<(), LdgrError> {
         std::fs::create_dir_all(&self.vault_dir)?;
 
         // Serialize creation across handles and processes. The lock is released
@@ -1071,15 +1407,15 @@ impl LdgrVault {
                 "a working store exists without a vault header; not overwriting it".to_string(),
             ));
         }
+        if has_legacy_backup(&self.vault_dir) {
+            // An old plaintext ledger: a new vault would later delete it.
+            return Err(LdgrError::Conflict(
+                "the vault folder holds data from an earlier build; reset it first".to_string(),
+            ));
+        }
 
-        // Use mobile Argon2 params for iOS
-        let (vault, recovery_key) =
-            crypto::create_vault(password.as_bytes(), name, &Argon2Params::mobile())?;
         let vault_bytes = serialize_vault(&vault)?;
         let session_key = vault.export_session_key();
-        // Prepared before publication: once the header exists the key must be
-        // returned, so nothing fallible may stand between them.
-        let recovery_string = encode_recovery_key(&recovery_key);
 
         // Last point to cancel with nothing written.
         self.hook("create_after_kdf");
@@ -1134,11 +1470,14 @@ impl LdgrVault {
             let _ = std::fs::remove_file(&staged_db);
             let _ = std::fs::remove_file(&marker);
             self.hook("after_header");
-            if let Ok(conn) = open_encrypted_db(&self.db_path, &session_key) {
-                let _ = self.install(generation, vault, conn);
+            if let (Ok(conn), Ok(lease)) = (
+                open_encrypted_db(&self.db_path, &session_key),
+                OpenLease::shared(&self.vault_dir),
+            ) {
+                let _ = self.install(generation, vault, conn, lease);
             }
         });
-        Ok(recovery_string)
+        Ok(())
     }
 
     /// Unlock an existing vault with the given password.
@@ -1149,6 +1488,7 @@ impl LdgrVault {
         self.admitted(|| {
             self.check_unlock(generation)?;
             let data = self.read_header()?;
+            check_kdf_ceiling(&header_kdf_params(&data)?)?;
             let vault = open_vault(&data, password.as_bytes())?;
             self.open_store(generation, vault)
         })
@@ -1183,7 +1523,8 @@ impl LdgrVault {
         self.hook("after_kdf");
         self.check_unlock(generation)?;
         let session_key = vault.export_session_key();
-        let conn = open_encrypted_db(&self.db_path, &session_key)?;
+        let lease = OpenLease::shared(&self.vault_dir)?;
+        let conn = open_existing_store(&self.db_path, &session_key)?;
         // Schema setup is one transaction, committed only if no lock arrived.
         schema::initialize_gated(&conn, &|| {
             self.hook("schema_before_commit");
@@ -1199,7 +1540,11 @@ impl LdgrVault {
             }
         })?;
         self.hook("before_install");
-        self.install(generation, vault, conn)
+        self.install(generation, vault, conn, lease)?;
+        // The encrypted store just opened with its key, so a plaintext copy
+        // left by an earlier build's migration is redundant (R-03).
+        remove_legacy_backup(&self.vault_dir);
+        Ok(())
     }
 
     /// Export the session key (vault key bytes) for secure caching.
@@ -1258,7 +1603,10 @@ impl LdgrVault {
         self.admitted(|| {
             self.check_unlock(generation)?;
             let data = self.read_header()?;
+            check_kdf_ceiling(&header_kdf_params(&data)?)?;
             let vault = open_vault(&data, password.as_bytes())?;
+            let _create = CreationLock::acquire(&self.vault_dir)?;
+            let _lease = OpenLease::exclusive_now(&self.vault_dir)?;
             migrate::migrate_if_plaintext(&self.db_path, &vault.export_session_key(), || {
                 self.hook("before_swap");
                 self.check_unlock(generation)
@@ -1282,6 +1630,8 @@ impl LdgrVault {
             // Validate the key matches the vault before touching the working store.
             let data = self.read_header()?;
             let vault = restore_vault_from_session(&data, &key_bytes)?;
+            let _create = CreationLock::acquire(&self.vault_dir)?;
+            let _lease = OpenLease::exclusive_now(&self.vault_dir)?;
             migrate::migrate_if_plaintext(&self.db_path, &vault.export_session_key(), || {
                 self.hook("before_swap");
                 self.check_unlock(generation)
@@ -2118,10 +2468,12 @@ fn commit_gate(s: &Session<'_>) -> Result<(), StorageError> {
 }
 
 fn session_key_bytes(key: Vec<u8>) -> Result<[u8; 32], LdgrError> {
-    key.try_into().map_err(|v: Vec<u8>| {
+    // Zeroized on every path, including a wrong length.
+    let key = Zeroizing::new(key);
+    <[u8; 32]>::try_from(key.as_slice()).map_err(|_| {
         LdgrError::InvalidInput(format!(
             "session key must be exactly 32 bytes, got {}",
-            v.len()
+            key.len()
         ))
     })
 }
@@ -2312,6 +2664,126 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// A lease on the vault directory (`.open.lock`): shared while a store is
+/// open; exclusive (taken without waiting) for reset and migration, which
+/// delete or replace store files. Released on drop.
+struct OpenLease(std::fs::File);
+
+impl OpenLease {
+    fn file(dir: &std::path::Path) -> Result<std::fs::File, LdgrError> {
+        Ok(std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".open.lock"))?)
+    }
+
+    fn shared(dir: &std::path::Path) -> Result<Self, LdgrError> {
+        let file = Self::file(dir)?;
+        file.lock_shared()?;
+        Ok(Self(file))
+    }
+
+    fn exclusive_now(dir: &std::path::Path) -> Result<Self, LdgrError> {
+        let file = Self::file(dir)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(LdgrError::Conflict(
+                "the vault is open elsewhere; lock it everywhere first".to_string(),
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+}
+
+impl Drop for OpenLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Files a reset may delete: the vault and everything an earlier build or an
+/// interrupted creation or migration could leave. Never the lock files.
+const RESET_FILES: &[&str] = &[
+    "vault.ldgr",
+    "vault.db",
+    "vault.db-wal",
+    "vault.db-shm",
+    "vault.db-journal",
+    "vault.db.creating",
+    "vault.db.creating-wal",
+    "vault.db.creating-shm",
+    "vault.db.creating-journal",
+    ".create.pending",
+    "vault.db.migrating",
+    "vault.db.migrating-wal",
+    "vault.db.migrating-shm",
+    "vault.db.migrating-journal",
+    "vault.db.plaintext.bak",
+    "vault.db.plaintext.bak-wal",
+    "vault.db.plaintext.bak-shm",
+    "vault.db.plaintext.bak-journal",
+];
+
+fn legacy_backup_files() -> impl Iterator<Item = &'static str> {
+    RESET_FILES
+        .iter()
+        .copied()
+        .filter(|n| n.starts_with("vault.db.plaintext.bak"))
+}
+
+/// Whether any part of an earlier build's plaintext backup is left.
+fn has_legacy_backup(dir: &std::path::Path) -> bool {
+    legacy_backup_files().any(|n| dir.join(n).exists())
+}
+
+/// Remove the plaintext copy an earlier build's migration kept (R-03).
+fn remove_legacy_backup(dir: &std::path::Path) {
+    for name in legacy_backup_files() {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// Refuse Argon2 parameters above what this device should attempt before the
+/// header is authenticated (ADR-013 §4, provisional).
+fn check_kdf_ceiling(params: &Argon2Params) -> Result<(), LdgrError> {
+    let max_memory_kib = if cfg!(target_os = "ios") {
+        256 * 1024
+    } else {
+        1024 * 1024
+    };
+    if params.memory_cost_kib > max_memory_kib || params.iterations > 10 || params.parallelism > 8 {
+        return Err(LdgrError::CryptoError(
+            "the vault's key-derivation settings are beyond what this device allows".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Check a candidate master password against the policy (R-01; ADR-013 §4,
+/// provisional): at least 12 characters and a zxcvbn score of 3 or more, with
+/// the vault name counting against it.
+pub fn check_passphrase(password: String, vault_name: String) -> FfiPassphraseCheck {
+    let password = Zeroizing::new(password);
+    catch_ldgr_panic(|| {
+        let c = crypto::passphrase::check_passphrase(&password, &vault_name);
+        FfiPassphraseCheck {
+            length: u32::try_from(c.length).unwrap_or(u32::MAX),
+            score: c.score,
+            acceptable: c.acceptable,
+            warning: c.warning,
+            suggestions: c.suggestions,
+        }
+    })
+    .unwrap_or(FfiPassphraseCheck {
+        length: 0,
+        score: 0,
+        acceptable: false,
+        warning: None,
+        suggestions: Vec::new(),
+    })
+}
+
 /// Exclusive, cross-process lock on vault creation in one directory.
 struct CreationLock(std::fs::File);
 
@@ -2393,11 +2865,30 @@ fn to_accounting_posting(p: &transactions::Posting) -> Result<acct::Posting, Ldg
 /// Test conveniences: unlock-type calls with the current generation.
 #[cfg(test)]
 impl LdgrVault {
+    /// Both creation steps, without the password policy (tests use short
+    /// passwords). Returns the recovery key.
     fn create_vault_now(&self, password: String, name: String) -> Result<String, LdgrError> {
-        self.create_vault(password, name, self.lock_generation())
+        let generation = self.lock_generation();
+        let pending = self.admitted(|| {
+            self.check_unlock(generation)?;
+            self.begin_inner(&password, &name, generation)
+        })?;
+        self.confirm_vault_creation(pending.attempt, pending.recovery_key.clone(), generation)?;
+        Ok(pending.recovery_key)
     }
     fn open_now(&self, password: String) -> Result<(), LdgrError> {
         self.open(password, self.lock_generation())
+    }
+    /// Stand-in for second-device adoption (#380): explicitly create this
+    /// device's empty store for the copied header, then open it. Opening never
+    /// creates a store on its own.
+    fn open_as_second_device_now(&self, key: Vec<u8>) -> Result<(), LdgrError> {
+        if !self.db_path.exists() {
+            let bytes = session_key_bytes(key.clone())?;
+            let conn = open_encrypted_db(&self.db_path, &bytes)?;
+            schema::initialize(&conn)?;
+        }
+        self.open_with_session_key_now(key)
     }
     fn open_with_session_key_now(&self, key: Vec<u8>) -> Result<(), LdgrError> {
         self.open_with_session_key(key, self.lock_generation())
@@ -2759,7 +3250,7 @@ mod tests {
         )
         .unwrap();
         let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().to_string()).unwrap();
-        vault_b.open_with_session_key_now(session_key).unwrap();
+        vault_b.open_as_second_device_now(session_key).unwrap();
 
         // Sanity: B starts empty and the two devices differ.
         assert!(vault_b.list_transactions().unwrap().is_empty());
@@ -3691,7 +4182,7 @@ mod tests {
         .unwrap();
         let vault_b = Arc::new(LdgrVault::new(dir_b.path().to_string_lossy().into()).unwrap());
         let key = vault_a.export_session_key().unwrap();
-        vault_b.open_with_session_key_now(key.clone()).unwrap();
+        vault_b.open_as_second_device_now(key.clone()).unwrap();
 
         let (reached, resume) = pause_at(&vault_b, "before_commit");
         let v = Arc::clone(&vault_b);
@@ -3704,7 +4195,7 @@ mod tests {
         vault_b.finish_lock(ticket);
 
         vault_b.set_hook("before_commit", || {});
-        vault_b.open_with_session_key_now(key).unwrap();
+        vault_b.open_as_second_device_now(key).unwrap();
         assert!(vault_b.list_transactions().unwrap().is_empty());
         assert!(vault_b.ingest_batch(batch.ciphertext).unwrap().applied > 0);
         assert_eq!(vault_b.list_transactions().unwrap().len(), 1);
@@ -3838,7 +4329,7 @@ mod tests {
         .unwrap();
         let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().to_string()).unwrap();
         vault_b
-            .open_with_session_key_now(vault_a.export_session_key().unwrap())
+            .open_as_second_device_now(vault_a.export_session_key().unwrap())
             .unwrap();
         let sync = |from: &LdgrVault, to: &LdgrVault| {
             let batch = from.export_pending_batch().unwrap().unwrap();
@@ -4177,7 +4668,7 @@ mod tests {
         .unwrap();
         let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().to_string()).unwrap();
         vault_b
-            .open_with_session_key_now(vault_a.export_session_key().unwrap())
+            .open_as_second_device_now(vault_a.export_session_key().unwrap())
             .unwrap();
         // B defines GBP independently: the same entity id on both devices, so
         // the concurrent definitions meet as a conflict for review (ADR-003)
@@ -4217,6 +4708,355 @@ mod tests {
         let prices = vault_b.list_prices(None).unwrap();
         assert_eq!(prices.len(), 1);
         assert_eq!(prices[0].price, "1.10");
+    }
+
+    // ── #363 vault lifecycle and store safety ─────────────────────────────────
+
+    const STRONG: &str = "correct horse battery staple wobbly";
+
+    fn files(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn creation_writes_nothing_until_the_recovery_key_is_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        let g = vault.lock_generation();
+        assert!(matches!(
+            vault.begin_vault_creation("short".into(), "Home".into(), g),
+            Err(LdgrError::InvalidInput(_))
+        ));
+        let pending = vault
+            .begin_vault_creation(STRONG.into(), "Home".into(), g)
+            .unwrap();
+        assert!(files(dir.path()).is_empty(), "nothing written yet");
+        assert_eq!(vault.store_state().unwrap(), FfiStoreState::Empty);
+
+        // A wrong key is retryable; a sloppy but correct one is accepted.
+        assert!(matches!(
+            vault.confirm_vault_creation(pending.attempt, "0000".into(), g),
+            Err(LdgrError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            vault.confirm_vault_creation(pending.attempt + 1, pending.recovery_key.clone(), g),
+            Err(LdgrError::Cancelled)
+        ));
+        let sloppy = pending.recovery_key.to_lowercase().replace('-', " ");
+        vault
+            .confirm_vault_creation(pending.attempt, sloppy, g)
+            .unwrap();
+        assert!(vault.is_unlocked());
+        assert_eq!(vault.store_state().unwrap(), FfiStoreState::Vault);
+        // The attempt is used up.
+        assert!(matches!(
+            vault.confirm_vault_creation(pending.attempt, pending.recovery_key, g),
+            Err(LdgrError::Cancelled)
+        ));
+        // New vaults use the alpha floor (ADR-013 §4, provisional).
+        let params =
+            header_kdf_params(&std::fs::read(dir.path().join("vault.ldgr")).unwrap()).unwrap();
+        assert_eq!(params, Argon2Params::alpha_floor());
+    }
+
+    #[test]
+    fn a_lock_or_cancel_discards_a_vault_being_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        let g = vault.lock_generation();
+        let p = vault
+            .begin_vault_creation(STRONG.into(), "Home".into(), g)
+            .unwrap();
+        vault.close();
+        assert!(matches!(
+            vault.confirm_vault_creation(p.attempt, p.recovery_key.clone(), g),
+            Err(LdgrError::Cancelled)
+        ));
+        let g = vault.lock_generation();
+        assert!(matches!(
+            vault.confirm_vault_creation(p.attempt, p.recovery_key, g),
+            Err(LdgrError::Cancelled)
+        ));
+        let p = vault
+            .begin_vault_creation(STRONG.into(), "Home".into(), g)
+            .unwrap();
+        vault.cancel_vault_creation();
+        assert!(matches!(
+            vault.confirm_vault_creation(p.attempt, p.recovery_key, g),
+            Err(LdgrError::Cancelled)
+        ));
+        // A lock during key derivation cancels the attempt too.
+        let vault = Arc::new(vault);
+        let (reached, resume) = pause_at(&vault, "begin_after_kdf");
+        let v = Arc::clone(&vault);
+        let g = vault.lock_generation();
+        let begin =
+            std::thread::spawn(move || v.begin_vault_creation(STRONG.into(), "Home".into(), g));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.close();
+        resume.send(()).unwrap();
+        assert!(matches!(begin.join().unwrap(), Err(LdgrError::Cancelled)));
+        assert_eq!(files(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn cancelling_while_keys_are_derived_stores_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(LdgrVault::new(dir.path().to_string_lossy().into()).unwrap());
+        let (reached, resume) = pause_at(&vault, "begin_after_kdf");
+        let v = Arc::clone(&vault);
+        let g = vault.lock_generation();
+        let begin =
+            std::thread::spawn(move || v.begin_vault_creation(STRONG.into(), "Home".into(), g));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.cancel_vault_creation();
+        resume.send(()).unwrap();
+        assert!(matches!(begin.join().unwrap(), Err(LdgrError::Cancelled)));
+        assert!(vault.pending_slot().is_none());
+    }
+
+    #[test]
+    fn an_old_plaintext_backup_blocks_creation_until_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        Connection::open(dir.path().join("vault.db.plaintext.bak"))
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x);")
+            .unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        assert_eq!(vault.store_state().unwrap(), FfiStoreState::LegacyPlaintext);
+        let g = vault.lock_generation();
+        assert!(matches!(
+            vault.begin_vault_creation(STRONG.into(), "Home".into(), g),
+            Err(LdgrError::Conflict(_))
+        ));
+        assert_eq!(vault.reset_vault().unwrap(), FfiStoreState::Empty);
+        vault.create_vault_now("pw".into(), "L".into()).unwrap();
+    }
+
+    #[test]
+    fn a_store_from_a_newer_build_is_refused_without_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        vault.create_vault_now("pw".into(), "L".into()).unwrap();
+        with_conn(&vault, |c| {
+            c.execute("UPDATE schema_version SET version = 999", [])
+                .unwrap()
+        });
+        vault.close();
+        assert!(matches!(
+            vault.open_now("pw".into()),
+            Err(LdgrError::StoreTooNew)
+        ));
+        assert!(!vault.is_unlocked());
+    }
+
+    #[test]
+    fn store_states_are_classified_without_a_key() {
+        let state = |setup: &dyn Fn(&std::path::Path)| {
+            let dir = tempfile::tempdir().unwrap();
+            setup(dir.path());
+            LdgrVault::new(dir.path().to_string_lossy().into())
+                .unwrap()
+                .store_state()
+                .unwrap()
+        };
+        let plaintext = |p: &std::path::Path| {
+            let c = Connection::open(p).unwrap();
+            c.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+                .unwrap();
+        };
+        let with_vault = |dir: &std::path::Path| {
+            let v = LdgrVault::new(dir.to_string_lossy().into()).unwrap();
+            v.create_vault_now("pw".into(), "L".into()).unwrap();
+            v.close();
+        };
+        assert_eq!(state(&|_| {}), FfiStoreState::Empty);
+        assert_eq!(
+            state(&|d| std::fs::write(d.join("vault.db.plaintext.bak"), b"x").unwrap()),
+            FfiStoreState::LegacyPlaintext,
+            "a backup alone may be the only copy"
+        );
+        assert_eq!(
+            state(&|d| std::fs::write(d.join("vault.db.plaintext.bak-wal"), b"x").unwrap()),
+            FfiStoreState::LegacyPlaintext,
+            "so may a leftover sidecar"
+        );
+        assert_eq!(state(&with_vault), FfiStoreState::Vault);
+        assert_eq!(
+            state(&|d| plaintext(&d.join("vault.db"))),
+            FfiStoreState::LegacyPlaintext
+        );
+        assert_eq!(
+            state(&|d| {
+                with_vault(d);
+                std::fs::remove_file(d.join("vault.db")).unwrap();
+                plaintext(&d.join("vault.db"));
+            }),
+            FfiStoreState::LegacyPlaintext
+        );
+        assert_eq!(
+            state(&|d| {
+                with_vault(d);
+                std::fs::remove_file(d.join("vault.db")).unwrap();
+            }),
+            FfiStoreState::MissingStore
+        );
+        assert_eq!(
+            state(&|d| {
+                with_vault(d);
+                std::fs::write(d.join("vault.db"), b"").unwrap();
+            }),
+            FfiStoreState::MissingStore
+        );
+        assert_eq!(
+            state(&|d| {
+                with_vault(d);
+                std::fs::remove_file(d.join("vault.db")).unwrap();
+                plaintext(&d.join("vault.db.plaintext.bak"));
+            }),
+            FfiStoreState::LegacyPlaintext,
+            "an interrupted migration's backup may be the only copy"
+        );
+        assert_eq!(
+            state(&|d| std::fs::write(d.join("vault.db"), [7u8; 4096]).unwrap()),
+            FfiStoreState::OrphanStore
+        );
+        assert_eq!(
+            state(&|d| std::fs::write(d.join("vault.ldgr"), b"LDGR\x09\x00junk").unwrap()),
+            FfiStoreState::Unsupported
+        );
+    }
+
+    #[test]
+    fn opening_never_creates_or_empties_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        vault.create_vault_now("pw".into(), "L".into()).unwrap();
+        vault.close();
+        let db = dir.path().join("vault.db");
+        std::fs::remove_file(&db).unwrap();
+        assert!(matches!(
+            vault.open_now("pw".into()),
+            Err(LdgrError::StoreUnreadable)
+        ));
+        assert!(!db.exists(), "no empty store was created");
+        std::fs::write(&db, b"").unwrap();
+        assert!(matches!(
+            vault.open_now("pw".into()),
+            Err(LdgrError::StoreUnreadable)
+        ));
+        assert_eq!(std::fs::metadata(&db).unwrap().len(), 0, "left untouched");
+        assert!(!vault.is_unlocked());
+    }
+
+    #[test]
+    fn a_legacy_backup_goes_only_after_the_encrypted_store_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        vault.create_vault_now("pw".into(), "L".into()).unwrap();
+        vault.close();
+        let backup = dir.path().join("vault.db.plaintext.bak");
+        Connection::open(&backup)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x);")
+            .unwrap();
+        // An unreadable encrypted store: the backup stays.
+        let db = dir.path().join("vault.db");
+        let good = std::fs::read(&db).unwrap();
+        std::fs::write(&db, [9u8; 8192]).unwrap();
+        assert!(vault.open_now("pw".into()).is_err());
+        assert!(backup.exists());
+        // A store that opens with its key: the backup goes.
+        std::fs::write(&db, good).unwrap();
+        vault.open_now("pw".into()).unwrap();
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn reset_is_explicit_and_refused_while_the_vault_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path: String = dir.path().to_string_lossy().into();
+        let vault = LdgrVault::new(path.clone()).unwrap();
+        let key = vault.create_vault_now("pw".into(), "L".into()).unwrap();
+        assert_ne!(key, "");
+        assert!(matches!(vault.reset_vault(), Err(LdgrError::Conflict(_))));
+        // Another handle can't reset while this one has it open.
+        let other = LdgrVault::new(path).unwrap();
+        assert!(matches!(other.reset_vault(), Err(LdgrError::Conflict(_))));
+        vault.close();
+        std::fs::write(dir.path().join("vault.db.plaintext.bak"), b"old").unwrap();
+        assert_eq!(other.reset_vault().unwrap(), FfiStoreState::Empty);
+        assert_eq!(files(dir.path()), [".create.lock", ".open.lock"]);
+        assert!(vault.open_now("pw".into()).is_err());
+    }
+
+    #[test]
+    fn excessive_kdf_settings_are_refused_before_deriving() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = LdgrVault::new(dir.path().to_string_lossy().into()).unwrap();
+        vault.create_vault_now("pw".into(), "L".into()).unwrap();
+        vault.close();
+        let path = dir.path().join("vault.ldgr");
+        let mut header = std::fs::read(&path).unwrap();
+        // memory_cost_kib follows magic, version, kdf version and the salt.
+        let at = 4 + 2 + 1 + 32;
+        header[at..at + 4].copy_from_slice(&(2u32 * 1024 * 1024).to_le_bytes());
+        std::fs::write(&path, header).unwrap();
+        let started = std::time::Instant::now();
+        let err = vault.open_now("pw".into()).unwrap_err();
+        assert!(
+            matches!(&err, LdgrError::CryptoError(m) if m.contains("beyond")),
+            "{err:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn passphrase_checks_cross_the_ffi_without_the_password() {
+        let weak = check_passphrase("password1234".into(), "Home".into());
+        assert!(!weak.acceptable);
+        let strong = check_passphrase(STRONG.into(), "Home".into());
+        assert!(strong.acceptable && strong.score >= 3);
+        assert!(!format!("{:?} {:?}", weak.warning, weak.suggestions).contains("password1234"));
+    }
+
+    #[test]
+    fn only_confirmed_damage_routes_to_reset() {
+        use rusqlite::ffi::{
+            SQLITE_BUSY, SQLITE_CORRUPT, SQLITE_ERROR, SQLITE_IOERR, SQLITE_LOCKED, SQLITE_NOTADB,
+        };
+        let failure = |code: i32, msg: Option<&str>| {
+            store_read_error(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(code),
+                msg.map(str::to_string),
+            ))
+        };
+        assert!(matches!(
+            failure(SQLITE_NOTADB, None),
+            LdgrError::StoreUnreadable
+        ));
+        assert!(matches!(
+            failure(SQLITE_CORRUPT, None),
+            LdgrError::StoreUnreadable
+        ));
+        assert!(matches!(
+            failure(SQLITE_ERROR, Some("no such table: schema_version")),
+            LdgrError::StoreUnreadable
+        ));
+        for retryable in [SQLITE_BUSY, SQLITE_LOCKED, SQLITE_IOERR] {
+            assert!(matches!(
+                failure(retryable, None),
+                LdgrError::StorageError(_)
+            ));
+        }
     }
 
     // ── #362 review round 2 ────────────────────────────────────────────────────

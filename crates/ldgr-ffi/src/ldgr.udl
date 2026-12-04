@@ -4,6 +4,30 @@ namespace ldgr {
 
     [Throws=LdgrError]
     string format_amount(string amount, u32 decimal_places);
+
+    FfiPassphraseCheck check_passphrase(string password, string vault_name);
+};
+
+enum FfiStoreState {
+    "Empty",
+    "Vault",
+    "LegacyPlaintext",
+    "MissingStore",
+    "OrphanStore",
+    "Unsupported",
+};
+
+dictionary FfiPendingVault {
+    u64 attempt;
+    string recovery_key;
+};
+
+dictionary FfiPassphraseCheck {
+    u32 length;
+    u8 score;
+    boolean acceptable;
+    string? warning;
+    sequence<string> suggestions;
 };
 
 [Error]
@@ -18,6 +42,8 @@ enum LdgrError {
     "IoError",
     "Cancelled",
     "Internal",
+    "StoreUnreadable",
+    "StoreTooNew",
 };
 
 dictionary FfiAccount {
@@ -185,7 +211,18 @@ interface LdgrVault {
     constructor(string path);
 
     [Throws=LdgrError]
-    string create_vault(string password, string name, u64 generation);
+    FfiPendingVault begin_vault_creation(string password, string name, u64 generation);
+
+    [Throws=LdgrError]
+    void confirm_vault_creation(u64 attempt, string recovery_key, u64 generation);
+
+    void cancel_vault_creation();
+
+    [Throws=LdgrError]
+    FfiStoreState store_state();
+
+    [Throws=LdgrError]
+    FfiStoreState reset_vault();
 
     [Throws=LdgrError]
     void open(string password, u64 generation);

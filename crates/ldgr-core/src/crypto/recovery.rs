@@ -40,10 +40,12 @@ pub fn encode_recovery_key(key: &RecoveryKey) -> String {
 /// Returns [`CryptoError::InvalidParams`] if the string contains invalid
 /// characters or decodes to the wrong length.
 pub fn decode_recovery_key(encoded: &str) -> Result<RecoveryKey, CryptoError> {
-    let clean: String = encoded
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect();
+    let clean: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
+        encoded
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect(),
+    );
 
     if clean.chars().count() != ENCODED_LEN {
         return Err(CryptoError::InvalidParams(format!(
@@ -52,11 +54,27 @@ pub fn decode_recovery_key(encoded: &str) -> Result<RecoveryKey, CryptoError> {
         )));
     }
 
-    let bytes = crockford::decode(&clean, KEY_BYTES)?;
+    let bytes = zeroize::Zeroizing::new(crockford::decode(&clean, KEY_BYTES)?);
     let bytes: [u8; KEY_BYTES] = bytes
+        .as_slice()
         .try_into()
         .map_err(|_| CryptoError::InvalidParams("decoded recovery key has wrong length".into()))?;
     Ok(RecoveryKey::from_bytes(bytes))
+}
+
+/// Whether `entered` is the recovery key `expected`, tolerating case,
+/// spaces, dashes and Crockford look-alikes (`O`→`0`, `I`/`L`→`1`). The
+/// comparison is constant-time over the decoded bytes.
+pub fn recovery_key_matches(expected: &RecoveryKey, entered: &str) -> bool {
+    let Ok(candidate) = decode_recovery_key(entered) else {
+        return false;
+    };
+    expected
+        .as_bytes()
+        .iter()
+        .zip(candidate.as_bytes())
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
 }
 
 #[cfg(test)]
@@ -185,5 +203,22 @@ mod tests {
                 prop_assert_eq!(key.as_bytes(), decoded.as_bytes());
             }
         }
+    }
+
+    #[test]
+    fn matching_tolerates_case_separators_and_look_alikes() {
+        let key = RecoveryKey::from_bytes([0x5A; 32]);
+        let shown = encode_recovery_key(&key);
+        assert!(recovery_key_matches(&key, &shown));
+        let sloppy: String = shown
+            .to_lowercase()
+            .replace('-', " ")
+            .replace('0', "o")
+            .replace('1', "l");
+        assert!(recovery_key_matches(&key, &sloppy));
+        assert!(!recovery_key_matches(&key, &shown[..shown.len() - 1]));
+        let other = encode_recovery_key(&RecoveryKey::from_bytes([0x5B; 32]));
+        assert!(!recovery_key_matches(&key, &other));
+        assert!(!recovery_key_matches(&key, ""));
     }
 }

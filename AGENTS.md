@@ -176,9 +176,19 @@ The single `ldgr` scheme builds and runs app-hosted tests on iOS Simulator and m
 - **Floors are iOS 26 / macOS 26** in `build-xcframework.sh`, `bindings/swift/Package.swift` and
   `apps/ios/project.yml`; change them together. The XCFramework has iOS, iOS Simulator and macOS
   slices (arm64 + x86_64); no watchOS.
-- **Vault creation** (`create_vault`) is lock-protected and publishes the header last; vault
-  directories contain `.create.lock` (and, transiently, `.create.pending`, `vault.db.creating`).
-  Backup and export must skip them.
+- **Vault creation** is two steps (R-01): `begin_vault_creation` checks the passphrase policy
+  (`crypto::passphrase`, feature `passphrase`) and derives keys at `Argon2Params::alpha_floor()`
+  in memory; `confirm_vault_creation` writes only after the recovery key is re-entered. A lock
+  discards the pending attempt. Publication is lock-protected and writes the header last; vault
+  directories contain `.create.lock` and `.open.lock` (and, transiently, `.create.pending`,
+  `vault.db.creating`). Backup and export must skip them.
+- **Store safety (R-03):** `open` never creates or empties a store (`open_existing_store`, no
+  `SQLITE_OPEN_CREATE`, initialized schema required) and holds a shared `.open.lock` lease while
+  open; `reset_vault` (explicit, locked, exclusive lease) is the only way to delete a vault.
+  `store_state` is advisory UI. Plaintext `.plaintext.bak` copies are removed only after a keyed
+  open succeeds or by reset. The ADR-013 §4/§5 constants (12 chars, zxcvbn ≥ 3 pinned `=3.1.2`,
+  128 MiB/3/4, Keychain `[.biometryCurrentSet, .or, .devicePasscode]`) are provisional until the
+  ADR is approved and the floor is measured on device.
 
 `ldgr-ffi`'s self-hosted server client is behind the non-default `server-sync` feature (Swift:
 `LDGR_SERVER_SYNC`), so the alpha app doesn't contain it; see `apps/ios/DORMANT.md` to build it.

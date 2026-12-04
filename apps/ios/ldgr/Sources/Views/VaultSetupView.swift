@@ -1,22 +1,31 @@
 import SwiftUI
 import LdgrSwift
 
-/// Vault creation flow: enter password, confirm, create vault, show recovery key.
+/// Vault creation (R-01): name and master password (strength checked in
+/// Rust), then the recovery key — shown once, written down, and confirmed by
+/// re-entry before anything is saved.
 struct VaultSetupView: View {
     @Bindable var appState: AppState
-    @Binding var client: LdgrClient?
+    let client: LdgrClient
 
     @State private var vaultName = ""
     @State private var password = ""
     @State private var confirmPassword = ""
+    @State private var check: PassphraseCheck?
     @State private var isCreating = false
-    @State private var showRecoveryKey = false
-    @State private var recoveryKey = ""
+    @State private var pending: PendingVault?
+    @State private var error: String?
+
+    /// Compared as UTF-8 bytes: the key is derived from the bytes typed, so
+    /// two canonically equivalent strings must not count as a match.
+    private var passwordsMatch: Bool {
+        !password.isEmpty && Array(password.utf8) == Array(confirmPassword.utf8)
+    }
 
     private var canCreate: Bool {
-        !vaultName.isEmpty
-            && password.count >= 8
-            && password == confirmPassword
+        !vaultName.trimmingCharacters(in: .whitespaces).isEmpty
+            && check?.isAcceptable == true
+            && passwordsMatch
             && !isCreating
     }
 
@@ -28,9 +37,10 @@ struct VaultSetupView: View {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 56))
                             .foregroundStyle(.tint)
+                            .accessibilityHidden(true)
                         Text("Create Your Vault")
                             .font(.title2.weight(.bold))
-                        Text("Your financial data is encrypted with AES-256-GCM. Only you can decrypt it.")
+                        Text("Your ledger is encrypted on this device. Only your master password or recovery key can open it — nobody can reset them for you.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -42,83 +52,172 @@ struct VaultSetupView: View {
 
                 Section("Vault Name") {
                     TextField("e.g. Personal Finances", text: $vaultName)
-                        .textContentType(.name)
                         .autocorrectionDisabled()
                 }
 
-                Section("Master Password") {
-                    SecureField("Password (8+ characters)", text: $password)
+                Section {
+                    SecureField("Master password", text: $password)
                         .textContentType(.newPassword)
                     SecureField("Confirm password", text: $confirmPassword)
                         .textContentType(.newPassword)
-
-                    if !password.isEmpty && !confirmPassword.isEmpty && password != confirmPassword {
+                    if let check, !password.isEmpty {
+                        StrengthView(check: check)
+                    }
+                    if !confirmPassword.isEmpty && !passwordsMatch {
                         Label("Passwords don't match", systemImage: "xmark.circle")
                             .foregroundStyle(.red)
                             .font(.caption)
                     }
+                } header: {
+                    Text("Master Password")
+                } footer: {
+                    Text("At least 12 characters and hard to guess. A few unrelated words work well.")
                 }
 
                 Section {
                     Button {
-                        Task { await createVault() }
+                        Task { await begin() }
                     } label: {
                         HStack {
                             Spacer()
                             if isCreating {
-                                ProgressView()
-                                    .padding(.trailing, 4)
-                                Text("Creating…")
+                                ProgressView().padding(.trailing, 4)
+                                Text("Preparing…")
                             } else {
-                                Text("Create Vault")
+                                Text("Continue")
                             }
                             Spacer()
                         }
                     }
                     .disabled(!canCreate)
                 }
+
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
             }
             .navigationTitle("ldgr")
-            .sheet(isPresented: $showRecoveryKey) {
+            .task(id: "\(password)\u{0}\(vaultName)") {
+                // Strength is computed in Rust, off the main actor.
+                guard !password.isEmpty else { return check = nil }
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { return }
+                let (pw, name) = (password, vaultName)
+                let result = await Task.detached { LdgrPassphrase.check(pw, vaultName: name) }.value
+                if !Task.isCancelled { check = result }
+            }
+            .onChange(of: appState.lockEpoch) {
+                // Leaving the app discards a vault being created and what was
+                // typed.
+                password = ""
+                confirmPassword = ""
+                check = nil
+                if pending != nil {
+                    pending = nil
+                    error = "Setup was interrupted when you left the app, so nothing was saved. Start again."
+                }
+            }
+            .sheet(item: $pending) { pending in
                 RecoveryKeyView(
-                    recoveryKey: recoveryKey,
-                    onDismiss: {
-                        showRecoveryKey = false
-                        // A lock requested while the vault was being created
-                        // leaves it locked: go to the unlock screen instead.
-                        if client?.isUnlocked == true {
-                            appState.transitionToUnlocked()
-                        } else {
-                            appState.transitionToLocked()
-                        }
-                    }
+                    recoveryKey: pending.recoveryKey,
+                    onConfirm: { entry in await confirm(pending, entry: entry) },
+                    onCancel: { cancel() }
                 )
                 .interactiveDismissDisabled()
             }
         }
     }
 
-    private func createVault() async {
+    private func begin() async {
+        let epoch = appState.lockEpoch
         isCreating = true
         defer { isCreating = false }
-
+        error = nil
         do {
-            // Re-initialize client in case directory changed
-            let newClient = try LdgrClient(path: appState.vaultPath)
-            client = newClient
-
-            recoveryKey = try await newClient.createVault(password: password, name: vaultName)
-
-            // Offer biometric enrollment
-            if BiometricManager.availableType() != .none {
-                if let key = try? await newClient.exportSessionKey() {
-                    try? KeychainManager.storeSessionKey(key)
-                }
+            let started = try await client.beginVaultCreation(
+                password: password, name: vaultName.trimmingCharacters(in: .whitespaces)
+            )
+            // The app left the foreground meanwhile: never show this key.
+            guard appState.lockEpoch == epoch else {
+                client.cancelVaultCreation()
+                return
             }
-
-            showRecoveryKey = true
+            pending = started
+            // The keys are derived; the password isn't needed on screen.
+            password = ""
+            confirmPassword = ""
+            check = nil
         } catch {
-            appState.setError(error.localizedDescription)
+            self.error = error.localizedDescription
         }
+    }
+
+    /// Returns an error message to show, or `nil` once the vault exists.
+    private func confirm(_ pending: PendingVault, entry: String) async -> String? {
+        let epoch = appState.lockEpoch
+        do {
+            try await client.confirmVaultCreation(pending, recoveryKey: entry)
+        } catch LdgrClientError.invalidInput {
+            return "That doesn't match the recovery key. Check each group and try again."
+        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
+            self.pending = nil
+            error = "Setup was interrupted, so nothing was saved. Start again."
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+        self.pending = nil
+        // The vault exists. Set up device unlock now that its key has opened
+        // it, unless a lock happened meanwhile.
+        if appState.deviceUnlockEnabled, BiometricManager.canAuthenticateOwner(),
+           let key = try? await client.exportSessionKey(),
+           appState.lockEpoch == epoch, appState.deviceUnlockEnabled {
+            try? KeychainManager.storeSessionKey(key)
+        }
+        if appState.lockEpoch == epoch, client.isUnlocked {
+            appState.transitionToUnlocked()
+        } else {
+            // A lock arrived after it was written: it's complete, but locked.
+            appState.apply(.vault)
+        }
+        return nil
+    }
+
+    private func cancel() {
+        client.cancelVaultCreation()
+        pending = nil
+    }
+}
+
+extension PendingVault: Identifiable {
+    public var id: UInt64 { attempt }
+}
+
+/// Password strength from Rust's zxcvbn check, in words as well as a bar.
+private struct StrengthView: View {
+    let check: PassphraseCheck
+
+    private var label: String {
+        if check.isAcceptable { return check.score == 4 ? "Strong" : "Good" }
+        return check.length < 12 ? "Too short" : "Too easy to guess"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                ProgressView(value: Double(check.score), total: 4)
+                    .tint(check.isAcceptable ? .green : .orange)
+                    .accessibilityHidden(true)
+                Text(label).font(.caption.weight(.semibold))
+            }
+            if let warning = check.warning {
+                Text(warning).font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(check.suggestions, id: \.self) {
+                Text($0).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Password strength: \(label)")
     }
 }

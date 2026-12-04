@@ -44,9 +44,7 @@ struct MainTabView: View {
         }
         .environment(\.displayPrecisions, store.displayPrecisions)
         .sheet(isPresented: $showSettings) {
-            NavigationStack {
-                SyncSettingsView(client: client, syncManager: syncManager)
-            }
+            SettingsView(appState: appState, client: client, syncManager: syncManager)
         }
         .task {
             await store.reload(client: client)
@@ -143,8 +141,7 @@ struct MainTabView: View {
 
     private var lockButton: some View {
         Button {
-            client.close()
-            appState.transitionToLocked()
+            appState.lock(client: client)
         } label: {
             Image(systemName: "lock")
         }

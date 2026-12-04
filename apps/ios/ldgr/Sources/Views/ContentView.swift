@@ -8,30 +8,30 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            switch appState.status {
-            case .noVault:
-                VaultSetupView(appState: appState, client: $client)
-
-            case .locked, .unlocking:
-                if let client {
+            if let client {
+                switch appState.status {
+                case .checking:
+                    ProgressView("Opening…")
+                case .noVault:
+                    VaultSetupView(appState: appState, client: client)
+                case .locked, .unlocking:
                     UnlockView(appState: appState, client: client)
-                } else {
-                    ProgressView("Initializing…")
-                }
-
-            case .unlocked:
-                if let client {
+                case .unlocked:
                     #if os(macOS)
                     MacRootView(appState: appState, client: client)
                     #else
                     MainTabView(appState: appState, client: client)
                     #endif
-                } else {
-                    ProgressView("Initializing…")
+                case .unusable(let state):
+                    StoreProblemView(appState: appState, client: client, state: state)
                 }
+            } else {
+                ProgressView("Initializing…")
             }
         }
-        .alert("Error", isPresented: .constant(appState.errorMessage != nil)) {
+        .alert("Error", isPresented: Binding(
+            get: { appState.errorMessage != nil }, set: { if !$0 { appState.errorMessage = nil } }
+        )) {
             Button("OK") { appState.errorMessage = nil }
         } message: {
             Text(appState.errorMessage ?? "")

@@ -24,9 +24,14 @@ goals = []
 # verify the published vault-format test vectors (see docs/security/test-vectors.md).
 # NEVER enable in production builds — it allows caller-supplied nonces/keys.
 test-vectors = []
+# Passphrase strength policy (ADR-013 §4). Off by default so the dormant WASM
+# build doesn't carry the zxcvbn dictionaries; ldgr-ffi enables it.
+passphrase = ["dep:zxcvbn", "dep:unicode-normalization"]
 full = ["core", "sqlite", "sync", "import-export", "market", "loans", "budget", "goals"]
 
 [dependencies]
+zxcvbn = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
 # Crypto
 aes-gcm.workspace = true
 argon2.workspace = true

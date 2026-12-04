@@ -44,6 +44,28 @@ enum BiometricManager {
         return .none
     }
 
+    /// Whether the device can authenticate its owner at all (biometrics, a
+    /// paired Watch, or the device passcode / Mac password) — the condition
+    /// for setting up device unlock, since the Keychain item falls back to
+    /// the passcode.
+    static func canAuthenticateOwner() -> Bool {
+        LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+    }
+
+    /// The unlock button's label: the biometric name, or the passcode.
+    static func unlockLabel(for type: BiometricType) -> String {
+        switch type {
+        case .none:
+            #if os(macOS)
+            return "Use Mac Password"
+            #else
+            return "Use Passcode"
+            #endif
+        default:
+            return label(for: type)
+        }
+    }
+
     /// Human-readable label for the biometric type.
     static func label(for type: BiometricType) -> String {
         switch type {

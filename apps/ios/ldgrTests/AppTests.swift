@@ -3,6 +3,8 @@ import LdgrSwift
 @testable import ldgr
 
 final class AppTests: XCTestCase {
+    static let password = "correct horse battery staple wobbly"
+
     /// N-07: the unsigned test host must not inspect the developer's Documents.
     @MainActor
     func testHostUsesTemporaryVaultDirectory() {
@@ -21,27 +23,30 @@ final class AppTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let state = AppState(vaultDirectory: directory)
-        XCTAssertEqual(state.status, .noVault)
+        XCTAssertEqual(state.status, .checking)
         let client = try LdgrClient(path: state.vaultPath)
         defer { client.close() }
-        state.pendingRecoveryKey = try await client.createVault(
-            password: "app-test-password", name: "App Test"
-        )
+        await state.refreshStoreState(client: client)
+        XCTAssertEqual(state.status, .noVault)
+        _ = try await client.createVault(password: Self.password, name: "App Test")
         state.transitionToUnlocked()
         XCTAssertEqual(state.status, .unlocked)
 
-        await client.closeAndWait()
         state.errorMessage = "Previous error"
-        state.transitionToLocked()
+        let epoch = state.lockEpoch
+        state.lock(client: client)
         XCTAssertEqual(state.status, .locked)
-        XCTAssertNil(state.pendingRecoveryKey)
         XCTAssertNil(state.errorMessage)
+        XCTAssertGreaterThan(state.lockEpoch, epoch)
+        XCTAssertFalse(client.isUnlocked)
 
         let relaunched = AppState(vaultDirectory: directory)
-        XCTAssertEqual(relaunched.status, .locked)
         let reopened = try LdgrClient(path: relaunched.vaultPath)
         defer { reopened.close() }
-        try await reopened.open(password: "app-test-password")
+        await relaunched.refreshStoreState(client: reopened)
+        XCTAssertEqual(relaunched.status, .locked)
+        await client.closeAndWait()
+        try await reopened.unlock(password: Self.password)
         relaunched.transitionToUnlocked()
         let name = try await reopened.vaultName()
         XCTAssertEqual(name, "App Test")
@@ -57,7 +62,7 @@ final class AppTests: XCTestCase {
 
         let client = try LdgrClient(path: directory.path)
         defer { client.close() }
-        _ = try await client.createVault(password: "app-test-password", name: "App Test")
+        _ = try await client.createVault(password: Self.password, name: "App Test")
         _ = try await client.addAccount(
             name: "Assets:AppCiphertextMarker", type: .asset, commodity: "USD"
         )
@@ -104,7 +109,7 @@ final class AppTests: XCTestCase {
     private func ledgerVault() async throws -> (LdgrClient, URL, String) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let client = try LdgrClient(path: directory.path)
-        _ = try await client.createVault(password: "app-test-password", name: "Ledger")
+        _ = try await client.createVault(password: Self.password, name: "Ledger")
         var journal = ""
         for i in 0..<201 {
             let day = 1 + i % 28
@@ -145,7 +150,7 @@ final class AppTests: XCTestCase {
 
         let old = client.session
         await client.closeAndWait()
-        try await client.unlock(password: "app-test-password")
+        try await client.unlock(password: Self.password)
         model.statuses = []
         await model.reload(client: client, session: old)
         XCTAssertTrue(model.rows.isEmpty)
@@ -276,8 +281,130 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(model.prices(of: "EUR").map(\.date), ["2024-02-01", "2024-01-01"])
         let old = client.session
         await client.closeAndWait()
-        try await client.unlock(password: "app-test-password")
+        try await client.unlock(password: Self.password)
         await model.load(client: client, session: old)
         XCTAssertTrue(model.commodities.isEmpty && !model.hasLoaded)
+    }
+
+    // MARK: - Vault lifecycle (#363)
+
+    /// R-03: only an empty folder means "no vault"; anything else the app
+    /// won't open is routed to the explicit reset screen.
+    func testStoreStatesRoute() {
+        let state = AppState(vaultDirectory: FileManager.default.temporaryDirectory)
+        state.apply(.empty)
+        XCTAssertEqual(state.status, .noVault)
+        state.apply(.vault)
+        XCTAssertEqual(state.status, .locked)
+        for problem in [StoreState.legacyPlaintext, .missingStore, .orphanStore, .unsupported] {
+            state.apply(problem)
+            XCTAssertEqual(state.status, .unusable(problem))
+        }
+    }
+
+    /// R-02: lock after inactivity and on return per setting, on a monotonic
+    /// clock; locking invalidates in-flight attempts.
+    func testAutoLockPolicy() {
+        let state = AppState(vaultDirectory: FileManager.default.temporaryDirectory)
+        state.inactivityLimit = .oneMinute
+        state.autoLockInterval = .fiveMinutes
+        let start = ContinuousClock.now
+        state.transitionToUnlocked()
+        state.noteActivity(at: start)
+        XCTAssertFalse(state.shouldLockForInactivity(now: start + .seconds(59)))
+        XCTAssertTrue(state.shouldLockForInactivity(now: start + .seconds(60)))
+        state.noteActivity(at: start + .seconds(50))
+        XCTAssertFalse(state.shouldLockForInactivity(now: start + .seconds(100)))
+
+        XCTAssertFalse(state.didLeaveForeground(at: start + .seconds(100)))
+        state.noteActivity(at: start + .seconds(100))
+        XCTAssertFalse(state.shouldLockOnReturn(now: start + .seconds(140)))
+        XCTAssertFalse(state.didLeaveForeground(at: start + .seconds(140)))
+        XCTAssertTrue(state.shouldLockOnReturn(now: start + .seconds(140 + 300)))
+
+        state.autoLockInterval = .immediate
+        XCTAssertTrue(state.didLeaveForeground())
+        let epoch = state.lockEpoch
+        state.lock(client: nil)
+        XCTAssertEqual(state.status, .locked)
+        XCTAssertNotEqual(state.lockEpoch, epoch)
+        XCTAssertFalse(state.shouldLockForInactivity(now: .now + .seconds(3600)))
+        state.autoLockInterval = .fiveMinutes
+        state.inactivityLimit = .fiveMinutes
+    }
+
+    /// Leaving the app during setup always ends it (a recovery key on screen
+    /// and a vault being created never outlive the app leaving the foreground).
+    func testLeavingDuringSetupCancelsIt() {
+        let state = AppState(vaultDirectory: FileManager.default.temporaryDirectory)
+        state.apply(.empty)
+        state.autoLockInterval = .fifteenMinutes
+        XCTAssertTrue(state.didLeaveForeground())
+        let epoch = state.lockEpoch
+        state.lock(client: nil)
+        XCTAssertEqual(state.status, .noVault)
+        XCTAssertNotEqual(state.lockEpoch, epoch)
+        state.autoLockInterval = .immediate
+    }
+
+    /// An unlock attempt that started before a lock never opens the store.
+    @MainActor
+    func testUnlockStartedBeforeALockStaysClosed() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = try LdgrClient(path: directory.path)
+        defer { client.close() }
+        _ = try await client.createVault(password: Self.password, name: "Ledger")
+        let state = AppState(vaultDirectory: directory)
+        state.apply(.vault)
+        state.lock(client: client)
+        let generation = client.lockGeneration
+        state.lock(client: client)  // e.g. the app left the foreground mid-prompt
+        do {
+            try await client.unlock(password: Self.password, generation: generation)
+            XCTFail("a stale unlock must be cancelled")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        XCTAssertFalse(client.isUnlocked)
+        XCTAssertNil(client.session)
+    }
+
+    /// R-03 upgrade fixture: the summaries earlier builds left in the App
+    /// Group are removed, and only when the container is reachable.
+    func testLegacyCleanupRemovesOnlyKnownSummaries() throws {
+        let suite = "ldgr-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data("{\"netWorth\":\"12345.67\"}".utf8), forKey: "widgetData")
+        defaults.set(true, forKey: "vaultUnlocked")
+        defaults.set("keep", forKey: "unrelated")
+        let container = FileManager.default.temporaryDirectory
+
+        XCTAssertEqual(LegacyCleanup.clean(containerURL: nil, defaults: defaults), .containerUnavailable)
+        XCTAssertNotNil(defaults.object(forKey: "widgetData"), "nothing touched without the container")
+
+        XCTAssertEqual(LegacyCleanup.clean(containerURL: container, defaults: defaults), .cleaned(removedKeys: 2))
+        XCTAssertNil(defaults.object(forKey: "widgetData"))
+        XCTAssertNil(defaults.object(forKey: "vaultUnlocked"))
+        XCTAssertEqual(defaults.string(forKey: "unrelated"), "keep")
+        XCTAssertEqual(LegacyCleanup.clean(containerURL: container, defaults: defaults), .cleaned(removedKeys: 0))
+    }
+
+    /// ADR-013 §5 (provisional): current biometrics or the device passcode.
+    func testDeviceKeyAccessControl() {
+        XCTAssertEqual(
+            KeychainManager.sessionKeyAccessControlFlags,
+            [.biometryCurrentSet, .or, .devicePasscode]
+        )
+    }
+}
+
+extension LdgrClient {
+    /// Test helper: both creation steps, confirming with the shown key.
+    func createVault(password: String, name: String) async throws(LdgrClientError) -> String {
+        let pending = try await beginVaultCreation(password: password, name: name)
+        try await confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
+        return pending.recoveryKey
     }
 }
