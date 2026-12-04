@@ -45,7 +45,7 @@ Unwrapping that from the inside out:
      "id": "<uuidv7>",
      "device_id": "…",
      "lamport_clock": <u64>,
-     "entity_type": "Transaction" | "Account" | "Price" | "Budget" | "Goal",
+     "entity_type": "Transaction" | "Account" | "Price" | "Budget" | "Goal" | "Commodity",
      "entity_id": "<uuid>",
      "operation": "Create" | "Update" | "Delete",
      "payload": [<u8>, …],        // see "Event payloads" below
@@ -143,7 +143,12 @@ defense against out-of-order delivery.
   `decrypt_item` rejects unknown envelope versions.
 - The `EventBatch` / `SyncEvent` / payload shapes are versioned implicitly by the
   enum/struct definitions; additive changes should preserve existing field names.
-- Supported entity types today: **Account** and **Transaction**.
-  `Price`/`Budget`/`Goal` events fail closed with `PipelineError::UnsupportedEntity`
-  (they have no storage module yet — tracked by **#203**) rather than being
-  silently dropped.
+- Supported entity types: **Account**, **Transaction**, **Price** and
+  **Commodity** always; **Budget** and **Goal** only when their crate features
+  are enabled. An entity whose feature is disabled fails closed with
+  `PipelineError::UnsupportedEntity` rather than being silently dropped.
+- A **Commodity** event carries a definition (symbol, optional name, display
+  precision). Its entity id is derived from the symbol
+  (`storage::commodities::commodity_id`), so devices defining the same symbol
+  independently refer to one entity, and concurrent edits surface as a
+  conflict.

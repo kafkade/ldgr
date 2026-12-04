@@ -12,6 +12,8 @@ struct AccountListView: View {
     @State private var collapsed: Set<String> = []
     @State private var sheet: AccountSheet?
     @State private var actionError: String?
+    @State private var showCommodities = false
+    @Environment(\.displayPrecisions) private var precisions
 
     var body: some View {
         List {
@@ -49,6 +51,11 @@ struct AccountListView: View {
                 }
             }
             ToolbarItem(placement: .secondaryAction) {
+                Button("Commodities & Prices", systemImage: "dollarsign.arrow.circlepath") {
+                    showCommodities = true
+                }
+            }
+            ToolbarItem(placement: .secondaryAction) {
                 Toggle(isOn: $tree.showArchived) {
                     Label("Show Archived", systemImage: "archivebox")
                 }
@@ -61,6 +68,9 @@ struct AccountListView: View {
         }
         .sheet(item: $sheet) { sheet in
             AccountSheetContent(sheet: sheet, client: client, store: store)
+        }
+        .navigationDestination(isPresented: $showCommodities) {
+            CommoditiesView(store: store, client: client)
         }
         .alert("Couldn't Change Account", isPresented: Binding(
             get: { actionError != nil }, set: { if !$0 { actionError = nil } }
@@ -177,7 +187,7 @@ struct AccountListView: View {
         var parts = [node.name]
         if node.accountId == nil { parts.append("group") }
         if node.isArchived { parts.append("archived") }
-        parts.append("balance " + BalanceState(node.total, incomplete: node.isIncomplete).spoken)
+        parts.append("balance " + BalanceState(node.total, incomplete: node.isIncomplete).spoken(precisions))
         return parts.joined(separator: ", ")
     }
 
@@ -270,6 +280,7 @@ struct AccountSheetContent: View {
 /// empty balance reads "0" only when it is complete.
 struct BalanceText: View {
     let state: BalanceState
+    @Environment(\.displayPrecisions) private var precisions
 
     init(state: BalanceState) {
         self.state = state
@@ -290,9 +301,9 @@ struct BalanceText: View {
                         .foregroundStyle(partial ? .secondary : .primary)
                 }
                 ForEach(amounts, id: \.self) {
-                    Text($0.display)
+                    Text($0.display(precisions))
                         .monospacedDigit()
-                        .foregroundStyle($0.isNegative ? .red : .primary)
+                        .foregroundStyle($0.isNegative(precisions) ? .red : .primary)
                 }
                 if partial && !amounts.isEmpty {
                     Label("Incomplete", systemImage: "exclamationmark.triangle")
@@ -303,6 +314,6 @@ struct BalanceText: View {
         }
         .multilineTextAlignment(.trailing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(state.spoken)
+        .accessibilityLabel(state.spoken(precisions))
     }
 }

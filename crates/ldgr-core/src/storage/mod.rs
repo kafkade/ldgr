@@ -12,6 +12,8 @@ pub mod accounts;
 #[cfg(all(feature = "sqlite", feature = "budget"))]
 pub mod budgets;
 #[cfg(feature = "sqlite")]
+pub mod commodities;
+#[cfg(feature = "sqlite")]
 pub mod error;
 #[cfg(all(feature = "sqlite", feature = "goals"))]
 pub mod goals;

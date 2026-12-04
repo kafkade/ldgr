@@ -30,8 +30,6 @@
 //! `market` feature. Wiring the `market` module to write observed prices here is
 //! intentionally out of scope.
 
-use std::str::FromStr;
-
 use rusqlite::Connection;
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -271,6 +269,235 @@ pub fn soft_delete_price(conn: &Connection, id: &str) -> Result<(), StorageError
     if rows == 0 {
         return Err(StorageError::NotFound(format!("price '{id}'")));
     }
+    Ok(())
+}
+
+// ── Validated writes for the app (R-11) ──────────────────────────────────────
+
+/// A manual price: both symbols valid ([`super::commodities::validate_symbol`])
+/// and different, and the price positive. Messages carry no values.
+///
+/// # Errors
+///
+/// [`StorageError::InvalidInput`].
+pub fn validate_price(commodity: &str, currency: &str, price: Decimal) -> Result<(), StorageError> {
+    super::commodities::validate_symbol(commodity)?;
+    super::commodities::validate_symbol(currency)?;
+    if commodity == currency {
+        return Err(StorageError::InvalidInput(
+            "a price needs two different commodities".into(),
+        ));
+    }
+    if price <= Decimal::ZERO {
+        return Err(StorageError::InvalidInput(
+            "a price must be positive".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a second active price for the same pair on the same day.
+fn ensure_no_duplicate(
+    conn: &Connection,
+    commodity: &str,
+    currency: &str,
+    date: &str,
+    except_id: Option<&str>,
+) -> Result<(), StorageError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prices WHERE deleted = 0 AND commodity = ?1
+             AND currency = ?2 AND date = ?3 AND id IS NOT ?4)",
+        rusqlite::params![commodity, currency, date, except_id],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Err(StorageError::Conflict(
+            "there's already a price for this pair on this date; edit that one".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn price_event(
+    db_tx: &rusqlite::Transaction<'_>,
+    p: &StoredPrice,
+    operation: &str,
+    ctx: &SyncContext,
+) -> Result<(), StorageError> {
+    let payload = crate::sync::payload::to_bytes(&crate::sync::payload::PricePayload {
+        id: p.id.clone(),
+        commodity: p.commodity.clone(),
+        currency: p.currency.clone(),
+        price: p.price.to_string(),
+        date: p.date.clone(),
+        source: p.source.clone(),
+        created_at: p.created_at.clone(),
+        modified_at: p.modified_at.clone(),
+    })
+    .map_err(|e| StorageError::InvalidInput(format!("failed to serialize price payload: {e}")))?;
+    let version = u32::try_from(p.version)
+        .map_err(|_| StorageError::InvalidInput("price version overflow".into()))?;
+    super::sync::record_event(
+        db_tx,
+        &ctx.device_id,
+        "price",
+        &p.id,
+        operation,
+        &payload,
+        ctx.lamport_clock,
+        version,
+    )?;
+    Ok(())
+}
+
+/// Add a validated price with its sync event, inside the caller's transaction.
+/// The date must already be a civil `YYYY-MM-DD` date. Nothing is written on
+/// error.
+///
+/// # Errors
+///
+/// [`StorageError::InvalidInput`] (see [`validate_price`]) or
+/// [`StorageError::Conflict`] for a duplicate pair and date.
+pub fn create_price_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    input: &NewPrice,
+    ctx: &SyncContext,
+) -> Result<StoredPrice, StorageError> {
+    validate_price(&input.commodity, &input.currency, input.price)?;
+    ensure_no_duplicate(db_tx, &input.commodity, &input.currency, &input.date, None)?;
+    super::commodities::ensure_symbol_row(db_tx, &input.commodity)?;
+    let now = now_iso8601();
+    let stored = StoredPrice {
+        id: Uuid::now_v7().to_string(),
+        commodity: input.commodity.clone(),
+        currency: input.currency.clone(),
+        price: input.price,
+        date: input.date.clone(),
+        source: input.source.clone(),
+        created_at: now.clone(),
+        modified_at: now,
+        version: 1,
+        deleted: false,
+    };
+    db_tx.execute(
+        "INSERT INTO prices
+             (id, commodity, currency, price, date, source, created_at, modified_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            stored.id,
+            stored.commodity,
+            stored.currency,
+            stored.price.to_string(),
+            stored.date,
+            stored.source,
+            stored.created_at,
+            stored.modified_at,
+        ],
+    )?;
+    price_event(db_tx, &stored, "create", ctx)?;
+    Ok(stored)
+}
+
+/// Edit a price in place (optimistic concurrency) with its sync event, inside
+/// the caller's transaction. Nothing is written on error.
+///
+/// # Errors
+///
+/// [`StorageError::NotFound`] if it doesn't exist or was deleted,
+/// [`StorageError::Conflict`] on a version mismatch or a duplicate pair and
+/// date, [`StorageError::InvalidInput`] (see [`validate_price`]).
+pub fn update_price_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    update: &PriceUpdate,
+    ctx: &SyncContext,
+) -> Result<StoredPrice, StorageError> {
+    validate_price(&update.commodity, &update.currency, update.price)?;
+    let current = get_price(db_tx, id, &ListOptions::default())?
+        .ok_or_else(|| StorageError::NotFound("this price was deleted".into()))?;
+    if current.version != update.expected_version {
+        return Err(StorageError::Conflict(
+            "the price was changed elsewhere".into(),
+        ));
+    }
+    ensure_no_duplicate(
+        db_tx,
+        &update.commodity,
+        &update.currency,
+        &update.date,
+        Some(id),
+    )?;
+    super::commodities::ensure_symbol_row(db_tx, &update.commodity)?;
+    let version = current
+        .version
+        .checked_add(1)
+        .ok_or_else(|| StorageError::InvalidInput("price version overflow".into()))?;
+    let stored = StoredPrice {
+        commodity: update.commodity.clone(),
+        currency: update.currency.clone(),
+        price: update.price,
+        date: update.date.clone(),
+        source: update.source.clone(),
+        modified_at: now_iso8601(),
+        version,
+        ..current
+    };
+    db_tx.execute(
+        "UPDATE prices
+         SET commodity = ?1, currency = ?2, price = ?3, date = ?4, source = ?5,
+             modified_at = ?6, version = ?7
+         WHERE id = ?8 AND version = ?9 AND deleted = 0",
+        rusqlite::params![
+            stored.commodity,
+            stored.currency,
+            stored.price.to_string(),
+            stored.date,
+            stored.source,
+            stored.modified_at,
+            stored.version,
+            id,
+            update.expected_version,
+        ],
+    )?;
+    price_event(db_tx, &stored, "update", ctx)?;
+    Ok(stored)
+}
+
+/// Soft-delete a price with its sync event, inside the caller's transaction.
+///
+/// # Errors
+///
+/// [`StorageError::NotFound`] if it doesn't exist or was already deleted.
+pub fn soft_delete_price_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    ctx: &SyncContext,
+) -> Result<(), StorageError> {
+    let current = get_price(db_tx, id, &ListOptions::default())?
+        .ok_or_else(|| StorageError::NotFound("this price was already deleted".into()))?;
+    let version = current
+        .version
+        .checked_add(1)
+        .ok_or_else(|| StorageError::InvalidInput("price version overflow".into()))?;
+    let event_version = u32::try_from(version)
+        .map_err(|_| StorageError::InvalidInput("price version overflow".into()))?;
+    db_tx.execute(
+        "UPDATE prices SET deleted = 1, version = ?1, modified_at = ?2 WHERE id = ?3",
+        rusqlite::params![version, now_iso8601(), id],
+    )?;
+    let payload =
+        crate::sync::payload::to_bytes(&crate::sync::payload::DeletePayload { id: id.to_string() })
+            .map_err(|e| StorageError::InvalidInput(format!("failed to serialize payload: {e}")))?;
+    super::sync::record_event(
+        db_tx,
+        &ctx.device_id,
+        "price",
+        id,
+        "delete",
+        &payload,
+        ctx.lamport_clock,
+        event_version,
+    )?;
     Ok(())
 }
 
@@ -528,13 +755,14 @@ pub fn apply_remote_price(
     payload: &crate::sync::payload::PricePayload,
     version: i64,
 ) -> Result<bool, StorageError> {
-    // Validate the decimal string before touching the table.
-    if Decimal::from_str(&payload.price).is_err() {
-        return Err(StorageError::InvalidInput(format!(
-            "remote price '{}' has invalid price: {}",
-            payload.id, payload.price
-        )));
-    }
+    // Validate exactly (N-08) before touching the table; never echo the value.
+    let price = crate::accounting::quantity::parse_exact(&payload.price).map_err(|_| {
+        StorageError::InvalidInput(format!(
+            "remote price '{}' has an invalid value",
+            payload.id
+        ))
+    })?;
+    validate_price(&payload.commodity, &payload.currency, price)?;
 
     if let Some(local_version) = current_price_version(conn, &payload.id)?
         && local_version >= version
@@ -546,10 +774,7 @@ pub fn apply_remote_price(
     // symbol this device has never seen. Register the bare symbol defensively
     // (idempotent) so the price row's `commodity` foreign key is satisfied;
     // local commodity management can enrich name/format later.
-    conn.execute(
-        "INSERT OR IGNORE INTO commodities (symbol) VALUES (?1)",
-        rusqlite::params![payload.commodity],
-    )?;
+    super::commodities::ensure_symbol_row(conn, &payload.commodity)?;
 
     conn.execute(
         "INSERT INTO prices
@@ -640,9 +865,9 @@ fn row_to_price(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredPrice,
     let version: i64 = row.get(8)?;
     let deleted: bool = row.get::<_, i64>(9)? != 0;
 
-    let Ok(price) = Decimal::from_str(&price_str) else {
+    let Ok(price) = crate::accounting::quantity::parse_exact(&price_str) else {
         return Ok(Err(StorageError::InvalidInput(format!(
-            "price '{id}' has invalid price: {price_str}"
+            "price '{id}' has an invalid stored value"
         ))));
     };
 
@@ -677,6 +902,8 @@ impl<T> OptionalExt<T> for rusqlite::Result<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use super::*;
     use crate::storage::schema::initialize;
 
@@ -1214,5 +1441,158 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    // --- Validated writes (R-11) ---
+
+    mod validated {
+        use super::super::*;
+        use crate::storage::schema::initialize;
+
+        fn setup() -> Connection {
+            let conn = Connection::open_in_memory().unwrap();
+            initialize(&conn).unwrap();
+            conn
+        }
+
+        fn ctx() -> SyncContext {
+            SyncContext {
+                device_id: "d".into(),
+                lamport_clock: 1,
+            }
+        }
+
+        fn new(commodity: &str, currency: &str, price: &str, date: &str) -> NewPrice {
+            NewPrice {
+                commodity: commodity.into(),
+                currency: currency.into(),
+                price: crate::accounting::quantity::parse_exact(price).unwrap(),
+                date: date.into(),
+                source: Some("manual".into()),
+            }
+        }
+
+        fn in_tx<T>(
+            conn: &Connection,
+            f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StorageError>,
+        ) -> Result<T, StorageError> {
+            let tx = conn.unchecked_transaction()?;
+            let out = f(&tx)?;
+            tx.commit()?;
+            Ok(out)
+        }
+
+        fn pending(conn: &Connection) -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM sync_events", [], |r| r.get(0))
+                .unwrap()
+        }
+
+        #[test]
+        fn add_edit_delete_with_events() {
+            let conn = setup();
+            let p = in_tx(&conn, |tx| {
+                create_price_with_sync_in(tx, &new("EUR", "USD", "1.0850", "2024-01-02"), &ctx())
+            })
+            .unwrap();
+            // The commodity is registered but not defined.
+            assert!(
+                crate::storage::commodities::get_commodity(&conn, "EUR")
+                    .unwrap()
+                    .is_none()
+            );
+            let update = |version, price: &str| PriceUpdate {
+                commodity: "EUR".into(),
+                currency: "USD".into(),
+                price: crate::accounting::quantity::parse_exact(price).unwrap(),
+                date: "2024-01-03".into(),
+                source: Some("manual".into()),
+                expected_version: version,
+            };
+            let edited = in_tx(&conn, |tx| {
+                update_price_with_sync_in(tx, &p.id, &update(1, "1.09"), &ctx())
+            })
+            .unwrap();
+            assert_eq!((edited.version, edited.created_at), (2, p.created_at));
+            assert!(matches!(
+                in_tx(&conn, |tx| update_price_with_sync_in(
+                    tx,
+                    &p.id,
+                    &update(1, "2"),
+                    &ctx()
+                )),
+                Err(StorageError::Conflict(_))
+            ));
+            in_tx(&conn, |tx| {
+                soft_delete_price_with_sync_in(tx, &p.id, &ctx())
+            })
+            .unwrap();
+            assert!(matches!(
+                in_tx(&conn, |tx| soft_delete_price_with_sync_in(
+                    tx,
+                    &p.id,
+                    &ctx()
+                )),
+                Err(StorageError::NotFound(_))
+            ));
+            assert!(matches!(
+                in_tx(&conn, |tx| update_price_with_sync_in(
+                    tx,
+                    &p.id,
+                    &update(3, "2"),
+                    &ctx()
+                )),
+                Err(StorageError::NotFound(_))
+            ));
+            assert_eq!(pending(&conn), 3);
+        }
+
+        #[test]
+        fn invalid_or_duplicate_prices_write_nothing() {
+            let conn = setup();
+            in_tx(&conn, |tx| {
+                create_price_with_sync_in(tx, &new("AAPL", "USD", "185.50", "2024-01-02"), &ctx())
+            })
+            .unwrap();
+            for bad in [
+                new("AAPL", "USD", "190", "2024-01-02"),
+                new("AAPL", "AAPL", "1", "2024-01-03"),
+                new("AAPL", "USD", "0", "2024-01-03"),
+                new("AAPL", "USD", "-1", "2024-01-03"),
+                new("1X", "USD", "1", "2024-01-03"),
+            ] {
+                assert!(in_tx(&conn, |tx| create_price_with_sync_in(tx, &bad, &ctx())).is_err());
+            }
+            assert_eq!(pending(&conn), 1);
+            // Another day, or the reverse pair, is fine.
+            in_tx(&conn, |tx| {
+                create_price_with_sync_in(tx, &new("AAPL", "USD", "190", "2024-01-03"), &ctx())
+            })
+            .unwrap();
+            in_tx(&conn, |tx| {
+                create_price_with_sync_in(tx, &new("USD", "AAPL", "0.005", "2024-01-02"), &ctx())
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn remote_prices_must_be_exact() {
+            let conn = setup();
+            let mut payload = crate::sync::payload::PricePayload {
+                id: "p".into(),
+                commodity: "EUR".into(),
+                currency: "USD".into(),
+                price: "1e3".into(),
+                date: "2024-01-01".into(),
+                source: None,
+                created_at: String::new(),
+                modified_at: String::new(),
+            };
+            let err = apply_remote_price(&conn, &payload, 1)
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("1e3"), "{err}");
+            payload.price = "1.10".into();
+            assert!(apply_remote_price(&conn, &payload, 1).unwrap());
+        }
     }
 }

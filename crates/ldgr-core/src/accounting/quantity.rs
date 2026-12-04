@@ -12,6 +12,9 @@ use rust_decimal::Decimal;
 /// The most decimal places a quantity may have (`rust_decimal`'s scale limit).
 pub const MAX_DECIMAL_PLACES: usize = 28;
 
+/// [`MAX_DECIMAL_PLACES`] as a `u32`, for display precisions.
+pub const MAX_DISPLAY_PLACES: u32 = 28;
+
 /// Why a quantity string was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum QuantityError {
@@ -84,6 +87,25 @@ pub fn looks_like_quantity(token: &str) -> bool {
 pub fn checked_exact_add(a: Decimal, b: Decimal) -> Option<Decimal> {
     let sum = a.checked_add(b)?;
     (sum.checked_sub(a)? == b && sum.checked_sub(b)? == a).then_some(sum)
+}
+
+/// Text for showing `q` with exactly `decimal_places` decimals (a commodity's
+/// display precision, release-alpha R-11), rounding half away from zero.
+/// For display only: stored amounts are never rounded.
+pub fn display(q: Decimal, decimal_places: u32) -> String {
+    let places = decimal_places.min(MAX_DISPLAY_PLACES);
+    let rounded =
+        q.round_dp_with_strategy(places, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    let text = if rounded.is_zero() {
+        "0".to_string()
+    } else {
+        rounded.to_string()
+    };
+    let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
+    if places == 0 {
+        return int.to_string();
+    }
+    format!("{int}.{frac:0<width$}", width = places as usize)
 }
 
 #[cfg(test)]
@@ -188,5 +210,22 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn display_rounds_to_the_precision_without_touching_the_value() {
+        let d = |s: &str| parse_exact(s).unwrap();
+        assert_eq!(display(d("5"), 2), "5.00");
+        assert_eq!(display(d("-50.004"), 2), "-50.00");
+        assert_eq!(display(d("0.125"), 2), "0.13");
+        assert_eq!(display(d("-0.125"), 2), "-0.13");
+        assert_eq!(display(d("-0.001"), 2), "0.00");
+        assert_eq!(display(d("1234.5"), 0), "1235");
+        assert_eq!(display(d("0.12345678"), 8), "0.12345678");
+        assert_eq!(
+            display(d("7922816251426433759354395033"), 2),
+            "7922816251426433759354395033.00"
+        );
+        assert_eq!(display(d("1"), 40), format!("1.{}", "0".repeat(28)));
     }
 }

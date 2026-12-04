@@ -237,10 +237,47 @@ final class AppTests: XCTestCase {
     }
 
     func testBalanceStateNeverPassesUnavailableOffAsZero() {
-        XCTAssertEqual(BalanceState([], incomplete: false).spoken, "zero")
-        XCTAssertEqual(BalanceState([], incomplete: true).spoken, "unavailable")
-        XCTAssertEqual(BalanceState(nil, incomplete: false).spoken, "not loaded")
+        XCTAssertEqual(BalanceState([], incomplete: false).spoken(), "zero")
+        XCTAssertEqual(BalanceState([], incomplete: true).spoken(), "unavailable")
+        XCTAssertEqual(BalanceState(nil, incomplete: false).spoken(), "not loaded")
         let usd = CommodityAmount(amount: "-5.00", commodity: "USD")
-        XCTAssertEqual(BalanceState([usd], incomplete: true).spoken, "-5.00 USD, incomplete")
+        XCTAssertEqual(BalanceState([usd], incomplete: true).spoken(), "-5.00 USD, incomplete")
+    }
+
+    // MARK: - Commodities and prices (#371)
+
+    /// R-11: display precision rounds what's shown, never what's stored, and
+    /// commodities without a definition show exactly as stored.
+    func testDisplayPrecisionOnlyChangesWhatIsShown() {
+        let usd = Commodity(symbol: "USD", isDefined: true, name: nil, decimalPlaces: 2, version: 1)
+        let btc = Commodity(symbol: "BTC", isDefined: false, name: nil, decimalPlaces: nil, version: nil)
+        let precisions = DisplayPrecisions([usd, btc])
+        let amount = CommodityAmount(amount: "-0.004", commodity: "USD")
+        XCTAssertEqual(amount.display(precisions), "0.00 USD")
+        XCTAssertFalse(amount.isNegative(precisions))
+        XCTAssertEqual(amount.display, "-0.004 USD")
+        XCTAssertEqual(CommodityAmount(amount: "1.005", commodity: "USD").display(precisions), "1.01 USD")
+        XCTAssertEqual(CommodityAmount(amount: "0.00012345", commodity: "BTC").display(precisions), "0.00012345 BTC")
+        XCTAssertEqual(BalanceState([CommodityAmount(amount: "5", commodity: "USD")], incomplete: false)
+            .spoken(precisions), "5.00 USD")
+    }
+
+    @MainActor
+    func testCommoditiesModelLoadsDefinitionsAndPrices() async throws {
+        let (client, directory, _) = try await ledgerVault()
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        _ = try await client.defineCommodity(symbol: "USD", decimalPlaces: 2)
+        _ = try await client.addPrice(commodity: "EUR", currency: "USD", price: "1.08", date: "2024-01-01")
+        _ = try await client.addPrice(commodity: "EUR", currency: "USD", price: "1.10", date: "2024-02-01")
+        let model = CommoditiesModel()
+        await model.load(client: client, session: client.session)
+        XCTAssertEqual(model.commodities.map(\.symbol), ["EUR", "USD"])
+        XCTAssertEqual(model.latestPrice(of: "EUR")?.price, "1.10")
+        XCTAssertEqual(model.prices(of: "EUR").map(\.date), ["2024-02-01", "2024-01-01"])
+        let old = client.session
+        await client.closeAndWait()
+        try await client.unlock(password: "app-test-password")
+        await model.load(client: client, session: old)
+        XCTAssertTrue(model.commodities.isEmpty && !model.hasLoaded)
     }
 }

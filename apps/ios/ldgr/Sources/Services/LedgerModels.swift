@@ -1,16 +1,49 @@
 import Foundation
+import SwiftUI
 import LdgrSwift
 
 // MARK: - Display helpers
 
-extension CommodityAmount {
-    /// Exact text, e.g. `-50.00 USD` (no commodity: just the number). The
-    /// sign is always written out, so meaning never depends on color (N-10).
-    var display: String {
-        commodity.isEmpty ? amount : "\(amount) \(commodity)"
+/// Display precision (decimal places) per defined commodity symbol (R-11).
+/// Amounts in other commodities show exactly as stored.
+struct DisplayPrecisions: Equatable {
+    var places: [String: UInt32] = [:]
+
+    init(_ commodities: [Commodity] = []) {
+        for c in commodities where c.isDefined {
+            if let p = c.decimalPlaces { places[c.symbol] = p }
+        }
     }
 
-    var isNegative: Bool { amount.hasPrefix("-") }
+    /// The number as shown: rounded to the commodity's precision when it has
+    /// one. Never changes what is stored.
+    func number(_ amount: String, commodity: String) -> String {
+        guard let p = places[commodity], let shown = LdgrAmount.display(amount, decimalPlaces: p) else {
+            return amount
+        }
+        return shown
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var displayPrecisions = DisplayPrecisions()
+}
+
+extension CommodityAmount {
+    /// Text as shown, e.g. `-50.00 USD` (no commodity: just the number). The
+    /// sign is always written out, so meaning never depends on color (N-10).
+    func display(_ precisions: DisplayPrecisions) -> String {
+        let number = precisions.number(amount, commodity: commodity)
+        return commodity.isEmpty ? number : "\(number) \(commodity)"
+    }
+
+    /// Exact stored text, e.g. `-50.004 USD`.
+    var display: String { display(DisplayPrecisions()) }
+
+    /// Negative as shown (an amount that rounds to zero isn't).
+    func isNegative(_ precisions: DisplayPrecisions) -> Bool {
+        precisions.number(amount, commodity: commodity).hasPrefix("-")
+    }
 }
 
 /// How a balance reads: an empty list is zero only when it's complete.
@@ -24,12 +57,12 @@ enum BalanceState: Equatable {
     }
 
     /// Spoken/plain form, e.g. "-5.00 USD, 2 EUR", "zero", "unavailable".
-    var spoken: String {
+    func spoken(_ precisions: DisplayPrecisions = DisplayPrecisions()) -> String {
         switch self {
         case .notLoaded: return "not loaded"
         case .available(let amounts, let partial):
             if amounts.isEmpty { return partial ? "unavailable" : "zero" }
-            let text = amounts.map(\.display).joined(separator: ", ")
+            let text = amounts.map { $0.display(precisions) }.joined(separator: ", ")
             return partial ? "\(text), incomplete" : text
         }
     }

@@ -28,9 +28,11 @@ use ldgr_core::crypto::{
 };
 use ldgr_core::storage::account_tree;
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
+use ldgr_core::storage::commodities;
 use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::journal_import;
 use ldgr_core::storage::opening_balances;
+use ldgr_core::storage::prices;
 use ldgr_core::storage::register;
 use ldgr_core::storage::schema;
 use ldgr_core::storage::sync as sync_storage;
@@ -247,6 +249,27 @@ pub struct FfiAccountNode {
     pub own_incomplete: bool,
     /// The same for the whole subtree (`total`).
     pub incomplete: bool,
+}
+
+/// A commodity symbol in use or defined. `name`, `decimal_places` and
+/// `version` are set only when `defined`.
+pub struct FfiCommodity {
+    pub symbol: String,
+    pub defined: bool,
+    pub name: Option<String>,
+    pub decimal_places: Option<u32>,
+    pub version: Option<u64>,
+}
+
+/// A manual price: one unit of `commodity` costs `price` (exact text) of
+/// `currency` on `date`.
+pub struct FfiPrice {
+    pub id: String,
+    pub version: u64,
+    pub commodity: String,
+    pub currency: String,
+    pub price: String,
+    pub date: String,
 }
 
 pub struct FfiBalanceEntry {
@@ -577,6 +600,15 @@ fn guard<T>(f: impl FnOnce() -> Result<T, LdgrError>) -> Result<T, LdgrError> {
 /// (`-?DIGITS(.DIGITS)?`, at most 28 decimal places, never rounded).
 pub fn normalize_amount(amount: String) -> Result<String, LdgrError> {
     guard(|| quantity::normalize(&amount).map_err(amount_error))
+}
+
+/// Show an exact amount with a commodity's display precision (R-11), rounding
+/// half away from zero. Display only: stored amounts are never rounded.
+pub fn format_amount(amount: String, decimal_places: u32) -> Result<String, LdgrError> {
+    guard(|| {
+        let q = quantity::parse_exact(&amount).map_err(amount_error)?;
+        Ok(quantity::display(q, decimal_places))
+    })
 }
 
 fn amount_error(e: quantity::QuantityError) -> LdgrError {
@@ -1385,6 +1417,158 @@ impl LdgrVault {
         })
     }
 
+    // ── Commodities and prices (R-11) ─────────────────────────────────────────
+
+    /// Every defined commodity plus every symbol used by a posting or price,
+    /// sorted ignoring case.
+    pub fn list_commodities(&self) -> Result<Vec<FfiCommodity>, LdgrError> {
+        self.with_store(|s| {
+            commodities::list_commodities(s.conn)?
+                .into_iter()
+                .map(|c| {
+                    let def = c.definition;
+                    Ok(FfiCommodity {
+                        symbol: c.symbol,
+                        defined: def.is_some(),
+                        name: def.as_ref().and_then(|d| d.name.clone()),
+                        decimal_places: def.as_ref().map(|d| d.decimal_places),
+                        version: def.map(|d| ffi_version(d.version)).transpose()?,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// Define `symbol` with a display precision (0 to 28 decimal places) and
+    /// an optional name. Returns the definition's version. `Conflict` if it's
+    /// already defined.
+    pub fn define_commodity(
+        &self,
+        symbol: String,
+        name: Option<String>,
+        decimal_places: u32,
+    ) -> Result<u64, LdgrError> {
+        self.write(|tx, _| {
+            let ctx = next_sync_context(tx)?;
+            let c = commodities::define_commodity_with_sync_in(
+                tx,
+                &symbol,
+                name.as_deref(),
+                decimal_places,
+                &ctx,
+            )?;
+            ffi_version(c.version)
+        })
+    }
+
+    /// Change a definition's name and precision; `expected_version` must be
+    /// the version last read (else `Conflict`). Returns the new version.
+    pub fn update_commodity(
+        &self,
+        symbol: String,
+        expected_version: u64,
+        name: Option<String>,
+        decimal_places: u32,
+    ) -> Result<u64, LdgrError> {
+        self.write(|tx, _| {
+            let ctx = next_sync_context(tx)?;
+            let c = commodities::update_commodity_with_sync_in(
+                tx,
+                &symbol,
+                expected_version_of(expected_version)?,
+                name.as_deref(),
+                decimal_places,
+                &ctx,
+            )?;
+            ffi_version(c.version)
+        })
+    }
+
+    /// Delete a definition; amounts in the symbol then show as stored.
+    pub fn delete_commodity(&self, symbol: String) -> Result<(), LdgrError> {
+        self.write(|tx, _| {
+            let ctx = next_sync_context(tx)?;
+            Ok(commodities::delete_commodity_with_sync_in(
+                tx, &symbol, &ctx,
+            )?)
+        })
+    }
+
+    /// Manual prices, optionally for one commodity: by commodity, currency,
+    /// then newest date first.
+    pub fn list_prices(&self, commodity: Option<String>) -> Result<Vec<FfiPrice>, LdgrError> {
+        self.with_store(|s| {
+            let mut list = prices::list_prices(s.conn, &prices::ListOptions::default())?;
+            list.retain(|p| commodity.as_ref().is_none_or(|c| &p.commodity == c));
+            list.sort_by(|a, b| {
+                (&a.commodity, &a.currency)
+                    .cmp(&(&b.commodity, &b.currency))
+                    .then_with(|| (&b.date, &b.id).cmp(&(&a.date, &a.id)))
+            });
+            list.into_iter().map(to_ffi_price).collect()
+        })
+    }
+
+    /// Add a manual price. `price` is exact positive decimal text; `date` a
+    /// civil `YYYY-MM-DD` date. `Conflict` if the pair already has a price on
+    /// that date. Returns the price's id.
+    pub fn add_price(
+        &self,
+        commodity: String,
+        currency: String,
+        price: String,
+        date: String,
+    ) -> Result<String, LdgrError> {
+        self.guarded(|| {
+            let input = prices::NewPrice {
+                price: quantity::parse_exact(&price).map_err(amount_error)?,
+                commodity,
+                currency,
+                date: valid_date(date)?,
+                source: Some("manual".to_string()),
+            };
+            self.write(|tx, _| {
+                let ctx = next_sync_context(tx)?;
+                Ok(prices::create_price_with_sync_in(tx, &input, &ctx)?.id)
+            })
+        })
+    }
+
+    /// Edit a price in place; `expected_version` must be the version last read
+    /// (else `Conflict`). Returns the new version.
+    pub fn update_price(
+        &self,
+        id: String,
+        expected_version: u64,
+        commodity: String,
+        currency: String,
+        price: String,
+        date: String,
+    ) -> Result<u64, LdgrError> {
+        self.guarded(|| {
+            let update = prices::PriceUpdate {
+                price: quantity::parse_exact(&price).map_err(amount_error)?,
+                commodity,
+                currency,
+                date: valid_date(date)?,
+                source: Some("manual".to_string()),
+                expected_version: expected_version_of(expected_version)?,
+            };
+            self.write(|tx, _| {
+                let ctx = next_sync_context(tx)?;
+                ffi_version(prices::update_price_with_sync_in(tx, &id, &update, &ctx)?.version)
+            })
+        })
+    }
+
+    /// Delete a price.
+    pub fn delete_price(&self, id: String) -> Result<(), LdgrError> {
+        self.write(|tx, _| {
+            let ctx = next_sync_context(tx)?;
+            Ok(prices::soft_delete_price_with_sync_in(tx, &id, &ctx)?)
+        })
+    }
+
     /// Record opening balances dated `date` as one balanced transaction, with
     /// one offsetting posting per commodity against `equity_account` (an id or
     /// name of an equity account; default `Equity:Opening Balances`, created if
@@ -1873,6 +2057,26 @@ fn register_query(q: FfiRegisterQuery) -> Result<register::RegisterQuery, LdgrEr
         search: q.search,
         offset: q.offset as usize,
         limit: q.limit as usize,
+    })
+}
+
+fn expected_version_of(v: u64) -> Result<i64, LdgrError> {
+    i64::try_from(v).map_err(|_| LdgrError::Conflict("the item was changed elsewhere".to_string()))
+}
+
+fn valid_date(date: String) -> Result<String, LdgrError> {
+    validate_date(&date)?;
+    Ok(date)
+}
+
+fn to_ffi_price(p: prices::StoredPrice) -> Result<FfiPrice, LdgrError> {
+    Ok(FfiPrice {
+        version: ffi_version(p.version)?,
+        id: p.id,
+        commodity: p.commodity,
+        currency: p.currency,
+        price: p.price.to_string(),
+        date: p.date,
     })
 }
 
@@ -3863,6 +4067,156 @@ mod tests {
         assert_eq!((cash.depth, cash.account_type.as_str()), (1, "asset"));
         assert!(cash.incomplete && cash.total.is_empty());
         assert!(tree[0].account_id.is_none() && tree[0].incomplete);
+    }
+
+    #[test]
+    fn commodities_and_prices_round_trip_and_sync() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "x".into(),
+                "cleared".into(),
+                vec![posting(&a, "1.005"), posting(&e, "-1.005")],
+            )
+            .unwrap();
+        let events = || vault.sync_status().unwrap().pending_event_count;
+        let before = events();
+
+        let v = vault
+            .define_commodity("USD".into(), Some("US dollar".into()), 2)
+            .unwrap();
+        assert_eq!(v, 1);
+        assert!(matches!(
+            vault.define_commodity("USD".into(), None, 2),
+            Err(LdgrError::Conflict(_))
+        ));
+        assert_eq!(vault.update_commodity("USD".into(), 1, None, 3).unwrap(), 2);
+        assert!(matches!(
+            vault.update_commodity("USD".into(), 1, None, 3),
+            Err(LdgrError::Conflict(_))
+        ));
+
+        let id = vault
+            .add_price(
+                "EUR".into(),
+                "USD".into(),
+                "1.0850".into(),
+                "2024-02-29".into(),
+            )
+            .unwrap();
+        for (price, date) in [
+            ("1e3", "2024-03-01"),
+            ("1", "2024-02-30"),
+            ("0", "2024-03-01"),
+        ] {
+            assert!(matches!(
+                vault.add_price("EUR".into(), "USD".into(), price.into(), date.into()),
+                Err(LdgrError::InvalidInput(_))
+            ));
+        }
+        assert!(matches!(
+            vault.add_price("EUR".into(), "USD".into(), "1".into(), "2024-02-29".into()),
+            Err(LdgrError::Conflict(_))
+        ));
+        assert_eq!(
+            vault
+                .update_price(
+                    id.clone(),
+                    1,
+                    "EUR".into(),
+                    "USD".into(),
+                    "1.09".into(),
+                    "2024-03-01".into()
+                )
+                .unwrap(),
+            2
+        );
+        let prices = vault.list_prices(Some("EUR".into())).unwrap();
+        assert_eq!(prices.len(), 1);
+        assert_eq!(
+            (prices[0].price.as_str(), prices[0].date.as_str()),
+            ("1.09", "2024-03-01")
+        );
+        assert!(vault.list_prices(Some("USD".into())).unwrap().is_empty());
+
+        let list = vault.list_commodities().unwrap();
+        let summary: Vec<_> = list
+            .iter()
+            .map(|c| (c.symbol.as_str(), c.defined, c.decimal_places))
+            .collect();
+        assert_eq!(summary, [("EUR", false, None), ("USD", true, Some(3))]);
+
+        vault.delete_price(id.clone()).unwrap();
+        assert!(matches!(
+            vault.delete_price(id),
+            Err(LdgrError::NotFound(_))
+        ));
+        vault.delete_commodity("USD".into()).unwrap();
+        // define, update, add price, update price, delete price, delete definition.
+        assert_eq!(events(), before + 6);
+
+        // Stored amounts are untouched by display precision.
+        assert_eq!(format_amount("1.005".into(), 2).unwrap(), "1.01");
+        assert_eq!(format_amount("1.005".into(), 0).unwrap(), "1");
+        assert!(format_amount("1e3".into(), 2).is_err());
+        let t = vault.list_transactions().unwrap().remove(0);
+        assert_eq!(t.postings[0].amount.as_deref(), Some("1.005"));
+    }
+
+    #[test]
+    fn commodity_definitions_and_prices_sync_to_another_device() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let vault_a = vault_with_one_txn(dir_a.path());
+        let dir_b = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            dir_a.path().join("vault.ldgr"),
+            dir_b.path().join("vault.ldgr"),
+        )
+        .unwrap();
+        let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().to_string()).unwrap();
+        vault_b
+            .open_with_session_key_now(vault_a.export_session_key().unwrap())
+            .unwrap();
+        // B defines GBP independently: the same entity id on both devices, so
+        // the concurrent definitions meet as a conflict for review (ADR-003)
+        // rather than as two rows for one symbol.
+        vault_b.define_commodity("GBP".into(), None, 4).unwrap();
+        vault_a.define_commodity("GBP".into(), None, 2).unwrap();
+        vault_a.define_commodity("USD".into(), None, 2).unwrap();
+        vault_a
+            .update_commodity("USD".into(), 1, Some("Dollar".into()), 2)
+            .unwrap();
+        vault_a
+            .add_price(
+                "EUR".into(),
+                "USD".into(),
+                "1.10".into(),
+                "2024-01-02".into(),
+            )
+            .unwrap();
+        let batch = vault_a.export_pending_batch().unwrap().unwrap();
+        let outcome = vault_b.ingest_batch(batch.ciphertext).unwrap();
+        assert_eq!(outcome.conflicts, 1);
+        assert_eq!(
+            vault_b.list_conflicts().unwrap()[0].entity_type,
+            "commodity"
+        );
+
+        let usd = vault_b
+            .list_commodities()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.symbol == "USD")
+            .unwrap();
+        assert_eq!(
+            (usd.decimal_places, usd.name.as_deref()),
+            (Some(2), Some("Dollar"))
+        );
+        let prices = vault_b.list_prices(None).unwrap();
+        assert_eq!(prices.len(), 1);
+        assert_eq!(prices[0].price, "1.10");
     }
 
     // ── #362 review round 2 ────────────────────────────────────────────────────

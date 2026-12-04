@@ -121,6 +121,12 @@ Unsupported features (includes, automated or periodic transactions, lot notation
   yet). Edits are in place via `transactions::update_transaction_with_sync_in` (version CAS,
   posting ids retained). Dates are civil `YYYY-MM-DD` strings; shipped code orders transactions by
   `(date, id)`. `storage::register` documents the register semantics.
+- **Commodities and prices (R-11):** a commodity definition (display precision, name) is a synced
+  entity keyed by its symbol; its id is `storage::commodities::commodity_id(symbol)` and the symbol
+  can't be renamed. Display rounding is `accounting::quantity::display` (FFI `format_amount`) and
+  never changes stored amounts. Prices reference `commodities(symbol)` (foreign keys are enforced),
+  so price writes call `commodities::ensure_symbol_row`; app writes use the validated
+  `prices::*_with_sync_in` functions.
 - **Amounts in text:** `ldgr_core::accounting::quantity` is the one exact grammar
   (`-?DIGITS(.DIGITS)?`, never rounded) for the FFI, the journal parser and stored values; sums
   that must be exact use `checked_exact_add` / `try_compute_balance`.
