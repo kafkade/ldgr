@@ -42,6 +42,7 @@ struct MainTabView: View {
                 iPhoneLayout
             }
         }
+        .environment(\.displayPrecisions, store.displayPrecisions)
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 SyncSettingsView(client: client, syncManager: syncManager)

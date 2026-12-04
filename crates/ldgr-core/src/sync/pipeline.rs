@@ -28,7 +28,7 @@ use crate::crypto::{CryptoError, VaultKey};
 use crate::storage::budgets;
 use crate::storage::error::StorageError;
 use crate::storage::sync as sync_store;
-use crate::storage::{accounts, prices, transactions};
+use crate::storage::{accounts, commodities, prices, transactions};
 
 #[cfg(feature = "goals")]
 use crate::storage::goals;
@@ -482,6 +482,20 @@ fn apply_remote_payload(
                 Ok(budgets::apply_remote_budget_delete(conn, &p.id, version)?)
             }
         },
+        EntityType::Commodity => match operation {
+            Operation::Create | Operation::Update => {
+                let p: super::payload::CommodityPayload = payload::from_bytes(payload)
+                    .map_err(|e| PipelineError::Format(format!("commodity payload: {e}")))?;
+                Ok(commodities::apply_remote_commodity(conn, &p, version)?)
+            }
+            Operation::Delete => {
+                let p: DeletePayload = payload::from_bytes(payload)
+                    .map_err(|e| PipelineError::Format(format!("delete payload: {e}")))?;
+                Ok(commodities::apply_remote_commodity_delete(
+                    conn, &p.id, version,
+                )?)
+            }
+        },
         EntityType::Price => match operation {
             Operation::Create | Operation::Update => {
                 let p: PricePayload = payload::from_bytes(payload)
@@ -516,6 +530,7 @@ fn current_entity_version(
         #[cfg(feature = "budget")]
         EntityType::Budget => budgets::current_budget_version(conn, id)?,
         EntityType::Price => prices::current_price_version(conn, id)?,
+        EntityType::Commodity => commodities::current_commodity_version(conn, id)?,
         #[allow(unreachable_patterns)]
         other => return Err(PipelineError::UnsupportedEntity(other.as_str().to_string())),
     };

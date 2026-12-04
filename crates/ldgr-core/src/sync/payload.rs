@@ -136,6 +136,20 @@ pub struct PricePayload {
     pub modified_at: String,
 }
 
+/// Full state of a commodity definition, carried by `Create`/`Update`
+/// commodity events. The id is derived from the symbol
+/// ([`crate::storage::commodities::commodity_id`]), so devices that define the
+/// same symbol independently agree on the entity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommodityPayload {
+    pub id: String,
+    pub symbol: String,
+    pub name: Option<String>,
+    pub decimal_places: u32,
+    pub created_at: String,
+    pub modified_at: String,
+}
+
 /// Payload for a `Delete` event — only the entity id is needed for a soft delete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletePayload {

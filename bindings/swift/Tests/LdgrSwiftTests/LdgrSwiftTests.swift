@@ -438,6 +438,39 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertTrue(accounts.isEmpty)
     }
 
+    func testCommoditiesAndPrices() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let version = try await client.defineCommodity(symbol: "USD", name: "US dollar", decimalPlaces: 2)
+        XCTAssertEqual(version, 1)
+        let id = try await client.addPrice(commodity: "EUR", currency: "USD", price: "1.0850", date: "2024-01-02")
+        do {
+            _ = try await client.addPrice(commodity: "EUR", currency: "USD", price: "1.09", date: "2024-01-02")
+            XCTFail("one price per pair and day")
+        } catch {
+            guard case .conflict = error else { return XCTFail("\(error)") }
+        }
+        _ = try await client.updatePrice(
+            id: id, expectedVersion: 1, commodity: "EUR", currency: "USD", price: "1.09", date: "2024-01-03"
+        )
+        let prices = try await client.listPrices(commodity: "EUR")
+        XCTAssertEqual(prices.map(\.price), ["1.09"])
+        let commodities = try await client.listCommodities()
+        XCTAssertEqual(commodities.map(\.symbol), ["EUR", "USD"])
+        XCTAssertEqual(commodities.last?.decimalPlaces, 2)
+        XCTAssertFalse(commodities[0].isDefined)
+        let snapshot = try await client.snapshot()
+        XCTAssertEqual(snapshot.commodities.count, 2)
+        try await client.deletePrice(id: id)
+        let none = try await client.listPrices()
+        XCTAssertTrue(none.isEmpty)
+
+        XCTAssertEqual(LdgrAmount.display("1.005", decimalPlaces: 2), "1.01")
+        XCTAssertEqual(LdgrAmount.display("-3", decimalPlaces: 2), "-3.00")
+        XCTAssertNil(LdgrAmount.display("1e3", decimalPlaces: 2))
+        XCTAssertFalse("\(prices) \(commodities)".contains("1.09") || "\(commodities)".contains("USD"))
+    }
+
     func testRegisterPagesWithRunningBalances() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }

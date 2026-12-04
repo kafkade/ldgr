@@ -12,6 +12,8 @@ pub enum EntityType {
     Price,
     Budget,
     Goal,
+    /// A commodity definition (display precision and name; R-11).
+    Commodity,
 }
 
 impl EntityType {
@@ -22,6 +24,7 @@ impl EntityType {
             Self::Price => "price",
             Self::Budget => "budget",
             Self::Goal => "goal",
+            Self::Commodity => "commodity",
         }
     }
 
@@ -34,6 +37,7 @@ impl EntityType {
             "price" => Some(Self::Price),
             "budget" => Some(Self::Budget),
             "goal" => Some(Self::Goal),
+            "commodity" => Some(Self::Commodity),
             _ => None,
         }
     }

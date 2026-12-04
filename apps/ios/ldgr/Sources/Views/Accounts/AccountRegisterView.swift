@@ -15,6 +15,7 @@ struct AccountRegisterView: View {
     @State private var sheet: AccountSheet?
     @State private var message: String?
     @State private var hasQueried = false
+    @Environment(\.displayPrecisions) private var precisions
     #if os(macOS)
     @State private var selection: Set<String> = []
     #endif
@@ -239,9 +240,10 @@ struct AccountRegisterView: View {
     @ViewBuilder
     private func amountText(_ row: RegisterRow) -> some View {
         if let amount = row.amount {
-            Text(row.amountInferred ? "\(amount.display) (inferred)" : amount.display)
+            let shown = amount.display(precisions)
+            Text(row.amountInferred ? "\(shown) (inferred)" : shown)
                 .monospacedDigit()
-                .foregroundStyle(amount.isNegative ? .red : .primary)
+                .foregroundStyle(amount.isNegative(precisions) ? .red : .primary)
         } else {
             Text("Amount unknown").foregroundStyle(.orange)
         }
@@ -250,9 +252,9 @@ struct AccountRegisterView: View {
     private func rowLabel(_ row: RegisterRow) -> String {
         var parts = [row.date, row.description, row.status.label]
         if model.includeSubaccounts { parts.append(accountName(row.accountId)) }
-        parts.append(row.amount.map { "amount \($0.display)" + (row.amountInferred ? ", inferred" : "") }
+        parts.append(row.amount.map { "amount \($0.display(precisions))" + (row.amountInferred ? ", inferred" : "") }
             ?? "amount unknown")
-        parts.append("balance " + BalanceState(row.runningBalance, incomplete: row.balanceIncomplete).spoken)
+        parts.append("balance " + BalanceState(row.runningBalance, incomplete: row.balanceIncomplete).spoken(precisions))
         return parts.joined(separator: ", ")
     }
 

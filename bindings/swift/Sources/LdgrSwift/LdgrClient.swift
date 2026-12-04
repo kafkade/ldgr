@@ -124,6 +124,8 @@ public final class SyncTicket: Sendable {
 public struct LedgerSnapshot: Sendable {
     public let vaultName: String
     public let accounts: [Account]
+    /// Defined and used commodity symbols (display precisions).
+    public let commodities: [Commodity]
     public let transactions: [Transaction]
     /// Empty when ``balanceError`` is set.
     public let balances: [BalanceEntry]
@@ -420,6 +422,58 @@ public enum LdgrAmount {
     public static func normalize(_ text: String) throws(LdgrClientError) -> String {
         try bridged { try normalizeAmount(amount: text) }
     }
+
+    /// Show exact amount text with `decimalPlaces` decimals (a commodity's
+    /// display precision), rounding half away from zero. Display only: the
+    /// stored amount is unchanged. `nil` if `amount` isn't exact decimal text.
+    public static func display(_ amount: String, decimalPlaces: UInt32) -> String? {
+        try? formatAmount(amount: amount, decimalPlaces: decimalPlaces)
+    }
+}
+
+/// A commodity symbol in use or defined (R-11).
+public struct Commodity: Sendable, Identifiable, Equatable {
+    public var id: String { symbol }
+    public let symbol: String
+    /// Defined commodities have a display precision and may have a name;
+    /// amounts in an undefined one show as stored.
+    public let isDefined: Bool
+    public let name: String?
+    public let decimalPlaces: UInt32?
+    /// Pass to ``LdgrClient/updateCommodity(symbol:expectedVersion:name:decimalPlaces:session:)``.
+    public let version: UInt64?
+    public init(symbol: String, isDefined: Bool, name: String?, decimalPlaces: UInt32?, version: UInt64?) {
+        self.symbol = symbol
+        self.isDefined = isDefined
+        self.name = name
+        self.decimalPlaces = decimalPlaces
+        self.version = version
+    }
+}
+
+/// A manual price: one unit of ``commodity`` costs ``price`` of ``currency``
+/// on ``date``.
+public struct Price: Sendable, Identifiable, Equatable {
+    public let id: String
+    public let version: UInt64
+    public let commodity: String
+    public let currency: String
+    /// Exact decimal text.
+    public let price: String
+    /// Civil `YYYY-MM-DD` date.
+    public let date: String
+}
+
+extension Commodity: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "Commodity(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension Price: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "Price(\(id))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["id": id]) }
 }
 
 // MARK: - LdgrClient
@@ -735,6 +789,94 @@ public actor LdgrClient {
     /// `equityAccount` (an equity account's id or name; default
     /// `Equity:Opening Balances`, created if missing). Returns the transaction
     /// ID. All or nothing.
+    // MARK: Commodities and prices
+
+    /// Defined commodities plus every symbol used by a posting or price.
+    public nonisolated func listCommodities(session: UInt64? = nil) async throws(LdgrClientError) -> [Commodity] {
+        try await submit(session: session, Self.commodities)
+    }
+
+    /// Define a commodity with a display precision (0–28 decimal places).
+    /// Returns its version. Throws ``LdgrClientError/conflict(_:)`` if it's
+    /// already defined.
+    public nonisolated func defineCommodity(
+        symbol: String, name: String? = nil, decimalPlaces: UInt32, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> UInt64 {
+        try await submit(session: session) {
+            try $0.defineCommodity(symbol: symbol, name: name, decimalPlaces: decimalPlaces)
+        }
+    }
+
+    /// Change a definition's name and precision; `expectedVersion` is the
+    /// version you read. Returns the new version.
+    public nonisolated func updateCommodity(
+        symbol: String, expectedVersion: UInt64, name: String?, decimalPlaces: UInt32,
+        session: UInt64? = nil
+    ) async throws(LdgrClientError) -> UInt64 {
+        try await submit(session: session) {
+            try $0.updateCommodity(
+                symbol: symbol, expectedVersion: expectedVersion, name: name, decimalPlaces: decimalPlaces
+            )
+        }
+    }
+
+    /// Delete a definition; amounts in the symbol then show as stored.
+    public nonisolated func deleteCommodity(symbol: String, session: UInt64? = nil) async throws(LdgrClientError) {
+        try await submit(session: session) { try $0.deleteCommodity(symbol: symbol) }
+    }
+
+    /// Manual prices (optionally for one commodity), newest first per pair.
+    public nonisolated func listPrices(
+        commodity: String? = nil, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> [Price] {
+        try await submit(session: session) { vault in
+            try vault.listPrices(commodity: commodity).map(Self.price)
+        }
+    }
+
+    /// Add a manual price. `price` is exact positive decimal text and `date` a
+    /// civil `YYYY-MM-DD` date. Throws ``LdgrClientError/conflict(_:)`` if the
+    /// pair already has a price that day. Returns its id.
+    public nonisolated func addPrice(
+        commodity: String, currency: String, price: String, date: String, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> String {
+        try await submit(session: session) {
+            try $0.addPrice(commodity: commodity, currency: currency, price: price, date: date)
+        }
+    }
+
+    /// Edit a price in place; `expectedVersion` is the version you read.
+    /// Returns the new version.
+    public nonisolated func updatePrice(
+        id: String, expectedVersion: UInt64, commodity: String, currency: String, price: String,
+        date: String, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> UInt64 {
+        try await submit(session: session) {
+            try $0.updatePrice(
+                id: id, expectedVersion: expectedVersion, commodity: commodity, currency: currency,
+                price: price, date: date
+            )
+        }
+    }
+
+    /// Delete a price.
+    public nonisolated func deletePrice(id: String, session: UInt64? = nil) async throws(LdgrClientError) {
+        try await submit(session: session) { try $0.deletePrice(id: id) }
+    }
+
+    @Sendable private static func commodities(_ vault: LdgrVault) throws -> [Commodity] {
+        try vault.listCommodities().map {
+            Commodity(
+                symbol: $0.symbol, isDefined: $0.defined, name: $0.name,
+                decimalPlaces: $0.decimalPlaces, version: $0.version
+            )
+        }
+    }
+
+    private static func price(_ p: FfiPrice) -> Price {
+        Price(id: p.id, version: p.version, commodity: p.commodity, currency: p.currency, price: p.price, date: p.date)
+    }
+
     public nonisolated func addOpeningBalances(
         date: String,
         balances: [OpeningBalance],
@@ -885,6 +1027,7 @@ public actor LdgrClient {
             return LedgerSnapshot(
                 vaultName: try vault.vaultName(),
                 accounts: try Self.accounts(vault, includeArchived: true),
+                commodities: try Self.commodities(vault),
                 transactions: try Self.transactions(vault),
                 balances: balances,
                 balanceError: balanceError

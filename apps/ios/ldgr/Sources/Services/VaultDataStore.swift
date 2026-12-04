@@ -9,6 +9,9 @@ import LdgrSwift
 @Observable
 final class VaultDataStore {
     private(set) var accounts: [Account] = []
+    /// Defined and used commodities; drives display precision.
+    private(set) var commodities: [Commodity] = []
+    private(set) var displayPrecisions = DisplayPrecisions()
     private(set) var transactions: [Transaction] = []
     private(set) var balances: [BalanceEntry] = []
     private(set) var vaultName: String = ""
@@ -39,6 +42,8 @@ final class VaultDataStore {
             guard session != nil, client.session == session else { return }
             vaultName = snapshot.vaultName
             accounts = snapshot.accounts
+            commodities = snapshot.commodities
+            displayPrecisions = DisplayPrecisions(snapshot.commodities)
             transactions = snapshot.transactions
             balances = snapshot.balances
             // Balances that can't be totalled don't hide accounts or transactions.

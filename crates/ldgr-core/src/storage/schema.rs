@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use super::error::StorageError;
 
 /// Current schema version (incremented with each migration).
-const CURRENT_VERSION: u32 = 7;
+const CURRENT_VERSION: u32 = 8;
 
 /// Initialize the database schema, running any pending migrations.
 ///
@@ -83,6 +83,7 @@ fn run_migration(conn: &Connection, version: u32) -> Result<(), StorageError> {
         5 => migrate_v5(conn),
         6 => migrate_v6(conn),
         7 => migrate_v7(conn),
+        8 => migrate_v8(conn),
         _ => Err(StorageError::Database(rusqlite::Error::QueryReturnedNoRows)),
     }
 }
@@ -353,6 +354,36 @@ fn migrate_v6(conn: &Connection) -> Result<(), StorageError> {
 /// postings.
 fn migrate_v7(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch("ALTER TABLE accounts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;")?;
+    Ok(())
+}
+
+/// Migration v8: commodity definitions become versioned, soft-deleted, synced
+/// vault entities (R-11). The symbol stays the primary key; `id` is derived from
+/// it. Rows that existed before were bare symbols registered implicitly (no
+/// user definition), so they start out deleted (undefined) and can be defined
+/// again.
+fn migrate_v8(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(
+        "
+        ALTER TABLE commodities ADD COLUMN id TEXT;
+        ALTER TABLE commodities ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+        ALTER TABLE commodities ADD COLUMN modified_at TEXT NOT NULL DEFAULT '';
+        ALTER TABLE commodities ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE commodities ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+        UPDATE commodities SET deleted = 1;
+        ",
+    )?;
+    let symbols: Vec<String> = conn
+        .prepare("SELECT symbol FROM commodities")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for symbol in symbols {
+        conn.execute(
+            "UPDATE commodities SET id = ?1 WHERE symbol = ?2",
+            rusqlite::params![super::commodities::commodity_id(&symbol), symbol],
+        )?;
+    }
+    conn.execute_batch("CREATE UNIQUE INDEX idx_commodities_id ON commodities(id);")?;
     Ok(())
 }
 
@@ -652,6 +683,45 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v8_upgrades_from_v7() {
+        let conn = memory_db();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")
+            .unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        for v in 1..=7 {
+            run_migration(&tx, v).unwrap();
+        }
+        tx.execute("INSERT INTO schema_version (version) VALUES (7)", [])
+            .unwrap();
+        tx.execute("INSERT INTO commodities (symbol) VALUES ('DOGE')", [])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO prices (id, commodity, currency, price, date, created_at)
+             VALUES ('p1', 'DOGE', 'USD', '0.08', '2024-01-15', '2024-01-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        initialize(&conn).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), CURRENT_VERSION);
+        let (id, deleted): (String, i64) = conn
+            .query_row(
+                "SELECT id, deleted FROM commodities WHERE symbol = 'DOGE'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        // The bare symbol keeps the price's reference but isn't a definition.
+        assert_eq!(id, crate::storage::commodities::commodity_id("DOGE"));
+        assert_eq!(deleted, 1);
+        let price: String = conn
+            .query_row("SELECT price FROM prices WHERE id = 'p1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(price, "0.08");
+    }
+
+    #[test]
     fn empty_db_has_version_zero() {
         let conn = memory_db();
         conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")
@@ -687,6 +757,7 @@ mod tests {
             "idx_goals_deleted",
             "idx_budgets_deleted",
             "idx_budget_allocations_budget",
+            "idx_commodities_id",
         ] {
             assert!(
                 indexes.contains(&expected.to_string()),

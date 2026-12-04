@@ -1,6 +1,9 @@
 namespace ldgr {
     [Throws=LdgrError]
     string normalize_amount(string amount);
+
+    [Throws=LdgrError]
+    string format_amount(string amount, u32 decimal_places);
 };
 
 [Error]
@@ -108,6 +111,23 @@ dictionary FfiAccountNode {
     sequence<FfiAmount> total;
     boolean own_incomplete;
     boolean incomplete;
+};
+
+dictionary FfiCommodity {
+    string symbol;
+    boolean defined;
+    string? name;
+    u32? decimal_places;
+    u64? version;
+};
+
+dictionary FfiPrice {
+    string id;
+    u64 version;
+    string commodity;
+    string currency;
+    string price;
+    string date;
 };
 
 dictionary FfiBalanceEntry {
@@ -222,6 +242,30 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     void unarchive_account(string id);
+
+    [Throws=LdgrError]
+    sequence<FfiCommodity> list_commodities();
+
+    [Throws=LdgrError]
+    u64 define_commodity(string symbol, string? name, u32 decimal_places);
+
+    [Throws=LdgrError]
+    u64 update_commodity(string symbol, u64 expected_version, string? name, u32 decimal_places);
+
+    [Throws=LdgrError]
+    void delete_commodity(string symbol);
+
+    [Throws=LdgrError]
+    sequence<FfiPrice> list_prices(string? commodity);
+
+    [Throws=LdgrError]
+    string add_price(string commodity, string currency, string price, string date);
+
+    [Throws=LdgrError]
+    u64 update_price(string id, u64 expected_version, string commodity, string currency, string price, string date);
+
+    [Throws=LdgrError]
+    void delete_price(string id);
 
     [Throws=LdgrError]
     string add_opening_balances(string date, sequence<FfiOpeningBalance> balances, string? equity_account);
