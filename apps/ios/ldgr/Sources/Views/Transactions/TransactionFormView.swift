@@ -88,7 +88,8 @@ struct TransactionFormView: View {
             ForEach($postingRows) { $row in
                 PostingRowView(
                     row: $row,
-                    accounts: store.accounts
+                    // Archived accounts refuse new postings, so they aren't offered.
+                    accounts: store.activeAccounts
                 )
             }
             .onDelete { indices in

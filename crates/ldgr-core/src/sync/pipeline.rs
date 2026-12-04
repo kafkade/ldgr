@@ -1185,6 +1185,7 @@ mod tests {
             note: None,
             created_at: "2024-01-15T00:00:00Z".into(),
             modified_at: "2024-01-15T00:00:00Z".into(),
+            archived: false,
         })
         .unwrap();
         SyncEvent {
@@ -1284,6 +1285,7 @@ mod tests {
             note: None,
             created_at: "2024-01-15T00:00:00Z".into(),
             modified_at: "2024-01-15T00:00:00Z".into(),
+            archived: false,
         })
         .unwrap()
     }

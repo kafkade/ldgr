@@ -80,9 +80,15 @@ final class VaultDataStore {
             .sorted { $0.commodity < $1.commodity }
     }
 
-    /// Accounts grouped by type.
+    /// Accounts that aren't archived (archived ones stay in ``accounts`` so
+    /// history can show their names).
+    var activeAccounts: [Account] {
+        accounts.filter { !$0.isArchived }
+    }
+
+    /// Active accounts grouped by type.
     var accountsByType: [(type: AccountKind, accounts: [Account])] {
-        let grouped = Dictionary(grouping: accounts) { $0.type }
+        let grouped = Dictionary(grouping: activeAccounts) { $0.type }
         let order: [AccountKind] = [.asset, .liability, .income, .expense, .equity]
         return order.compactMap { kind in
             guard let accts = grouped[kind], !accts.isEmpty else { return nil }

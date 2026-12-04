@@ -37,9 +37,10 @@ has an equal credit, and the books always balance.
 | Night | `#1C1B1A` | Dark tile; wordmark on light backgrounds. |
 | Paper | `#FFFCF0` | Equals on navy; light background; wordmark on dark. |
 
-Paper on navy is 11 : 1, the boldest of the four kafkade apps. The bright dot on navy is
+Paper on navy is 11 : 1, the boldest of the kafkade apps. The bright dot on navy is
 2.6 : 1, about the same as brega's dot on yellow (2.7 : 1), so it needs no ring. Figures
-come from `tools/contrast.py` in [kafkade/brand](https://github.com/kafkade/brand).
+come from `tools/contrast.py`; every app's tile colour and measured contrast are in the
+[colour registry](https://github.com/kafkade/brand/blob/main/docs/colour-registry.md).
 
 ## Typography
 

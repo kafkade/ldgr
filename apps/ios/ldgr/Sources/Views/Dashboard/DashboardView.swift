@@ -95,7 +95,7 @@ struct DashboardView: View {
             HStack {
                 StatCard(
                     title: "Accounts",
-                    value: "\(store.accounts.count)",
+                    value: "\(store.activeAccounts.count)",
                     icon: "building.columns",
                     color: .blue
                 )

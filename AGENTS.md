@@ -111,6 +111,10 @@ Unsupported features (includes, automated or periodic transactions, lot notation
   the lock generation read before queueing. Every exported Rust entry point runs inside the
   panic guard in `crates/ldgr-ffi/src/lib.rs` (typed `Internal` error, store closed, redacted
   panic hook); keep it that way for new exports, and keep `panic = "unwind"`.
+- **Account rules (R-04):** names follow `storage::accounts::validate_account_name` (five roots
+  matching the type, hledger-safe segments) and `ensure_account_name_free` (no case-insensitive
+  duplicate among active accounts, archived included). Archived accounts refuse new local postings
+  (`transactions::ensure_postable`) but keep history; the sync apply path doesn't enforce it.
 - **Amounts in text:** `ldgr_core::accounting::quantity` is the one exact grammar
   (`-?DIGITS(.DIGITS)?`, never rounded) for the FFI, the journal parser and stored values; sums
   that must be exact use `checked_exact_add` / `try_compute_balance`.

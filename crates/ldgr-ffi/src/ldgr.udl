@@ -22,6 +22,13 @@ dictionary FfiAccount {
     string name;
     string account_type;
     string? commodity;
+    boolean archived;
+};
+
+dictionary FfiOpeningBalance {
+    string account_id;
+    string amount;
+    string? commodity;
 };
 
 dictionary FfiKdfParams {
@@ -151,7 +158,19 @@ interface LdgrVault {
     string add_account(string name, string account_type, string? commodity);
 
     [Throws=LdgrError]
-    sequence<FfiAccount> list_accounts();
+    sequence<FfiAccount> list_accounts(boolean include_archived);
+
+    [Throws=LdgrError]
+    void rename_account(string id, string new_name);
+
+    [Throws=LdgrError]
+    void archive_account(string id);
+
+    [Throws=LdgrError]
+    void unarchive_account(string id);
+
+    [Throws=LdgrError]
+    string add_opening_balances(string date, sequence<FfiOpeningBalance> balances, string? equity_account);
 
     [Throws=LdgrError]
     string add_transaction(string date, string description, string status, sequence<FfiNewPosting> postings);
