@@ -60,6 +60,8 @@ pub struct Account {
     pub modified_at: String,
     pub version: i64,
     pub deleted: bool,
+    /// Archived (R-04): hidden and refuses new postings; history is kept.
+    pub archived: bool,
 }
 
 /// Input for creating a new account.
@@ -140,6 +142,7 @@ pub fn create_account(conn: &Connection, input: &NewAccount) -> Result<Account, 
         modified_at: now,
         version: 1,
         deleted: false,
+        archived: false,
     })
 }
 
@@ -152,10 +155,10 @@ pub fn get_account(
     opts: &ListOptions,
 ) -> Result<Option<Account>, StorageError> {
     let sql = if opts.include_deleted {
-        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted
+        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted, archived
          FROM accounts WHERE id = ?1"
     } else {
-        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted
+        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted, archived
          FROM accounts WHERE id = ?1 AND deleted = 0"
     };
 
@@ -169,7 +172,7 @@ pub fn get_account(
 /// Only searches active (non-deleted) accounts.
 pub fn get_account_by_name(conn: &Connection, name: &str) -> Result<Option<Account>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted
+        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted, archived
          FROM accounts WHERE name = ?1 AND deleted = 0",
     )?;
     let result = stmt.query_row([name], row_to_account).optional()?;
@@ -179,10 +182,10 @@ pub fn get_account_by_name(conn: &Connection, name: &str) -> Result<Option<Accou
 /// List all accounts.
 pub fn list_accounts(conn: &Connection, opts: &ListOptions) -> Result<Vec<Account>, StorageError> {
     let sql = if opts.include_deleted {
-        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted
+        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted, archived
          FROM accounts ORDER BY name"
     } else {
-        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted
+        "SELECT id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted, archived
          FROM accounts WHERE deleted = 0 ORDER BY name"
     };
 
@@ -210,6 +213,14 @@ pub fn update_account(
 ) -> Result<Account, StorageError> {
     let now = now_iso8601();
     let new_version = update.expected_version + 1;
+
+    // Updates keep the archived flag; archiving has its own operation.
+    let archived = conn
+        .query_row("SELECT archived FROM accounts WHERE id = ?1", [id], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()?
+        .is_some_and(|v| v != 0);
 
     let rows = conn
         .execute(
@@ -259,6 +270,7 @@ pub fn update_account(
         modified_at: now,
         version: new_version,
         deleted: false,
+        archived,
     })
 }
 
@@ -343,6 +355,7 @@ pub fn create_account_with_sync_in(
         note: input.note.clone(),
         created_at: now.clone(),
         modified_at: now.clone(),
+        archived: false,
     })
     .map_err(|e| StorageError::InvalidInput(format!("failed to serialize account payload: {e}")))?;
 
@@ -368,6 +381,7 @@ pub fn create_account_with_sync_in(
         modified_at: now,
         version: 1,
         deleted: false,
+        archived: false,
     })
 }
 
@@ -446,11 +460,11 @@ pub fn update_account_with_sync(
 
     // Preserve the original creation timestamp so the emitted payload (and any
     // remote upsert it drives) keeps `created_at` stable across the update.
-    let created_at: String = db_tx
+    let (created_at, archived): (String, bool) = db_tx
         .query_row(
-            "SELECT created_at FROM accounts WHERE id = ?1 AND deleted = 0",
+            "SELECT created_at, archived FROM accounts WHERE id = ?1 AND deleted = 0",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
         )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => {
@@ -505,6 +519,7 @@ pub fn update_account_with_sync(
         note: update.note.clone(),
         created_at: created_at.clone(),
         modified_at: now.clone(),
+        archived,
     })
     .map_err(|e| StorageError::InvalidInput(format!("failed to serialize account payload: {e}")))?;
 
@@ -535,7 +550,212 @@ pub fn update_account_with_sync(
         modified_at: now,
         version: new_version,
         deleted: false,
+        archived,
     })
+}
+
+// ── Account lifecycle rules (release-alpha R-04) ─────────────────────────────
+
+/// The five root accounts, each tied to one account type.
+pub const ROOT_ACCOUNTS: [(&str, AccountType); 5] = [
+    ("Assets", AccountType::Asset),
+    ("Liabilities", AccountType::Liability),
+    ("Equity", AccountType::Equity),
+    ("Income", AccountType::Income),
+    ("Expenses", AccountType::Expense),
+];
+
+/// Check a full account name for the alpha hierarchy (R-04):
+///
+/// - colon-separated segments, none empty, none with leading or trailing
+///   whitespace, a tab, two consecutive spaces (hledger's account/amount
+///   separator) or `;` (a journal comment), so the name survives export;
+/// - the first segment is one of [`ROOT_ACCOUNTS`] and matches `account_type`.
+///
+/// # Errors
+///
+/// [`StorageError::InvalidInput`] naming the rule that failed.
+pub fn validate_account_name(name: &str, account_type: AccountType) -> Result<(), StorageError> {
+    let invalid = |why: &str| StorageError::InvalidInput(format!("invalid account name: {why}"));
+    for segment in name.split(':') {
+        if segment.is_empty() {
+            return Err(invalid(
+                "empty segment (check for a leading, trailing or doubled ':')",
+            ));
+        }
+        if segment.trim() != segment {
+            return Err(invalid("a segment starts or ends with whitespace"));
+        }
+        if segment.contains("  ") || segment.contains('\t') || segment.contains(';') {
+            return Err(invalid("contains a tab, two consecutive spaces or ';'"));
+        }
+        if segment.chars().any(char::is_control) {
+            return Err(invalid("contains a control character"));
+        }
+    }
+    let root = name.split(':').next().unwrap_or_default();
+    match ROOT_ACCOUNTS.iter().find(|(r, _)| *r == root) {
+        None => Err(invalid(
+            "it must start with Assets, Liabilities, Equity, Income or Expenses",
+        )),
+        Some((_, t)) if *t != account_type => Err(invalid(&format!(
+            "'{root}' accounts must have type {}",
+            t.as_str()
+        ))),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Reject a name that collides with another active account (archived ones
+/// included), ignoring case so `Assets:Bank` and `assets:bank` can't coexist.
+///
+/// # Errors
+///
+/// [`StorageError::ConstraintViolation`] naming the existing account.
+pub fn ensure_account_name_free(
+    conn: &Connection,
+    name: &str,
+    except_id: Option<&str>,
+) -> Result<(), StorageError> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT name FROM accounts
+             WHERE deleted = 0 AND lower(name) = lower(?1) AND id IS NOT ?2
+             LIMIT 1",
+            rusqlite::params![name, except_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match existing {
+        Some(other) => Err(StorageError::ConstraintViolation(format!(
+            "an account named '{other}' already exists"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Whether the active account with this id (or, for legacy callers, this
+/// exact name) is archived. `None` if there is no such active account.
+///
+/// # Errors
+///
+/// [`StorageError::Database`] on a query failure.
+pub fn account_archived(conn: &Connection, id_or_name: &str) -> Result<Option<bool>, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT archived FROM accounts
+             WHERE deleted = 0 AND (id = ?1 OR name = ?1)
+             ORDER BY id = ?1 DESC LIMIT 1",
+            [id_or_name],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .map(|v| v != 0))
+}
+
+/// Rename an account inside the caller's transaction, keeping its id, type
+/// and every posting (R-04). The new name follows [`validate_account_name`]
+/// for the account's type and must not collide with another active account.
+/// Sub-accounts are separate accounts and keep their names. Records an
+/// `update` outbox event.
+///
+/// # Errors
+///
+/// `NotFound` for an unknown or deleted account, `InvalidInput` for a name
+/// that breaks the rules, `ConstraintViolation` for a collision.
+pub fn rename_account_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    new_name: &str,
+    ctx: &SyncContext,
+) -> Result<Account, StorageError> {
+    let current = get_account(db_tx, id, &ListOptions::default())?
+        .ok_or_else(|| StorageError::NotFound(format!("account '{id}'")))?;
+    validate_account_name(new_name, current.account_type)?;
+    ensure_account_name_free(db_tx, new_name, Some(id))?;
+    write_account_change(db_tx, &current, new_name, current.archived, ctx)
+}
+
+/// Archive (`true`) or restore (`false`) an account inside the caller's
+/// transaction. An archived account keeps its name, postings and balance
+/// history, is hidden from pickers, and refuses new postings (R-04). Records an
+/// `update` outbox event. A no-op change still succeeds.
+///
+/// # Errors
+///
+/// `NotFound` for an unknown or deleted account.
+pub fn set_account_archived_with_sync_in(
+    db_tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    archived: bool,
+    ctx: &SyncContext,
+) -> Result<Account, StorageError> {
+    let current = get_account(db_tx, id, &ListOptions::default())?
+        .ok_or_else(|| StorageError::NotFound(format!("account '{id}'")))?;
+    if current.archived == archived {
+        return Ok(current);
+    }
+    write_account_change(db_tx, &current, &current.name.clone(), archived, ctx)
+}
+
+/// Write a new name and archived flag for `current`, bump its version and
+/// record the full post-change payload as an `update` event.
+fn write_account_change(
+    db_tx: &rusqlite::Transaction<'_>,
+    current: &Account,
+    name: &str,
+    archived: bool,
+    ctx: &SyncContext,
+) -> Result<Account, StorageError> {
+    let now = now_iso8601();
+    let version = current.version + 1;
+    db_tx
+        .execute(
+            "UPDATE accounts SET name = ?1, archived = ?2, modified_at = ?3, version = ?4
+             WHERE id = ?5 AND version = ?6 AND deleted = 0",
+            rusqlite::params![name, archived, now, version, current.id, current.version],
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(err, _)
+                if err.code == rusqlite::ffi::ErrorCode::ConstraintViolation =>
+            {
+                StorageError::ConstraintViolation(format!("account name '{name}' already exists"))
+            }
+            other => StorageError::Database(other),
+        })?;
+
+    let updated = Account {
+        name: name.to_string(),
+        archived,
+        modified_at: now,
+        version,
+        ..current.clone()
+    };
+    let payload = crate::sync::payload::to_bytes(&crate::sync::payload::AccountPayload {
+        id: updated.id.clone(),
+        name: updated.name.clone(),
+        account_type: updated.account_type.as_str().to_string(),
+        commodity: updated.commodity.clone(),
+        parent_id: updated.parent_id.clone(),
+        note: updated.note.clone(),
+        created_at: updated.created_at.clone(),
+        modified_at: updated.modified_at.clone(),
+        archived,
+    })
+    .map_err(|e| StorageError::InvalidInput(format!("failed to serialize account payload: {e}")))?;
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    let version_u32 = version as u32;
+    super::sync::record_event(
+        db_tx,
+        &ctx.device_id,
+        "account",
+        &updated.id,
+        "update",
+        &payload,
+        ctx.lamport_clock,
+        version_u32,
+    )?;
+    Ok(updated)
 }
 
 // ── Remote apply (sync ingest) ───────────────────────────────────────────────
@@ -569,8 +789,9 @@ pub fn apply_remote_account(
 
     conn.execute(
         "INSERT INTO accounts
-             (id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)
+             (id, name, type, commodity, parent_id, note, created_at, modified_at, version, deleted,
+              archived)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)
          ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              type = excluded.type,
@@ -580,7 +801,8 @@ pub fn apply_remote_account(
              created_at = excluded.created_at,
              modified_at = excluded.modified_at,
              version = excluded.version,
-             deleted = 0",
+             deleted = 0,
+             archived = excluded.archived",
         rusqlite::params![
             payload.id,
             payload.name,
@@ -591,6 +813,7 @@ pub fn apply_remote_account(
             payload.created_at,
             payload.modified_at,
             version,
+            payload.archived,
         ],
     )
     .map_err(|e| match e {
@@ -665,6 +888,7 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         modified_at: row.get(7)?,
         version: row.get(8)?,
         deleted: row.get::<_, i64>(9)? != 0,
+        archived: row.get::<_, i64>(10)? != 0,
     })
 }
 
@@ -687,6 +911,185 @@ impl<T> OptionalExt<T> for rusqlite::Result<T> {
 mod tests {
     use super::*;
     use crate::storage::schema::initialize;
+
+    // ── R-04 lifecycle ──────────────────────────────────────────────────────
+
+    fn ctx(conn: &Connection) -> SyncContext {
+        SyncContext {
+            device_id: crate::storage::sync::device_id(conn).unwrap(),
+            lamport_clock: crate::storage::sync::tick_lamport(conn).unwrap(),
+        }
+    }
+
+    fn new_account(conn: &Connection, name: &str, account_type: AccountType) -> Account {
+        let tx = conn.unchecked_transaction().unwrap();
+        let c = ctx(&tx);
+        let a = create_account_with_sync_in(
+            &tx,
+            &NewAccount {
+                name: name.into(),
+                account_type,
+                commodity: None,
+                parent_id: None,
+                note: None,
+            },
+            &c,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        a
+    }
+
+    #[test]
+    fn account_names_follow_the_five_root_hierarchy() {
+        for ok in ["Assets", "Assets:Bank:Checking", "Assets:My Bank"] {
+            validate_account_name(ok, AccountType::Asset).unwrap();
+        }
+        validate_account_name("Expenses:Food", AccountType::Expense).unwrap();
+        for bad in [
+            "",
+            "Bank",
+            "assets:Bank",
+            "Assets:",
+            ":Assets",
+            "Assets::Bank",
+            "Assets: Bank",
+            "Assets:Bank ",
+            "Assets:My  Bank",
+            "Assets:Bank;x",
+            "Assets:Ba\tnk",
+            "Revenue:Salary",
+        ] {
+            assert!(
+                validate_account_name(bad, AccountType::Asset).is_err(),
+                "{bad:?}"
+            );
+        }
+        let err = validate_account_name("Expenses:Food", AccountType::Asset).unwrap_err();
+        assert!(err.to_string().contains("type expense"), "{err}");
+    }
+
+    #[test]
+    fn rename_keeps_identity_history_and_syncs() {
+        let conn = setup();
+        let cash = new_account(&conn, "Assets:Cash", AccountType::Asset);
+        let tx = conn.unchecked_transaction().unwrap();
+        let c = ctx(&tx);
+        let renamed = rename_account_with_sync_in(&tx, &cash.id, "Assets:Wallet", &c).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(renamed.id, cash.id);
+        assert_eq!(renamed.version, cash.version + 1);
+        let stored = get_account(&conn, &cash.id, &ListOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.name, "Assets:Wallet");
+        let events = crate::storage::sync::pending_events(&conn).unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(
+            (last.entity_id.as_str(), last.operation.as_str()),
+            (cash.id.as_str(), "update")
+        );
+    }
+
+    #[test]
+    fn rename_rejects_collisions_wrong_roots_and_unknown_accounts() {
+        let conn = setup();
+        let cash = new_account(&conn, "Assets:Cash", AccountType::Asset);
+        let bank = new_account(&conn, "Assets:Bank", AccountType::Asset);
+        let tx = conn.unchecked_transaction().unwrap();
+        let c = ctx(&tx);
+        for (id, name) in [
+            (&cash.id, "Assets:Bank"),
+            (&cash.id, "assets:bank"),
+            (&cash.id, "ASSETS:BANK"),
+            (&cash.id, "Liabilities:Cash"),
+            (&cash.id, "Assets::Cash"),
+        ] {
+            assert!(
+                rename_account_with_sync_in(&tx, id, name, &c).is_err(),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            rename_account_with_sync_in(&tx, "missing", "Assets:X", &c),
+            Err(StorageError::NotFound(_))
+        ));
+        // Renaming to its own name (or a case change of it) is allowed.
+        rename_account_with_sync_in(&tx, &bank.id, "Assets:BANK", &c).unwrap();
+        // Archived accounts still own their names.
+        set_account_archived_with_sync_in(&tx, &cash.id, true, &c).unwrap();
+        assert!(matches!(
+            ensure_account_name_free(&tx, "Assets:Cash", None),
+            Err(StorageError::ConstraintViolation(_))
+        ));
+    }
+
+    #[test]
+    fn archive_hides_nothing_but_refuses_new_postings_and_syncs() {
+        use crate::storage::transactions::{
+            NewPosting, NewTransaction, TransactionStatus, create_transaction_with_sync_in,
+        };
+        let conn = setup();
+        let cash = new_account(&conn, "Assets:Cash", AccountType::Asset);
+        let equity = new_account(&conn, "Equity:Opening", AccountType::Equity);
+        let txn = |amount: &str| NewTransaction {
+            date: "2024-01-01".into(),
+            status: TransactionStatus::Cleared,
+            code: None,
+            description: "x".into(),
+            comment: None,
+            postings: vec![
+                NewPosting {
+                    account_id: cash.id.clone(),
+                    amount_quantity: Some(amount.into()),
+                    amount_commodity: None,
+                    balance_assertion_quantity: None,
+                    balance_assertion_commodity: None,
+                },
+                NewPosting {
+                    account_id: equity.id.clone(),
+                    amount_quantity: Some(format!("-{amount}")),
+                    amount_commodity: None,
+                    balance_assertion_quantity: None,
+                    balance_assertion_commodity: None,
+                },
+            ],
+        };
+        let tx = conn.unchecked_transaction().unwrap();
+        let c = ctx(&tx);
+        create_transaction_with_sync_in(&tx, &txn("5"), &c).unwrap();
+        let archived = set_account_archived_with_sync_in(&tx, &cash.id, true, &c).unwrap();
+        assert!(archived.archived);
+        let err = create_transaction_with_sync_in(&tx, &txn("1"), &c).unwrap_err();
+        assert!(err.to_string().contains("archived"), "{err}");
+        tx.commit().unwrap();
+
+        // History stays; the archived flag round-trips through storage and sync.
+        assert_eq!(
+            crate::storage::transactions::list_transactions(&conn, &ListOptions::default())
+                .unwrap()
+                .len(),
+            1
+        );
+        let stored = get_account(&conn, &cash.id, &ListOptions::default())
+            .unwrap()
+            .unwrap();
+        assert!(stored.archived);
+        let event = crate::storage::sync::pending_events(&conn)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let payload: crate::sync::payload::AccountPayload =
+            serde_json::from_slice(&event.payload).unwrap();
+        assert!(payload.archived);
+
+        // Restoring allows postings again.
+        let tx = conn.unchecked_transaction().unwrap();
+        let c = ctx(&tx);
+        set_account_archived_with_sync_in(&tx, &cash.id, false, &c).unwrap();
+        create_transaction_with_sync_in(&tx, &txn("1"), &c).unwrap();
+        tx.commit().unwrap();
+    }
 
     fn setup() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use super::error::StorageError;
 
 /// Current schema version (incremented with each migration).
-const CURRENT_VERSION: u32 = 6;
+const CURRENT_VERSION: u32 = 7;
 
 /// Initialize the database schema, running any pending migrations.
 ///
@@ -82,6 +82,7 @@ fn run_migration(conn: &Connection, version: u32) -> Result<(), StorageError> {
         4 => migrate_v4(conn),
         5 => migrate_v5(conn),
         6 => migrate_v6(conn),
+        7 => migrate_v7(conn),
         _ => Err(StorageError::Database(rusqlite::Error::QueryReturnedNoRows)),
     }
 }
@@ -344,6 +345,14 @@ fn migrate_v6(conn: &Connection) -> Result<(), StorageError> {
         ",
     )?;
 
+    Ok(())
+}
+
+/// Migration v7: archived accounts (release-alpha R-04). An archived account
+/// keeps its history and name but is hidden from pickers and refuses new
+/// postings.
+fn migrate_v7(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch("ALTER TABLE accounts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;")?;
     Ok(())
 }
 

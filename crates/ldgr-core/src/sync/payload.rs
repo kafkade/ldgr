@@ -29,6 +29,10 @@ pub struct AccountPayload {
     pub note: Option<String>,
     pub created_at: String,
     pub modified_at: String,
+    /// Archived (R-04). Omitted when false, so payloads from before archiving
+    /// existed encode and decode unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// Full state of a posting within a [`TransactionPayload`].
@@ -163,6 +167,7 @@ mod tests {
             note: Some("petty cash".into()),
             created_at: "2024-01-15T00:00:00Z".into(),
             modified_at: "2024-01-16T00:00:00Z".into(),
+            archived: false,
         };
         let bytes = to_bytes(&p).unwrap();
         let restored: AccountPayload = from_bytes(&bytes).unwrap();

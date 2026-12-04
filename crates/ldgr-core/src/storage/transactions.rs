@@ -132,6 +132,7 @@ pub fn create_transaction(
     let now = now_iso8601();
 
     let db_tx = conn.unchecked_transaction()?;
+    ensure_postable(&db_tx, &input.postings)?;
 
     db_tx.execute(
         "INSERT INTO transactions (id, date, status, code, description, comment, created_at, modified_at)
@@ -244,6 +245,7 @@ pub fn update_transaction(
     let new_version = update.expected_version + 1;
 
     let db_tx = conn.unchecked_transaction()?;
+    ensure_postable(&db_tx, &update.postings)?;
 
     let rows = db_tx.execute(
         "UPDATE transactions
@@ -334,6 +336,8 @@ pub fn create_transaction_with_sync_in(
         ));
     }
 
+    ensure_postable(db_tx, &input.postings)?;
+
     let txn_id = Uuid::now_v7().to_string();
     let now = now_iso8601();
 
@@ -423,6 +427,7 @@ pub fn update_transaction_with_sync(
     let new_version = update.expected_version + 1;
 
     let db_tx = conn.unchecked_transaction()?;
+    ensure_postable(&db_tx, &update.postings)?;
 
     // Preserve the original creation timestamp so the emitted payload (and any
     // remote upsert it drives) keeps `created_at` stable across the update.
@@ -787,6 +792,21 @@ pub(crate) fn current_transaction_version(
 }
 
 /// Insert postings for a transaction, assigning `posting_order` by list position.
+/// Local writes never post to an archived account (R-04). Checked before
+/// anything is written. The remote apply path doesn't call this: postings
+/// concurrent with an archive are kept (ADR-013).
+fn ensure_postable(conn: &Connection, postings: &[NewPosting]) -> Result<(), StorageError> {
+    for p in postings {
+        if super::accounts::account_archived(conn, &p.account_id)? == Some(true) {
+            return Err(StorageError::InvalidInput(format!(
+                "account '{}' is archived; restore it before posting to it",
+                p.account_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn insert_postings(
     conn: &Connection,
     transaction_id: &str,

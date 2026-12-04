@@ -99,6 +99,7 @@ fn account_payload() -> AccountPayload {
         note: Some("petty cash".into()),
         created_at: TS.into(),
         modified_at: TS.into(),
+        archived: false,
     }
 }
 
