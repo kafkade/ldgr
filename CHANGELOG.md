@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LDGR_ALLOWED_ORIGINS` on `ldgr-server`: a comma-separated allowlist of browser origins permitted to call the admin/sync API cross-origin (methods `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`, `authorization`/`content-type` headers, credentials disabled). It is empty by default, so cross-origin browser requests are denied unless you explicitly opt in — needed only when serving the web admin panel from a different origin than the server
 - Accounts can be renamed and archived in the iPhone and Mac app's ledger engine (the screens follow in a later build). Renaming keeps the account's history; an archived account keeps its history and balances but is hidden from account lists and pickers and accepts no new postings until it is restored
 - Opening balances: starting balances for several accounts are recorded together as one balanced transaction against an equity account (`Equity:Opening Balances` by default, created when missing); if any entry is invalid, nothing is recorded
+- Account registers in the iPhone and Mac app's ledger engine (the screens follow in a later build): one account, an account with its sub-accounts, or several accounts at once, newest first, with the running balance per commodity after each entry. Search by payee, description or amount, filter by date range and status, and page through long histories. Running balances always reflect the full history, whatever the filters
 
 ### Changed
 
@@ -109,6 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - iPhone and Mac now run as a single ldgr app sharing one bundle identifier, app icon and settings, instead of separate iOS and macOS apps
 - Locking the vault in the iPhone and Mac app takes effect immediately, even while an import, report or sync is running: the running work stops without saving anything partial, and an unlock that was still in progress no longer reopens the vault afterwards
 - Amounts are stored and shown exactly as entered: they must be plain decimal numbers (`-12.50`, `0.125`), with up to 28 decimal places. Exponents (`1e3`), digit separators (`1,000`), a leading `+` or `.5` are rejected instead of being accepted inconsistently, and nothing is ever rounded
+- Editing a transaction in the iPhone and Mac app now changes it in place instead of replacing it with a copy: it keeps its identity, its position among same-day transactions and any imported code, note and balance assertions. If it was changed elsewhere since you opened it, the edit is refused instead of overwriting the other change
+- New and edited transactions must balance in every commodity (one amount may be left out and is worked out for you) and must have a real calendar date: a date such as 30 February is rejected
+- Transactions on the same day are always listed in the order they were added
 - Journal import is all or nothing: if any entry fails, or the vault is locked during the import, nothing is imported, so the import can simply be retried
 - New account names in the iPhone and Mac app must start with the root that matches their type (`Assets`, `Liabilities`, `Equity`, `Income` or `Expenses`), can't contain empty parts, double spaces, tabs or `;` (so they export cleanly to hledger), and can't match another account's name ignoring case
 

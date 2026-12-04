@@ -42,13 +42,17 @@ public enum TransactionKind: String, Sendable {
     case cleared
 }
 
-/// A posting to include when creating a new transaction.
+/// A posting to write. Leave `amount` out on at most one posting to have it
+/// inferred. When editing, set `id` to the stored posting's id to keep its
+/// identity (and balance assertion); new transactions take no ids.
 public struct NewPosting: Sendable {
+    public let id: String?
     public let accountId: String
     public let amount: String?
     public let commodity: String?
 
-    public init(accountId: String, amount: String? = nil, commodity: String? = nil) {
+    public init(accountId: String, amount: String? = nil, commodity: String? = nil, id: String? = nil) {
+        self.id = id
         self.accountId = accountId
         self.amount = amount
         self.commodity = commodity
@@ -83,6 +87,8 @@ public struct OpeningBalance: Sendable {
 /// A transaction with its postings.
 public struct Transaction: Sendable, Identifiable {
     public let id: String
+    /// Pass to ``LdgrClient/updateTransaction(id:expectedVersion:date:description:status:postings:)``.
+    public let version: UInt64
     public let date: String
     public let description: String
     public let status: TransactionKind
@@ -120,6 +126,78 @@ public struct LedgerSnapshot: Sendable {
     public let accounts: [Account]
     public let transactions: [Transaction]
     public let balances: [BalanceEntry]
+}
+
+/// An exact amount in one commodity (`""` when there is none).
+public struct CommodityAmount: Sendable, Equatable {
+    public let amount: String
+    public let commodity: String
+}
+
+/// What ``LdgrClient/register(_:)`` lists.
+public struct RegisterQuery: Sendable {
+    /// Account ids; empty for every account.
+    public var accountIds: [String]
+    public var includeSubaccounts: Bool
+    /// Inclusive civil dates (`YYYY-MM-DD`).
+    public var beginDate: String?
+    public var endDate: String?
+    /// Empty for every status.
+    public var statuses: [TransactionKind]
+    /// Matches the description, or (for a number) the amount ignoring sign.
+    public var search: String?
+    public var offset: UInt32
+    /// 1 to 500.
+    public var limit: UInt32
+
+    public init(
+        accountIds: [String] = [],
+        includeSubaccounts: Bool = false,
+        beginDate: String? = nil,
+        endDate: String? = nil,
+        statuses: [TransactionKind] = [],
+        search: String? = nil,
+        offset: UInt32 = 0,
+        limit: UInt32 = 100
+    ) {
+        self.accountIds = accountIds
+        self.includeSubaccounts = includeSubaccounts
+        self.beginDate = beginDate
+        self.endDate = endDate
+        self.statuses = statuses
+        self.search = search
+        self.offset = offset
+        self.limit = limit
+    }
+}
+
+/// One posting in the register. Balances are historical: filters choose rows,
+/// not what the balances include.
+public struct RegisterRow: Sendable, Identifiable {
+    public var id: String { postingId }
+    public let transactionId: String
+    public let transactionVersion: UInt64
+    public let date: String
+    public let status: TransactionKind
+    public let description: String
+    public let postingId: String
+    public let accountId: String
+    /// `nil` when the amount was omitted and can't be inferred.
+    public let amount: CommodityAmount?
+    public let amountInferred: Bool
+    /// The selected accounts' balance after this row, per commodity.
+    public let runningBalance: [CommodityAmount]
+    /// This row's account's balance after this row, per commodity.
+    public let accountBalance: [CommodityAmount]
+    /// An earlier amount couldn't be resolved and is left out of the balances.
+    public let balanceIncomplete: Bool
+}
+
+/// A page of register rows, newest transaction first.
+public struct RegisterPage: Sendable {
+    public let rows: [RegisterRow]
+    /// Rows matching the query across all pages.
+    public let total: UInt64
 }
 
 /// A single balance entry (account + amount + commodity).
@@ -594,8 +672,10 @@ public actor LdgrClient {
 
     /// Add a new transaction. Returns the transaction ID.
     ///
-    /// Amounts must be exact decimal text (see ``LdgrAmount/normalize(_:)``);
-    /// they are stored canonically and never rounded.
+    /// `date` is a civil `YYYY-MM-DD` date. Postings must balance per
+    /// commodity (one amount may be left out to be inferred). Amounts must be
+    /// exact decimal text (see ``LdgrAmount/normalize(_:)``); they are stored
+    /// canonically and never rounded.
     public nonisolated func addTransaction(
         date: String,
         description: String,
@@ -612,23 +692,52 @@ public actor LdgrClient {
         }
     }
 
-    /// Replace transaction `id` with a new version in one atomic step (the old
-    /// one is deleted only if the new one is saved). Returns the new ID.
-    public nonisolated func replaceTransaction(
+    /// Edit transaction `id` in place: it keeps its id, and its version moves
+    /// on from `expectedVersion` (the ``Transaction/version`` you read).
+    /// Returns the new version.
+    ///
+    /// - Throws: ``LdgrClientError/conflict(_:)`` when the transaction changed
+    ///   since it was read (nothing is written; reload and retry),
+    ///   ``LdgrClientError/notFound(_:)`` when it was deleted.
+    public nonisolated func updateTransaction(
         id: String,
+        expectedVersion: UInt64,
         date: String,
         description: String,
         status: TransactionKind = .unmarked,
         postings: [NewPosting]
-    ) async throws(LdgrClientError) -> String {
+    ) async throws(LdgrClientError) -> UInt64 {
         try await submit {
-            try $0.replaceTransaction(
+            try $0.updateTransaction(
                 id: id,
+                expectedVersion: expectedVersion,
                 date: date,
                 description: description,
                 status: status.rawValue,
                 postings: Self.ffiPostings(postings)
             )
+        }
+    }
+
+    /// One transaction, or `nil` if it doesn't exist or was deleted.
+    public nonisolated func transaction(id: String) async throws(LdgrClientError) -> Transaction? {
+        try await submit { try $0.getTransaction(id: id).map(Self.transaction) }
+    }
+
+    /// A page of the register: see ``RegisterQuery`` and ``RegisterRow``.
+    public nonisolated func register(_ query: RegisterQuery) async throws(LdgrClientError) -> RegisterPage {
+        try await submit { vault in
+            let page = try vault.register(query: FfiRegisterQuery(
+                accountIds: query.accountIds,
+                includeSubaccounts: query.includeSubaccounts,
+                beginDate: query.beginDate,
+                endDate: query.endDate,
+                statuses: query.statuses.map(\.rawValue),
+                search: query.search,
+                offset: query.offset,
+                limit: query.limit
+            ))
+            return RegisterPage(rows: page.rows.map(Self.registerRow), total: page.total)
         }
     }
 
@@ -651,7 +760,8 @@ public actor LdgrClient {
         }
     }
 
-    /// List all transactions. Amounts are canonical exact decimal text.
+    /// List all transactions, newest first (by date, then creation order within
+    /// a day). Amounts are canonical exact decimal text.
     public nonisolated func listTransactions() async throws(LdgrClientError) -> [Transaction] {
         try await submit(Self.transactions)
     }
@@ -687,7 +797,9 @@ public actor LdgrClient {
     }
 
     private static func ffiPostings(_ postings: [NewPosting]) -> [FfiNewPosting] {
-        postings.map { FfiNewPosting(accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity) }
+        postings.map {
+            FfiNewPosting(id: $0.id, accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity)
+        }
     }
 
     private static func accounts(_ vault: LdgrVault, includeArchived: Bool) throws -> [Account] {
@@ -703,17 +815,38 @@ public actor LdgrClient {
     }
 
     @Sendable private static func transactions(_ vault: LdgrVault) throws -> [Transaction] {
-        try vault.listTransactions().map { ffi in
-            Transaction(
-                id: ffi.id,
-                date: ffi.date,
-                description: ffi.description,
-                status: TransactionKind(rawValue: ffi.status) ?? .unmarked,
-                postings: ffi.postings.map { p in
-                    Posting(id: p.id, accountId: p.accountId, amount: p.amount, commodity: p.commodity)
-                }
-            )
-        }
+        try vault.listTransactions().map(transaction)
+    }
+
+    private static func transaction(_ ffi: FfiTransaction) -> Transaction {
+        Transaction(
+            id: ffi.id,
+            version: ffi.version,
+            date: ffi.date,
+            description: ffi.description,
+            status: TransactionKind(rawValue: ffi.status) ?? .unmarked,
+            postings: ffi.postings.map { p in
+                Posting(id: p.id, accountId: p.accountId, amount: p.amount, commodity: p.commodity)
+            }
+        )
+    }
+
+    private static func registerRow(_ ffi: FfiRegisterRow) -> RegisterRow {
+        let amount = { (a: FfiAmount) in CommodityAmount(amount: a.amount, commodity: a.commodity) }
+        return RegisterRow(
+            transactionId: ffi.transactionId,
+            transactionVersion: ffi.transactionVersion,
+            date: ffi.date,
+            status: TransactionKind(rawValue: ffi.status) ?? .unmarked,
+            description: ffi.description,
+            postingId: ffi.postingId,
+            accountId: ffi.accountId,
+            amount: ffi.amount.map(amount),
+            amountInferred: ffi.amountInferred,
+            runningBalance: ffi.runningBalance.map(amount),
+            accountBalance: ffi.accountBalance.map(amount),
+            balanceIncomplete: ffi.balanceIncomplete
+        )
     }
 
     private static func balances(

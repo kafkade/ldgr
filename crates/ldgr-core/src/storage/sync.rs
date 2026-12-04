@@ -878,6 +878,7 @@ mod tests {
                     balance_assertion_quantity: None,
                     balance_assertion_commodity: None,
                 }],
+                retained_posting_ids: vec![],
                 expected_version: txn.version,
             },
             &SyncContext {
@@ -997,6 +998,7 @@ mod tests {
                     balance_assertion_quantity: None,
                     balance_assertion_commodity: None,
                 }],
+                retained_posting_ids: vec![],
                 expected_version: txn.version + 99,
             },
             &SyncContext {

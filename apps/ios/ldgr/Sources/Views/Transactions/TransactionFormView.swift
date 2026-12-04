@@ -1,10 +1,10 @@
 import SwiftUI
 import LdgrSwift
 
-/// Form for adding a new transaction or correcting an existing one.
+/// Form for adding a new transaction or editing an existing one in place.
 ///
-/// When correcting: creates the new transaction first, then deletes the old one.
-/// This ordering ensures no data loss if the second operation fails.
+/// An edit sends the version it loaded; if the transaction changed meanwhile
+/// the vault refuses it (conflict) and nothing is written.
 struct TransactionFormView: View {
     let client: LdgrClient
     let store: VaultDataStore
@@ -13,6 +13,10 @@ struct TransactionFormView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var date = Date()
+    /// Set once the user picks a date. Until then an edit saves the stored
+    /// civil date unchanged, so it never shifts across time zones (even for a
+    /// day the current time zone skipped).
+    @State private var dateEdited = false
     @State private var txDescription = ""
     @State private var status: TransactionKind = .unmarked
     @State private var postingRows: [PostingRow] = []
@@ -43,7 +47,7 @@ struct TransactionFormView: View {
                     }
                 }
             }
-            .navigationTitle(isEditing ? "Correct Transaction" : "New Transaction")
+            .navigationTitle(isEditing ? "Edit Transaction" : "New Transaction")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -67,7 +71,16 @@ struct TransactionFormView: View {
 
     private var detailsSection: some View {
         Section("Details") {
-            DatePicker("Date", selection: $date, displayedComponents: .date)
+            DatePicker(
+                "Date",
+                selection: Binding(get: { date }, set: { date = $0; dateEdited = true }),
+                displayedComponents: .date
+            )
+            if let old = editingTransaction, !dateEdited, CivilDate.date(from: old.date) == nil {
+                Text("Saved date: \(old.date)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             TextField("Description", text: $txDescription)
                 .textContentType(.name)
@@ -121,22 +134,25 @@ struct TransactionFormView: View {
         defer { isSaving = false }
         errorMessage = nil
 
-        let dateString = formatDate(date)
+        let dateString = CivilDate.toSave(
+            original: editingTransaction?.date, picked: date, edited: dateEdited
+        )
         do {
             // Amounts go to the vault as the exact text Rust validated (N-08).
             let postings = try postingRows.map { row in
                 NewPosting(
                     accountId: row.accountId,
                     amount: row.amount.isEmpty ? nil : try LdgrAmount.normalize(row.amount),
-                    commodity: row.commodity.isEmpty ? nil : row.commodity
+                    commodity: row.commodity.isEmpty ? nil : row.commodity,
+                    id: row.postingId
                 )
             }
 
             let description = txDescription.trimmingCharacters(in: .whitespaces)
             if let old = editingTransaction {
-                // A correction replaces the old transaction in one atomic step.
-                _ = try await client.replaceTransaction(
+                _ = try await client.updateTransaction(
                     id: old.id,
+                    expectedVersion: old.version,
                     date: dateString,
                     description: description,
                     status: status,
@@ -153,6 +169,10 @@ struct TransactionFormView: View {
 
             await store.reload(client: client)
             dismiss()
+        } catch LdgrClientError.conflict {
+            // Refresh so reopening the form loads the current version.
+            await store.reload(client: client)
+            errorMessage = "This transaction was changed elsewhere, so your edit wasn't saved. Close the form and open it again."
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -168,10 +188,7 @@ struct TransactionFormView: View {
 
         guard let tx = editingTransaction else { return }
 
-        // Parse date
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        if let parsed = formatter.date(from: tx.date) {
+        if let parsed = CivilDate.date(from: tx.date) {
             date = parsed
         }
 
@@ -180,6 +197,7 @@ struct TransactionFormView: View {
 
         postingRows = tx.postings.map { p in
             PostingRow(
+                postingId: p.id,
                 accountId: p.accountId,
                 amount: p.amount ?? "",
                 commodity: p.commodity ?? ""
@@ -187,10 +205,42 @@ struct TransactionFormView: View {
         }
     }
 
-    private func formatDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+}
+
+// MARK: - Civil Dates
+
+/// Converts between the picker's `Date` and the vault's civil `YYYY-MM-DD`
+/// dates using the Gregorian calendar in the current time zone, whatever the
+/// user's calendar or locale.
+enum CivilDate {
+    private static func calendar(_ timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    static func string(from date: Date, timeZone: TimeZone = .current) -> String {
+        let c = calendar(timeZone).dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    /// The date to save: an edit keeps its stored date unless the user picked one.
+    static func toSave(
+        original: String?, picked: Date, edited: Bool, timeZone: TimeZone = .current
+    ) -> String {
+        if let original, !edited { return original }
+        return string(from: picked, timeZone: timeZone)
+    }
+
+    /// Noon on that day, so no time-zone transition moves it to another day.
+    static func date(from civil: String, timeZone: TimeZone = .current) -> Date? {
+        let parts = civil.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        let components = DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)
+        guard let date = calendar(timeZone).date(from: components),
+              string(from: date, timeZone: timeZone) == civil
+        else { return nil }
+        return date
     }
 }
 
@@ -198,6 +248,8 @@ struct TransactionFormView: View {
 
 struct PostingRow: Identifiable {
     let id = UUID()
+    /// The stored posting this row edits; `nil` for a new posting.
+    var postingId: String?
     var accountId: String = ""
     var amount: String = ""
     var commodity: String = ""

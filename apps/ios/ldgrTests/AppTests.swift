@@ -70,4 +70,31 @@ final class AppTests: XCTestCase {
         XCTAssertNotEqual(bytes.prefix(16), Data("SQLite format 3\0".utf8))
         XCTAssertNil(bytes.range(of: Data("Assets:AppCiphertextMarker".utf8)))
     }
+
+    /// R-05: posting dates are civil dates and never shift with the time zone.
+    func testCivilDatesRoundTripInEveryTimeZone() throws {
+        for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago", "America/Sao_Paulo", "UTC"] {
+            let timeZone = try XCTUnwrap(TimeZone(identifier: zone))
+            for civil in ["2024-02-29", "2018-11-04", "1999-12-31"] {
+                let date = try XCTUnwrap(CivilDate.date(from: civil, timeZone: timeZone), zone)
+                XCTAssertEqual(CivilDate.string(from: date, timeZone: timeZone), civil, zone)
+            }
+            XCTAssertNil(CivilDate.date(from: "2023-02-29", timeZone: timeZone))
+            XCTAssertNil(CivilDate.date(from: "2024-13-01", timeZone: timeZone))
+        }
+        // Samoa skipped 30 December 2011: an edit that doesn't touch the date
+        // still saves it, instead of the picker's fallback (today).
+        let apia = try XCTUnwrap(TimeZone(identifier: "Pacific/Apia"))
+        XCTAssertNil(CivilDate.date(from: "2011-12-30", timeZone: apia))
+        XCTAssertEqual(
+            CivilDate.toSave(original: "2011-12-30", picked: Date(), edited: false, timeZone: apia),
+            "2011-12-30"
+        )
+        let picked = try XCTUnwrap(CivilDate.date(from: "2024-02-29", timeZone: apia))
+        XCTAssertEqual(
+            CivilDate.toSave(original: "2011-12-30", picked: picked, edited: true, timeZone: apia),
+            "2024-02-29"
+        )
+        XCTAssertEqual(CivilDate.toSave(original: nil, picked: picked, edited: false, timeZone: apia), "2024-02-29")
+    }
 }

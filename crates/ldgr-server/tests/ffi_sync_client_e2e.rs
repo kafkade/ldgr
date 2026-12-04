@@ -173,11 +173,13 @@ fn real_device_a(dir: &std::path::Path) -> (LdgrVault, String) {
             "cleared".to_string(),
             vec![
                 FfiNewPosting {
+                    id: None,
                     account_id: checking,
                     amount: Some("-50.00".to_string()),
                     commodity: Some("USD".to_string()),
                 },
                 FfiNewPosting {
+                    id: None,
                     account_id: food,
                     amount: Some("50.00".to_string()),
                     commodity: Some("USD".to_string()),
