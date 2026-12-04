@@ -3,6 +3,11 @@
 Benchmarks for the Argon2id key derivation function across different parameter
 configurations. These results inform the default parameters for each platform.
 
+> **Alpha:** new iPhone and Mac vaults use the ADR-013 §4 candidate floor (128 MiB, 3 iterations,
+> 4 lanes; `Argon2Params::alpha_floor`). It is provisional until latency and peak memory are
+> measured on a signed build on an A13-class iPhone and a Mac and recorded in ADR-013 (#357,
+> #388). The desktop measurements below don't establish it.
+
 ## How to Run
 
 ```sh

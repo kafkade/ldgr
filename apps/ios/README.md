@@ -44,7 +44,9 @@ APIs (UIKit colours, tab-bar toolbar placements, `UIPasteboard`, keyboard
 modifiers) are isolated behind `#if os(iOS)` / `#if os(macOS)`
 guards, with the cross-platform shims collected in `ldgr/Sources/PlatformCompat.swift`.
 Watch, widgets, Siri and their summary writers are excluded entirely; see
-[DORMANT.md](DORMANT.md). There are no App Group entitlements.
+[DORMANT.md](DORMANT.md). The only App Group entitlement, `group.com.kafkade.ldgr`, exists so
+`LegacyCleanup` can remove summaries earlier builds left there; nothing writes to it
+(`scripts/check-apple-artifacts.sh project` enforces this).
 
 ### Building and testing
 
