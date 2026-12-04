@@ -39,6 +39,7 @@ dictionary FfiKdfParams {
 };
 
 dictionary FfiNewPosting {
+    string? id;
     string account_id;
     string? amount;
     string? commodity;
@@ -53,10 +54,47 @@ dictionary FfiPosting {
 
 dictionary FfiTransaction {
     string id;
+    u64 version;
     string date;
     string description;
     string status;
     sequence<FfiPosting> postings;
+};
+
+dictionary FfiAmount {
+    string amount;
+    string commodity;
+};
+
+dictionary FfiRegisterQuery {
+    sequence<string> account_ids;
+    boolean include_subaccounts;
+    string? begin_date;
+    string? end_date;
+    sequence<string> statuses;
+    string? search;
+    u32 offset;
+    u32 limit;
+};
+
+dictionary FfiRegisterRow {
+    string transaction_id;
+    u64 transaction_version;
+    string date;
+    string status;
+    string description;
+    string posting_id;
+    string account_id;
+    FfiAmount? amount;
+    boolean amount_inferred;
+    sequence<FfiAmount> running_balance;
+    sequence<FfiAmount> account_balance;
+    boolean balance_incomplete;
+};
+
+dictionary FfiRegisterPage {
+    sequence<FfiRegisterRow> rows;
+    u64 total;
 };
 
 dictionary FfiBalanceEntry {
@@ -176,10 +214,16 @@ interface LdgrVault {
     string add_transaction(string date, string description, string status, sequence<FfiNewPosting> postings);
 
     [Throws=LdgrError]
-    string replace_transaction(string id, string date, string description, string status, sequence<FfiNewPosting> postings);
+    u64 update_transaction(string id, u64 expected_version, string date, string description, string status, sequence<FfiNewPosting> postings);
+
+    [Throws=LdgrError]
+    FfiTransaction? get_transaction(string id);
 
     [Throws=LdgrError]
     sequence<FfiTransaction> list_transactions();
+
+    [Throws=LdgrError]
+    FfiRegisterPage register(FfiRegisterQuery query);
 
     [Throws=LdgrError]
     FfiImportSummary import_journal(string source);

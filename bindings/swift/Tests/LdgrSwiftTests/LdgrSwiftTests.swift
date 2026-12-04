@@ -287,21 +287,90 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertEqual(pending, eventIds.count, "nothing was acknowledged")
     }
 
-    func testReplaceTransactionIsOneStep() async throws {
+    func testUpdateTransactionEditsInPlace() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }
         let cash = try await client.addAccount(name: "Assets:Cash", type: .asset)
         let equity = try await client.addAccount(name: "Equity:Opening", type: .equity)
-        let postings = { (amount: String) in
-            [NewPosting(accountId: cash, amount: amount), NewPosting(accountId: equity, amount: "-" + amount)]
-        }
-        let old = try await client.addTransaction(date: "2024-01-01", description: "old", postings: postings("1"))
-        let new = try await client.replaceTransaction(
-            id: old, date: "2024-01-02", description: "new", postings: postings("2")
+        let id = try await client.addTransaction(
+            date: "2024-01-01",
+            description: "old",
+            postings: [NewPosting(accountId: cash, amount: "1"), NewPosting(accountId: equity)]
         )
+        let old = try await client.transaction(id: id)
+        let original = try XCTUnwrap(old)
+        XCTAssertEqual(original.version, 1)
+        let edit = { (version: UInt64) async throws(LdgrClientError) -> UInt64 in
+            try await client.updateTransaction(
+                id: id,
+                expectedVersion: version,
+                date: "2024-01-02",
+                description: "new",
+                postings: [
+                    NewPosting(accountId: cash, amount: "2", id: original.postings[0].id),
+                    NewPosting(accountId: equity),
+                ]
+            )
+        }
+        let version = try await edit(1)
+        XCTAssertEqual(version, 2)
+        do {
+            _ = try await edit(1)
+            XCTFail("a stale version must not overwrite")
+        } catch {
+            guard case .conflict = error else { return XCTFail("\(error)") }
+        }
         let txns = try await client.listTransactions()
-        XCTAssertEqual(txns.map(\.id), [new])
+        XCTAssertEqual(txns.map(\.id), [id])
+        XCTAssertEqual(txns.first?.version, 2)
         XCTAssertEqual(txns.first?.description, "new")
+        XCTAssertEqual(txns.first?.postings.first?.id, original.postings[0].id)
+
+        do {
+            _ = try await client.addTransaction(
+                date: "2024-01-03",
+                description: "unbalanced",
+                postings: [NewPosting(accountId: cash, amount: "1"), NewPosting(accountId: equity, amount: "-2")]
+            )
+            XCTFail("unbalanced transactions are refused")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testRegisterPagesWithRunningBalances() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset)
+        let food = try await client.addAccount(name: "Expenses:Food", type: .expense)
+        let equity = try await client.addAccount(name: "Equity:Opening", type: .equity)
+        _ = try await client.addTransaction(
+            date: "2024-01-01", description: "Opening", status: .cleared,
+            postings: [NewPosting(accountId: cash, amount: "100", commodity: "USD"), NewPosting(accountId: equity)]
+        )
+        for (n, amount) in ["30.00", "20"].enumerated() {
+            _ = try await client.addTransaction(
+                date: "2024-01-02", description: "Shop \(n)",
+                postings: [
+                    NewPosting(accountId: food, amount: amount, commodity: "USD"),
+                    NewPosting(accountId: cash, amount: "-" + amount, commodity: "USD"),
+                ]
+            )
+        }
+        let page = try await client.register(RegisterQuery(accountIds: [cash], limit: 2))
+        XCTAssertEqual(page.total, 3)
+        XCTAssertEqual(page.rows.map(\.description), ["Shop 1", "Shop 0"])
+        XCTAssertEqual(page.rows.map { $0.runningBalance.first?.amount }, ["50.00", "70.00"])
+        let next = try await client.register(RegisterQuery(accountIds: [cash], offset: 2, limit: 2))
+        XCTAssertEqual(next.rows.map(\.description), ["Opening"])
+
+        let found = try await client.register(RegisterQuery(accountIds: [cash], statuses: [.unmarked], search: "30"))
+        XCTAssertEqual(found.rows.map(\.description), ["Shop 0"])
+        XCTAssertEqual(found.rows.first?.amount, CommodityAmount(amount: "-30.00", commodity: "USD"))
+
+        let inferred = try await client.register(RegisterQuery(accountIds: [equity]))
+        XCTAssertEqual(inferred.rows.first?.amount, CommodityAmount(amount: "-100", commodity: "USD"))
+        XCTAssertEqual(inferred.rows.first?.amountInferred, true)
     }
 
     func testAccountLifecycleAndOpeningBalances() async throws {

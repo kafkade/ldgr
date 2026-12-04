@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use ldgr_core::accounting::balancing;
 use ldgr_core::accounting::parser::{ParseError, parse_journal};
 use ldgr_core::accounting::quantity;
 use ldgr_core::accounting::reports;
@@ -29,9 +30,12 @@ use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
 use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::journal_import;
 use ldgr_core::storage::opening_balances;
+use ldgr_core::storage::register;
 use ldgr_core::storage::schema;
 use ldgr_core::storage::sync as sync_storage;
-use ldgr_core::storage::transactions::{self, NewPosting, NewTransaction, TransactionStatus};
+use ldgr_core::storage::transactions::{
+    self, NewPosting, NewTransaction, TransactionStatus, TransactionUpdate,
+};
 use rusqlite::{Connection, OptionalExtension};
 use zeroize::Zeroizing;
 
@@ -151,7 +155,10 @@ pub struct FfiOpeningBalance {
     pub commodity: Option<String>,
 }
 
+/// A posting to write. `id` is set only when editing, to keep the identity
+/// (and balance assertion) of the stored posting it replaces.
 pub struct FfiNewPosting {
+    pub id: Option<String>,
     pub account_id: String,
     pub amount: Option<String>,
     pub commodity: Option<String>,
@@ -166,10 +173,59 @@ pub struct FfiPosting {
 
 pub struct FfiTransaction {
     pub id: String,
+    /// Pass back to [`LdgrVault::update_transaction`] as the expected version.
+    pub version: u64,
     pub date: String,
     pub description: String,
     pub status: String,
     pub postings: Vec<FfiPosting>,
+}
+
+/// An exact amount; `commodity` is `""` when there is none.
+pub struct FfiAmount {
+    pub amount: String,
+    pub commodity: String,
+}
+
+/// A register query: see [`LdgrVault::register`].
+pub struct FfiRegisterQuery {
+    /// Account ids; empty for every account.
+    pub account_ids: Vec<String>,
+    pub include_subaccounts: bool,
+    /// Inclusive civil dates (`YYYY-MM-DD`).
+    pub begin_date: Option<String>,
+    pub end_date: Option<String>,
+    /// Empty for every status.
+    pub statuses: Vec<String>,
+    pub search: Option<String>,
+    pub offset: u32,
+    /// 1 to 500.
+    pub limit: u32,
+}
+
+pub struct FfiRegisterRow {
+    pub transaction_id: String,
+    pub transaction_version: u64,
+    pub date: String,
+    pub status: String,
+    pub description: String,
+    pub posting_id: String,
+    pub account_id: String,
+    /// `None` when the amount was omitted and can't be inferred.
+    pub amount: Option<FfiAmount>,
+    pub amount_inferred: bool,
+    /// The selected accounts' balance after this row, per commodity.
+    pub running_balance: Vec<FfiAmount>,
+    /// This row's account's balance after this row, per commodity.
+    pub account_balance: Vec<FfiAmount>,
+    /// An earlier amount couldn't be resolved and is left out of the balances.
+    pub balance_incomplete: bool,
+}
+
+pub struct FfiRegisterPage {
+    pub rows: Vec<FfiRegisterRow>,
+    /// Rows matching the query across all pages.
+    pub total: u64,
 }
 
 pub struct FfiBalanceEntry {
@@ -1315,9 +1371,11 @@ impl LdgrVault {
 
     /// Add a new transaction. Returns the transaction ID.
     ///
-    /// Validates that all referenced accounts exist. Amounts must be exact
-    /// decimal text (`-?DIGITS(.DIGITS)?`, see [`normalize_amount`]) and are
-    /// stored in canonical form; nothing is rounded.
+    /// The date is a civil `YYYY-MM-DD` date. Postings name accounts by id (or
+    /// name; the id is stored) and must balance per commodity, with at most
+    /// one amount left out to be inferred. Amounts must be exact decimal text
+    /// (`-?DIGITS(.DIGITS)?`, see [`normalize_amount`]) and are stored in
+    /// canonical form; nothing is rounded.
     pub fn add_transaction(
         &self,
         date: String,
@@ -1326,38 +1384,108 @@ impl LdgrVault {
         postings: Vec<FfiNewPosting>,
     ) -> Result<String, LdgrError> {
         self.guarded(|| {
+            if postings.iter().any(|p| p.id.is_some()) {
+                return Err(LdgrError::InvalidInput(
+                    "a new transaction's postings can't have ids".to_string(),
+                ));
+            }
             let input = new_transaction_input(date, description, &status, &postings)?;
-            self.write(|tx, _| insert_transaction(tx, &input))
+            self.write(|tx, _| insert_transaction(tx, input))
         })
     }
 
-    /// Replace a transaction: add the new version and soft-delete `id` in one
-    /// SQL transaction, so an interrupted edit never leaves both. Returns the
-    /// new transaction's ID. (Interim until true versioned edits, #365.)
-    pub fn replace_transaction(
+    /// Edit transaction `id` in place (a versioned edit, R-05): it keeps its
+    /// id, creation time, code and comment, and its version moves on from
+    /// `expected_version`, which must be the version last read; otherwise
+    /// nothing is written and the error is `Conflict`. Validation is as for
+    /// [`Self::add_transaction`]. A posting whose `id` is one of this
+    /// transaction's postings keeps that identity and balance assertion.
+    /// Postings to an archived account must stay unchanged. Records one sync
+    /// `update` event. Returns the new version.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_transaction(
         &self,
         id: String,
+        expected_version: u64,
         date: String,
         description: String,
         status: String,
         postings: Vec<FfiNewPosting>,
-    ) -> Result<String, LdgrError> {
+    ) -> Result<u64, LdgrError> {
         self.guarded(|| {
             let input = new_transaction_input(date, description, &status, &postings)?;
+            let retained_posting_ids = postings.iter().map(|p| p.id.clone()).collect();
+            let expected_version = i64::try_from(expected_version).map_err(|_| {
+                LdgrError::Conflict(format!("transaction '{id}' has a different version"))
+            })?;
             self.write(|tx, _| {
-                let new_id = insert_transaction(tx, &input)?;
+                let current = transactions::get_transaction(tx, &id, &ListOptions::default())?
+                    .ok_or_else(|| LdgrError::NotFound(format!("transaction '{id}'")))?;
+                let mut postings = input.postings;
+                resolve_accounts(tx, &mut postings)?;
                 let ctx = next_sync_context(tx)?;
-                transactions::soft_delete_transaction_with_sync_in(tx, &id, &ctx)?;
-                Ok(new_id)
+                let updated = transactions::update_transaction_with_sync_in(
+                    tx,
+                    &id,
+                    &TransactionUpdate {
+                        date: input.date,
+                        status: input.status,
+                        code: current.code,
+                        description: input.description,
+                        comment: current.comment,
+                        postings,
+                        retained_posting_ids,
+                        expected_version,
+                    },
+                    &ctx,
+                )?;
+                ffi_version(updated.version)
             })
         })
     }
 
-    /// List all transactions. Amounts are canonical exact decimal text.
+    /// One transaction (not deleted), or `None`.
+    pub fn get_transaction(&self, id: String) -> Result<Option<FfiTransaction>, LdgrError> {
+        self.with_store(|s| {
+            let txn = transactions::get_transaction(s.conn, &id, &ListOptions::default())?
+                .map(to_ffi_transaction)
+                .transpose()?;
+            s.check()?;
+            Ok(txn)
+        })
+    }
+
+    /// List all transactions, newest first in register order (date, then
+    /// creation order within a day). Amounts are canonical exact decimal text.
     pub fn list_transactions(&self) -> Result<Vec<FfiTransaction>, LdgrError> {
         self.with_store(|s| {
             let txns = transactions::list_transactions(s.conn, &ListOptions::default())?;
             txns.into_iter().map(to_ffi_transaction).collect()
+        })
+    }
+
+    /// A page of the register (R-06): one row per posting to the selected
+    /// accounts, newest transaction first, with running balances per
+    /// commodity. Balances are historical, whatever the date, status and
+    /// search filters; the search matches the description or, for a number,
+    /// the amount ignoring sign. See `ldgr_core::storage::register`.
+    pub fn register(&self, query: FfiRegisterQuery) -> Result<FfiRegisterPage, LdgrError> {
+        self.guarded(|| {
+            let query = register_query(query)?;
+            self.with_store(|s| {
+                let page = register::register(s.conn, &query, &|| s.check().is_err())?;
+                let page = FfiRegisterPage {
+                    total: page.total as u64,
+                    rows: page
+                        .rows
+                        .into_iter()
+                        .map(to_ffi_register_row)
+                        .collect::<Result<_, _>>()?,
+                };
+                // Nothing read is returned once a lock was requested.
+                s.check()?;
+                Ok(page)
+            })
         })
     }
 
@@ -1592,7 +1720,8 @@ impl LdgrVault {
     }
 }
 
-/// Validate a new transaction's fields and normalize its amounts exactly.
+/// Validate a transaction's fields, normalize its amounts exactly and check
+/// that it balances.
 fn new_transaction_input(
     date: String,
     description: String,
@@ -1601,27 +1730,35 @@ fn new_transaction_input(
 ) -> Result<NewTransaction, LdgrError> {
     validate_date(&date)?;
     let status = parse_transaction_status(status)?;
-    if postings.is_empty() {
-        return Err(LdgrError::InvalidInput(
-            "transaction must have at least one posting".to_string(),
-        ));
-    }
-    let postings = postings
+    let amounts = postings
         .iter()
         .map(|p| {
-            Ok(NewPosting {
-                account_id: p.account_id.clone(),
-                amount_quantity: p
-                    .amount
-                    .as_deref()
-                    .map(|a| quantity::normalize(a).map_err(amount_error))
-                    .transpose()?,
-                amount_commodity: p.commodity.clone(),
-                balance_assertion_quantity: None,
-                balance_assertion_commodity: None,
-            })
+            p.amount
+                .as_deref()
+                .map(|a| quantity::parse_exact(a).map_err(amount_error))
+                .transpose()
         })
-        .collect::<Result<_, LdgrError>>()?;
+        .collect::<Result<Vec<_>, LdgrError>>()?;
+    let balance: Vec<_> = postings
+        .iter()
+        .zip(&amounts)
+        .map(|(p, q)| balancing::PostingAmount {
+            quantity: *q,
+            commodity: p.commodity.as_deref().unwrap_or(""),
+        })
+        .collect();
+    balancing::check_balanced(&balance).map_err(|e| LdgrError::InvalidInput(e.to_string()))?;
+    let postings = postings
+        .iter()
+        .zip(amounts)
+        .map(|(p, q)| NewPosting {
+            account_id: p.account_id.clone(),
+            amount_quantity: q.map(|q| q.to_string()),
+            amount_commodity: p.commodity.clone(),
+            balance_assertion_quantity: None,
+            balance_assertion_commodity: None,
+        })
+        .collect();
     Ok(NewTransaction {
         date,
         status,
@@ -1632,24 +1769,90 @@ fn new_transaction_input(
     })
 }
 
-/// Insert a transaction (checking its accounts exist, by name or id) with its
-/// outbox event, inside the caller's SQL transaction.
+/// Insert a transaction (resolving its accounts to ids) with its outbox
+/// event, inside the caller's SQL transaction.
 fn insert_transaction(
     tx: &rusqlite::Transaction<'_>,
-    input: &NewTransaction,
+    mut input: NewTransaction,
 ) -> Result<String, LdgrError> {
-    for p in &input.postings {
-        if accounts::get_account_by_name(tx, &p.account_id)?.is_none()
-            && accounts::get_account(tx, &p.account_id, &ListOptions::default())?.is_none()
-        {
-            return Err(LdgrError::NotFound(format!(
-                "account not found: {}",
-                p.account_id
-            )));
-        }
-    }
+    resolve_accounts(tx, &mut input.postings)?;
     let ctx = next_sync_context(tx)?;
-    Ok(transactions::create_transaction_with_sync_in(tx, input, &ctx)?.id)
+    Ok(transactions::create_transaction_with_sync_in(tx, &input, &ctx)?.id)
+}
+
+/// Replace each posting's account reference (an id, or else a name) with the
+/// account's id, so postings always store ids.
+fn resolve_accounts(conn: &Connection, postings: &mut [NewPosting]) -> Result<(), LdgrError> {
+    for p in postings {
+        let account = match accounts::get_account(conn, &p.account_id, &ListOptions::default())? {
+            Some(a) => a,
+            None => accounts::get_account_by_name(conn, &p.account_id)?.ok_or_else(|| {
+                LdgrError::NotFound("a posting's account doesn't exist".to_string())
+            })?,
+        };
+        p.account_id = account.id;
+    }
+    Ok(())
+}
+
+fn ffi_version(version: i64) -> Result<u64, LdgrError> {
+    u64::try_from(version)
+        .map_err(|_| LdgrError::StorageError("stored version is negative".to_string()))
+}
+
+fn register_query(q: FfiRegisterQuery) -> Result<register::RegisterQuery, LdgrError> {
+    for date in [&q.begin_date, &q.end_date].into_iter().flatten() {
+        validate_date(date)?;
+    }
+    if let (Some(b), Some(e)) = (&q.begin_date, &q.end_date)
+        && b > e
+    {
+        return Err(LdgrError::InvalidInput(
+            "the begin date is after the end date".to_string(),
+        ));
+    }
+    Ok(register::RegisterQuery {
+        account_ids: q.account_ids,
+        include_subaccounts: q.include_subaccounts,
+        begin: q.begin_date,
+        end: q.end_date,
+        statuses: q
+            .statuses
+            .iter()
+            .map(|s| parse_transaction_status(s))
+            .collect::<Result<_, _>>()?,
+        search: q.search,
+        offset: q.offset as usize,
+        limit: q.limit as usize,
+    })
+}
+
+fn to_ffi_register_row(r: register::RegisterRow) -> Result<FfiRegisterRow, LdgrError> {
+    let amounts = |v: Vec<(String, rust_decimal::Decimal)>| {
+        v.into_iter()
+            .map(|(commodity, q)| FfiAmount {
+                amount: q.to_string(),
+                commodity,
+            })
+            .collect()
+    };
+    Ok(FfiRegisterRow {
+        transaction_version: ffi_version(r.transaction_version)?,
+        transaction_id: r.transaction_id,
+        date: r.date,
+        status: format_transaction_status(r.status),
+        description: r.description,
+        posting_id: r.posting_id,
+        account_id: r.account_id,
+        amount_inferred: r.amount.as_ref().is_some_and(|a| a.inferred),
+        amount: r.amount.map(|a| FfiAmount {
+            amount: a.quantity.to_string(),
+            commodity: a.commodity,
+        }),
+        running_balance: amounts(r.running_balance),
+        account_balance: amounts(r.account_balance),
+        balance_incomplete: r.balance_incomplete,
+    })
 }
 
 /// Commit admission for core-owned transactions: refuse to commit once a lock
@@ -1739,24 +1942,17 @@ fn format_transaction_status(s: TransactionStatus) -> String {
     .to_string()
 }
 
+/// A civil date: `YYYY-MM-DD` naming a real calendar day, with no time or
+/// time zone, so it never shifts between devices.
 fn validate_date(date: &str) -> Result<(), LdgrError> {
-    // Accept YYYY-MM-DD format
-    if date.len() != 10 {
+    let shaped = date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !shaped || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
         return Err(LdgrError::InvalidInput(format!(
-            "invalid date format: {date} (expected YYYY-MM-DD)"
-        )));
-    }
-    let parts: Vec<&str> = date.split('-').collect();
-    if parts.len() != 3
-        || parts[0].len() != 4
-        || parts[1].len() != 2
-        || parts[2].len() != 2
-        || parts[0].parse::<u16>().is_err()
-        || parts[1].parse::<u8>().is_err()
-        || parts[2].parse::<u8>().is_err()
-    {
-        return Err(LdgrError::InvalidInput(format!(
-            "invalid date format: {date} (expected YYYY-MM-DD)"
+            "invalid date: {date} (expected a calendar date as YYYY-MM-DD)"
         )));
     }
     Ok(())
@@ -1776,6 +1972,7 @@ fn to_ffi_transaction(txn: transactions::Transaction) -> Result<FfiTransaction, 
         })
         .collect::<Result<_, LdgrError>>()?;
     Ok(FfiTransaction {
+        version: ffi_version(txn.version)?,
         id: txn.id,
         date: txn.date,
         description: txn.description,
@@ -2045,11 +2242,13 @@ mod tests {
                 "cleared".to_string(),
                 vec![
                     FfiNewPosting {
+                        id: None,
                         account_id: acct_id.clone(),
                         amount: Some("-50.00".to_string()),
                         commodity: Some("USD".to_string()),
                     },
                     FfiNewPosting {
+                        id: None,
                         account_id: acct_id2.clone(),
                         amount: Some("50.00".to_string()),
                         commodity: Some("USD".to_string()),
@@ -2271,11 +2470,13 @@ mod tests {
                 "cleared".to_string(),
                 vec![
                     FfiNewPosting {
+                        id: None,
                         account_id: checking,
                         amount: Some("-50.00".to_string()),
                         commodity: Some("USD".to_string()),
                     },
                     FfiNewPosting {
+                        id: None,
                         account_id: food,
                         amount: Some("50.00".to_string()),
                         commodity: Some("USD".to_string()),
@@ -2767,6 +2968,7 @@ mod tests {
 
     fn posting(account: &str, amount: &str) -> FfiNewPosting {
         FfiNewPosting {
+            id: None,
             account_id: account.into(),
             amount: Some(amount.into()),
             commodity: Some("USD".into()),
@@ -3255,10 +3457,10 @@ mod tests {
     }
 
     #[test]
-    fn replacing_a_transaction_is_atomic() {
+    fn editing_a_transaction_is_atomic_and_versioned() {
         let (_dir, vault) = unlocked_vault();
         let (a, e) = two_accounts(&vault);
-        let old = vault
+        let id = vault
             .add_transaction(
                 "2024-01-01".into(),
                 "old".into(),
@@ -3266,14 +3468,16 @@ mod tests {
                 vec![posting(&a, "1"), posting(&e, "-1")],
             )
             .unwrap();
+        let pending = || vault.sync_status().unwrap().pending_event_count;
+        let events = pending();
         // A lock right before commit cancels the whole edit.
         let (reached, resume) = pause_at(&vault, "before_commit");
         let v = Arc::clone(&vault);
-        let (a2, e2) = (a.clone(), e.clone());
-        let id = old.clone();
+        let (a2, e2, id2) = (a.clone(), e.clone(), id.clone());
         let edit = std::thread::spawn(move || {
-            v.replace_transaction(
-                id,
+            v.update_transaction(
+                id2,
+                1,
                 "2024-01-02".into(),
                 "new".into(),
                 "cleared".into(),
@@ -3288,23 +3492,295 @@ mod tests {
         vault.finish_lock(ticket);
         vault.set_hook("before_commit", || {});
         vault.open_now("pw".into()).unwrap();
+        let before = vault.get_transaction(id.clone()).unwrap().unwrap();
+        assert_eq!((before.version, before.description.as_str()), (1, "old"));
+        assert_eq!(pending(), events);
+
+        let edit = |version, description: &str| {
+            vault.update_transaction(
+                id.clone(),
+                version,
+                "2024-01-02".into(),
+                description.into(),
+                "pending".into(),
+                vec![
+                    FfiNewPosting {
+                        id: Some(before.postings[0].id.clone()),
+                        ..posting(&a, "2")
+                    },
+                    posting(&e, "-2"),
+                ],
+            )
+        };
+        assert_eq!(edit(1, "new").unwrap(), 2);
+        // A stale version writes nothing.
+        assert!(matches!(edit(1, "stale"), Err(LdgrError::Conflict(_))));
         let txns = vault.list_transactions().unwrap();
         assert_eq!(txns.len(), 1);
-        assert_eq!(txns[0].id, old);
+        let t = &txns[0];
+        assert_eq!((t.id.as_str(), t.version), (id.as_str(), 2));
+        assert_eq!(
+            (t.description.as_str(), t.date.as_str()),
+            ("new", "2024-01-02")
+        );
+        assert_eq!(t.postings[0].id, before.postings[0].id);
+        assert_eq!(t.postings[0].amount.as_deref(), Some("2"));
+        assert_eq!(pending(), events + 1);
+        assert!(vault.get_transaction("nope".into()).unwrap().is_none());
+    }
 
-        let new = vault
-            .replace_transaction(
-                old,
-                "2024-01-02".into(),
-                "new".into(),
-                "cleared".into(),
-                vec![posting(&a, "2"), posting(&e, "-2")],
+    #[test]
+    fn edits_preserve_imported_metadata_and_sync_to_another_device() {
+        let (dir, vault) = unlocked_vault();
+        vault
+            .import_journal(
+                "2024-01-01 * (42) Shop ; note\n    Assets:Cash  -5 USD = 95 USD\n    Expenses:Food\n"
+                    .into(),
             )
             .unwrap();
-        let txns = vault.list_transactions().unwrap();
-        assert_eq!(txns.len(), 1);
-        assert_eq!(txns[0].id, new);
-        assert_eq!(txns[0].description, "new");
+        let t = vault.list_transactions().unwrap().remove(0);
+        let postings = t
+            .postings
+            .iter()
+            .map(|p| FfiNewPosting {
+                id: Some(p.id.clone()),
+                account_id: p.account_id.clone(),
+                amount: p.amount.clone(),
+                commodity: p.commodity.clone(),
+            })
+            .collect();
+        vault
+            .update_transaction(
+                t.id.clone(),
+                t.version,
+                t.date.clone(),
+                "Shop renamed".into(),
+                t.status.clone(),
+                postings,
+            )
+            .unwrap();
+        let stored = with_conn(&vault, |c| {
+            transactions::get_transaction(c, &t.id, &ListOptions::default())
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(stored.code.as_deref(), Some("42"));
+        assert_eq!(stored.comment.as_deref(), Some("note"));
+        let asserted = &stored.postings[0];
+        assert_eq!(asserted.balance_assertion_quantity.as_deref(), Some("95"));
+
+        drop(dir);
+    }
+
+    #[test]
+    fn an_edit_syncs_to_another_device_as_the_same_transaction() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let vault_a = vault_with_one_txn(dir_a.path());
+        let dir_b = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            dir_a.path().join("vault.ldgr"),
+            dir_b.path().join("vault.ldgr"),
+        )
+        .unwrap();
+        let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().to_string()).unwrap();
+        vault_b
+            .open_with_session_key_now(vault_a.export_session_key().unwrap())
+            .unwrap();
+        let sync = |from: &LdgrVault, to: &LdgrVault| {
+            let batch = from.export_pending_batch().unwrap().unwrap();
+            to.ingest_batch(batch.ciphertext).unwrap();
+            from.mark_events_synced(batch.event_ids).unwrap();
+        };
+        sync(&vault_a, &vault_b);
+
+        let t = vault_a.list_transactions().unwrap().remove(0);
+        let postings = t
+            .postings
+            .iter()
+            .map(|p| FfiNewPosting {
+                id: Some(p.id.clone()),
+                account_id: p.account_id.clone(),
+                amount: p.amount.clone(),
+                commodity: p.commodity.clone(),
+            })
+            .collect();
+        vault_a
+            .update_transaction(
+                t.id.clone(),
+                t.version,
+                t.date,
+                "Edited".into(),
+                t.status,
+                postings,
+            )
+            .unwrap();
+        sync(&vault_a, &vault_b);
+        let on_b = vault_b.list_transactions().unwrap();
+        assert_eq!(on_b.len(), 1);
+        assert_eq!(
+            (
+                on_b[0].id.as_str(),
+                on_b[0].version,
+                on_b[0].description.as_str()
+            ),
+            (t.id.as_str(), 2, "Edited")
+        );
+    }
+
+    #[test]
+    fn writes_are_balanced_civil_dated_and_store_account_ids() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        let add = |date: &str, postings| {
+            vault.add_transaction(date.into(), "x".into(), String::new(), postings)
+        };
+        let invalid = |r: Result<String, LdgrError>| matches!(r, Err(LdgrError::InvalidInput(_)));
+        assert!(invalid(add(
+            "2024-01-01",
+            vec![posting(&a, "5"), posting(&e, "-4")]
+        )));
+        assert!(invalid(add("2024-01-01", vec![posting(&a, "5")])));
+        for date in [
+            "2024-02-30",
+            "2023-02-29",
+            "2024-1-05",
+            "2024/01/05",
+            "２０２４-01-05",
+        ] {
+            assert!(
+                invalid(add(date, vec![posting(&a, "1"), posting(&e, "-1")])),
+                "{date}"
+            );
+        }
+        assert!(invalid(add(
+            "2024-01-01",
+            vec![
+                FfiNewPosting {
+                    id: Some("p".into()),
+                    ..posting(&a, "1")
+                },
+                posting(&e, "-1"),
+            ]
+        )));
+        assert!(vault.list_transactions().unwrap().is_empty());
+
+        // A name is accepted but the id is stored; one amount may be omitted.
+        let elided = FfiNewPosting {
+            amount: None,
+            commodity: None,
+            ..posting(&e, "0")
+        };
+        add("2024-02-29", vec![posting("Assets:Cash", "7"), elided]).unwrap();
+        let t = vault.list_transactions().unwrap().remove(0);
+        assert_eq!(t.postings[0].account_id, a);
+        assert_eq!(t.postings[1].amount, None);
+
+        let query = |statuses: Vec<String>| FfiRegisterQuery {
+            account_ids: vec![e.clone()],
+            include_subaccounts: false,
+            begin_date: Some("2024-01-01".into()),
+            end_date: None,
+            statuses,
+            search: Some("7".into()),
+            offset: 0,
+            limit: 10,
+        };
+        let page = vault.register(query(vec!["unmarked".into()])).unwrap();
+        assert_eq!(page.total, 1);
+        let row = &page.rows[0];
+        let amount = row.amount.as_ref().unwrap();
+        assert_eq!(
+            (amount.amount.as_str(), amount.commodity.as_str()),
+            ("-7", "USD")
+        );
+        assert!(row.amount_inferred);
+        assert_eq!(row.running_balance[0].amount, "-7");
+        assert_eq!(
+            (row.transaction_id.as_str(), row.transaction_version),
+            (t.id.as_str(), 1)
+        );
+        assert!(
+            vault
+                .register(query(vec!["cleared".into()]))
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert!(matches!(
+            vault.register(query(vec!["bogus".into()])),
+            Err(LdgrError::InvalidInput(_))
+        ));
+        let mut bad = query(vec![]);
+        bad.end_date = Some("2023-12-31".into());
+        assert!(matches!(
+            vault.register(bad),
+            Err(LdgrError::InvalidInput(_))
+        ));
+        let mut bad = query(vec![]);
+        bad.begin_date = Some("2024-13-01".into());
+        assert!(matches!(
+            vault.register(bad),
+            Err(LdgrError::InvalidInput(_))
+        ));
+    }
+
+    /// N-09 baseline (run with `--release --ignored --nocapture`): register
+    /// pages over 10 years of data (50,000 transactions, 150,000 postings).
+    #[test]
+    #[ignore = "performance measurement"]
+    fn register_performance_baseline() {
+        use std::fmt::Write as _;
+        let (_dir, vault) = unlocked_vault();
+        let mut journal = String::new();
+        for i in 0..50_000u32 {
+            let day = 1 + i % 28;
+            let month = 1 + (i / 28) % 12;
+            let year = 2016 + i / 5000;
+            let _ = write!(
+                journal,
+                "{year}-{month:02}-{day:02} Payee {i}\n    Expenses:Food  {}.{:02} USD\n    Expenses:Misc  1 USD\n    Assets:Checking\n\n",
+                i % 200,
+                i % 100
+            );
+        }
+        vault.import_journal(journal).unwrap();
+        let checking = vault
+            .list_accounts(true)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Assets:Checking")
+            .unwrap()
+            .id;
+        let time = |label: &str, accounts: Vec<String>, offset: u32, search: Option<&str>| {
+            let start = std::time::Instant::now();
+            let page = vault
+                .register(FfiRegisterQuery {
+                    account_ids: accounts,
+                    include_subaccounts: false,
+                    begin_date: None,
+                    end_date: None,
+                    statuses: vec![],
+                    search: search.map(Into::into),
+                    offset,
+                    limit: 100,
+                })
+                .unwrap();
+            println!(
+                "{label}: {:?} ({} of {})",
+                start.elapsed(),
+                page.rows.len(),
+                page.total
+            );
+        };
+        time("account, first page", vec![checking.clone()], 0, None);
+        time("account, deep page", vec![checking.clone()], 49_900, None);
+        time(
+            "account, search",
+            vec![checking.clone()],
+            0,
+            Some("payee 4999"),
+        );
+        time("all accounts, first page", vec![], 0, None);
     }
 
     // ── #362 review round 2 ────────────────────────────────────────────────────

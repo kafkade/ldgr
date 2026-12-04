@@ -57,9 +57,10 @@ final class VaultDataStore {
         Dictionary(uniqueKeysWithValues: accounts.map { ($0.name, $0.type) })
     }
 
-    /// Transactions sorted by date descending.
+    /// Transactions newest first, in the vault's stable register order (date,
+    /// then creation order within a day).
     var sortedTransactions: [Transaction] {
-        transactions.sorted { $0.date > $1.date }
+        transactions
     }
 
     /// Net worth grouped by commodity: sum(assets) - sum(liabilities).

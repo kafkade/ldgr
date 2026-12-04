@@ -115,6 +115,12 @@ Unsupported features (includes, automated or periodic transactions, lot notation
   matching the type, hledger-safe segments) and `ensure_account_name_free` (no case-insensitive
   duplicate among active accounts, archived included). Archived accounts refuse new local postings
   (`transactions::ensure_postable`) but keep history; the sync apply path doesn't enforce it.
+- **Transactions and register (R-05, R-06):** FFI add/edit must pass
+  `accounting::balancing::check_balanced` (per commodity, at most one inferred amount); the
+  register reads with `resolve_lenient` and never fails on legacy rows (`balance()` doesn't infer
+  yet). Edits are in place via `transactions::update_transaction_with_sync_in` (version CAS,
+  posting ids retained). Dates are civil `YYYY-MM-DD` strings; shipped code orders transactions by
+  `(date, id)`. `storage::register` documents the register semantics.
 - **Amounts in text:** `ldgr_core::accounting::quantity` is the one exact grammar
   (`-?DIGITS(.DIGITS)?`, never rounded) for the FFI, the journal parser and stored values; sums
   that must be exact use `checked_exact_add` / `try_compute_balance`.

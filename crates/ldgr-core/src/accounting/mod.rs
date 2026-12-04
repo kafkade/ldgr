@@ -3,6 +3,7 @@
 //! This module implements a strict subset of hledger's journal format.
 //! See `docs/journal-subset.md` for the full specification.
 
+pub mod balancing;
 pub mod lots;
 pub mod parser;
 pub mod quantity;

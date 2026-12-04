@@ -20,6 +20,8 @@ pub mod opening_balances;
 #[cfg(feature = "sqlite")]
 pub mod prices;
 #[cfg(feature = "sqlite")]
+pub mod register;
+#[cfg(feature = "sqlite")]
 pub mod schema;
 #[cfg(feature = "sqlite")]
 pub mod sync;
