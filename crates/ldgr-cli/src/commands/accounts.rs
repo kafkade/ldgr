@@ -27,7 +27,7 @@ pub fn run_list(vault_path: &std::path::Path, flat: bool) -> Result<()> {
         }
     } else {
         let mut table = Table::new();
-        table.load_preset(UTF8_FULL_CONDENSED);
+        table.load_style(UTF8_FULL_CONDENSED);
         table.set_header(vec!["Account", "Type", "Commodity"]);
         for acct in &accounts {
             table.add_row(vec![

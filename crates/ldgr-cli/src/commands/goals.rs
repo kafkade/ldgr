@@ -216,7 +216,7 @@ pub fn run_list(vault_path: &Path, output: &str) -> Result<()> {
     }
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
+    table.load_style(UTF8_FULL_CONDENSED);
     table.set_header(vec![
         "ID",
         "Name",
@@ -361,7 +361,7 @@ pub fn run_project(
 
 fn print_band(band: &ProjectionBand) {
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
+    table.load_style(UTF8_FULL_CONDENSED);
     table.set_header(vec![
         "Scenario",
         "Annual rate",
@@ -515,7 +515,7 @@ pub fn run_allocate(vault_path: &Path, budget: &str, strategy: &str, output: &st
     }
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
+    table.load_style(UTF8_FULL_CONDENSED);
     table.set_header(vec!["Goal", "Allocated", "Required", "Meets", "Shortfall"]);
     for a in &allocations {
         table.add_row(vec![

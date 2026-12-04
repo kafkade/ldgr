@@ -40,7 +40,7 @@ fn print_table(report: &ldgr_core::accounting::BalanceSheet) {
     }
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
+    table.load_style(UTF8_FULL_CONDENSED);
     table.set_header(vec!["Account", "Balance"]);
 
     if !report.assets.is_empty() {
