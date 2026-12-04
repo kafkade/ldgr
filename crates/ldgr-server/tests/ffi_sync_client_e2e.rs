@@ -298,7 +298,7 @@ async fn ffi_single_secret_full_round_trip() {
     let txns = device_b_vault.list_transactions().unwrap();
     assert_eq!(txns.len(), 1, "transaction should materialize on device B");
     assert_eq!(txns[0].description, "Grocery store");
-    assert_eq!(device_b_vault.list_accounts().unwrap().len(), 2);
+    assert_eq!(device_b_vault.list_accounts(true).unwrap().len(), 2);
 
     // Idempotent: re-ingesting the same blob applies nothing.
     let again = device_b_vault.ingest_batch(fetched).unwrap();

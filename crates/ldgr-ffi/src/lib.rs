@@ -28,6 +28,7 @@ use ldgr_core::crypto::{
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
 use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::journal_import;
+use ldgr_core::storage::opening_balances;
 use ldgr_core::storage::schema;
 use ldgr_core::storage::sync as sync_storage;
 use ldgr_core::storage::transactions::{self, NewPosting, NewTransaction, TransactionStatus};
@@ -85,9 +86,11 @@ impl From<StorageError> for LdgrError {
     fn from(e: StorageError) -> Self {
         match e {
             StorageError::NotFound(msg) => Self::NotFound(msg),
-            StorageError::Conflict(msg) => Self::Conflict(msg),
+            StorageError::Conflict(msg) | StorageError::ConstraintViolation(msg) => {
+                Self::Conflict(msg)
+            }
             StorageError::InvalidInput(msg) => Self::InvalidInput(msg),
-            other => Self::StorageError(other.to_string()),
+            other @ StorageError::Database(_) => Self::StorageError(other.to_string()),
         }
     }
 }
@@ -136,6 +139,15 @@ pub struct FfiAccount {
     pub id: String,
     pub name: String,
     pub account_type: String,
+    pub commodity: Option<String>,
+    /// Archived: hidden from pickers, refuses new postings, history kept.
+    pub archived: bool,
+}
+
+/// One account's opening balance; `amount` is exact decimal text.
+pub struct FfiOpeningBalance {
+    pub account_id: String,
+    pub amount: String,
     pub commodity: Option<String>,
 }
 
@@ -1188,6 +1200,10 @@ impl LdgrVault {
     }
 
     /// Create a new account. Returns the account ID.
+    ///
+    /// The name must follow the five-root hierarchy for its type
+    /// (`Assets:…` for an asset, and so on) and must not collide with another
+    /// active account, ignoring case (release-alpha R-04).
     pub fn add_account(
         &self,
         name: String,
@@ -1196,32 +1212,104 @@ impl LdgrVault {
     ) -> Result<String, LdgrError> {
         self.guarded(|| {
             let input = NewAccount {
-                name,
                 account_type: parse_account_type(&account_type)?,
+                name,
                 commodity,
                 parent_id: None,
                 note: None,
             };
+            accounts::validate_account_name(&input.name, input.account_type)?;
             self.write(|tx, _| {
+                accounts::ensure_account_name_free(tx, &input.name, None)?;
                 let ctx = next_sync_context(tx)?;
                 Ok(accounts::create_account_with_sync_in(tx, &input, &ctx)?.id)
             })
         })
     }
 
-    /// List all accounts.
-    pub fn list_accounts(&self) -> Result<Vec<FfiAccount>, LdgrError> {
+    /// List accounts. Archived accounts are included only when asked: callers
+    /// resolving names for history need them, pickers don't.
+    pub fn list_accounts(&self, include_archived: bool) -> Result<Vec<FfiAccount>, LdgrError> {
         self.with_store(|s| {
             let accts = accounts::list_accounts(s.conn, &ListOptions::default())?;
             Ok(accts
                 .into_iter()
+                .filter(|a| include_archived || !a.archived)
                 .map(|a| FfiAccount {
                     id: a.id,
                     name: a.name,
                     account_type: format_account_type(a.account_type),
                     commodity: a.commodity,
+                    archived: a.archived,
                 })
                 .collect())
+        })
+    }
+
+    /// Rename an account. It keeps its id, type and postings; the new name
+    /// follows the same rules as [`Self::add_account`]. Sub-accounts keep their
+    /// own names.
+    pub fn rename_account(&self, id: String, new_name: String) -> Result<(), LdgrError> {
+        self.guarded(|| {
+            self.write(|tx, _| {
+                let ctx = next_sync_context(tx)?;
+                accounts::rename_account_with_sync_in(tx, &id, &new_name, &ctx)?;
+                Ok(())
+            })
+        })
+    }
+
+    /// Archive an account: it keeps its history and name, is left out of
+    /// `list_accounts(false)`, and refuses new postings until restored.
+    pub fn archive_account(&self, id: String) -> Result<(), LdgrError> {
+        self.set_archived(&id, true)
+    }
+
+    /// Restore an archived account.
+    pub fn unarchive_account(&self, id: String) -> Result<(), LdgrError> {
+        self.set_archived(&id, false)
+    }
+
+    fn set_archived(&self, id: &str, archived: bool) -> Result<(), LdgrError> {
+        self.guarded(|| {
+            self.write(|tx, _| {
+                let ctx = next_sync_context(tx)?;
+                accounts::set_account_archived_with_sync_in(tx, id, archived, &ctx)?;
+                Ok(())
+            })
+        })
+    }
+
+    /// Record opening balances dated `date` as one balanced transaction, with
+    /// one offsetting posting per commodity against `equity_account` (an id or
+    /// name of an equity account; default `Equity:Opening Balances`, created if
+    /// missing). Returns the transaction ID. All or nothing.
+    pub fn add_opening_balances(
+        &self,
+        date: String,
+        balances: Vec<FfiOpeningBalance>,
+        equity_account: Option<String>,
+    ) -> Result<String, LdgrError> {
+        self.guarded(|| {
+            validate_date(&date)?;
+            let entries = balances
+                .iter()
+                .map(|b| {
+                    Ok(opening_balances::OpeningBalance {
+                        account_id: b.account_id.clone(),
+                        amount: quantity::parse_exact(&b.amount).map_err(amount_error)?,
+                        commodity: b.commodity.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, LdgrError>>()?;
+            self.write(|tx, _| {
+                Ok(opening_balances::record_opening_balances_in(
+                    tx,
+                    &date,
+                    &entries,
+                    equity_account.as_deref(),
+                )?)
+            })
         })
     }
 
@@ -1946,7 +2034,7 @@ mod tests {
             .unwrap();
 
         // List accounts
-        let accts = vault.list_accounts().unwrap();
+        let accts = vault.list_accounts(true).unwrap();
         assert_eq!(accts.len(), 2);
 
         // Add transaction
@@ -2010,7 +2098,7 @@ mod tests {
 
         assert_eq!(summary.transactions_imported, 2);
         assert_eq!(summary.accounts_created, 3);
-        assert_eq!(vault.list_accounts().unwrap().len(), 3);
+        assert_eq!(vault.list_accounts(true).unwrap().len(), 3);
         assert_eq!(vault.list_transactions().unwrap().len(), 2);
     }
 
@@ -2030,7 +2118,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, LdgrError::InvalidInput(_)));
         assert_eq!(vault.list_transactions().unwrap().len(), 0);
-        assert_eq!(vault.list_accounts().unwrap().len(), 0);
+        assert_eq!(vault.list_accounts(true).unwrap().len(), 0);
     }
 
     #[test]
@@ -2067,7 +2155,7 @@ mod tests {
         let path = dir.path().to_string_lossy().to_string();
 
         let vault = LdgrVault::new(path).unwrap();
-        assert!(vault.list_accounts().is_err());
+        assert!(vault.list_accounts(true).is_err());
         assert!(vault.vault_name().is_err());
     }
 
@@ -2113,7 +2201,7 @@ mod tests {
         assert_eq!(vault.vault_name().unwrap(), "Session Test");
 
         // Data persisted
-        let accts = vault.list_accounts().unwrap();
+        let accts = vault.list_accounts(true).unwrap();
         assert_eq!(accts.len(), 1);
         assert_eq!(accts[0].name, "Assets:Cash");
     }
@@ -2220,7 +2308,7 @@ mod tests {
 
         // Sanity: B starts empty and the two devices differ.
         assert!(vault_b.list_transactions().unwrap().is_empty());
-        assert!(vault_b.list_accounts().unwrap().is_empty());
+        assert!(vault_b.list_accounts(true).unwrap().is_empty());
         assert_ne!(
             vault_a.sync_status().unwrap().device_id,
             vault_b.sync_status().unwrap().device_id,
@@ -2251,7 +2339,7 @@ mod tests {
         let txns = vault_b.list_transactions().unwrap();
         assert_eq!(txns.len(), 1, "transaction should be present on device B");
         assert_eq!(txns[0].description, "Grocery store");
-        let accts = vault_b.list_accounts().unwrap();
+        let accts = vault_b.list_accounts(true).unwrap();
         assert_eq!(
             accts.len(),
             2,
@@ -2495,7 +2583,7 @@ mod tests {
             )
             .unwrap();
         let names: Vec<_> = creator
-            .list_accounts()
+            .list_accounts(true)
             .unwrap()
             .into_iter()
             .map(|a| a.name)
@@ -2714,7 +2802,10 @@ mod tests {
         assert!(matches!(unlock.join().unwrap(), Err(LdgrError::Cancelled)));
         vault.finish_lock(ticket);
         assert!(!vault.is_unlocked());
-        assert!(matches!(vault.list_accounts(), Err(LdgrError::VaultLocked)));
+        assert!(matches!(
+            vault.list_accounts(true),
+            Err(LdgrError::VaultLocked)
+        ));
     }
 
     #[test]
@@ -2760,7 +2851,7 @@ mod tests {
         let before = (
             vault.list_transactions().unwrap().len(),
             vault.pending_sync_events().unwrap().len(),
-            vault.list_accounts().unwrap().len(),
+            vault.list_accounts(true).unwrap().len(),
             lamport(&vault),
         );
 
@@ -2815,7 +2906,7 @@ mod tests {
         let after = (
             vault.list_transactions().unwrap().len(),
             vault.pending_sync_events().unwrap().len(),
-            vault.list_accounts().unwrap().len(),
+            vault.list_accounts(true).unwrap().len(),
             lamport(&vault),
         );
         assert_eq!(
@@ -2872,7 +2963,10 @@ mod tests {
         assert!(matches!(err, LdgrError::Internal));
         assert!(!err.to_string().contains("SECRET"));
         assert!(!vault.is_unlocked());
-        assert!(matches!(vault.list_accounts(), Err(LdgrError::VaultLocked)));
+        assert!(matches!(
+            vault.list_accounts(true),
+            Err(LdgrError::VaultLocked)
+        ));
         let lines = PANIC_LINES.lock().unwrap().clone();
         assert!(lines.iter().any(|l| l == REDACTED_PANIC), "{lines:?}");
         assert!(lines.iter().all(|l| !l.contains("SECRET")), "{lines:?}");
@@ -3004,7 +3098,7 @@ mod tests {
             "{err:?}"
         );
         assert!(vault.list_transactions().unwrap().is_empty());
-        assert!(vault.list_accounts().unwrap().is_empty());
+        assert!(vault.list_accounts(true).unwrap().is_empty());
     }
 
     #[test]
@@ -3280,5 +3374,202 @@ mod tests {
         replace.join().unwrap().unwrap();
         ran.recv_timeout(WAIT).unwrap();
         assert!(!vault.is_unlocked());
+    }
+
+    // ── #364: account lifecycle and opening balances (R-04) ────────────────────
+
+    #[test]
+    fn account_names_follow_the_hierarchy_rules() {
+        let (_dir, vault) = unlocked_vault();
+        for (name, kind) in [
+            ("Bank", "asset"),
+            ("Assets:Cash", "expense"),
+            ("Assets::Cash", "asset"),
+            ("Assets:My  Cash", "asset"),
+        ] {
+            let err = vault
+                .add_account(name.into(), kind.into(), None)
+                .unwrap_err();
+            assert!(matches!(err, LdgrError::InvalidInput(_)), "{name}: {err:?}");
+        }
+        vault
+            .add_account("Assets:Cash".into(), "asset".into(), None)
+            .unwrap();
+        let err = vault
+            .add_account("Assets:CASH".into(), "asset".into(), None)
+            .unwrap_err();
+        assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+        assert_eq!(vault.list_accounts(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rename_keeps_identity_and_history() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "x".into(),
+                "cleared".into(),
+                vec![posting(&a, "5"), posting(&e, "-5")],
+            )
+            .unwrap();
+        vault
+            .rename_account(a.clone(), "Assets:Wallet".into())
+            .unwrap();
+        let renamed = vault
+            .list_accounts(false)
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == a)
+            .unwrap();
+        assert_eq!(renamed.name, "Assets:Wallet");
+        let txns = vault.list_transactions().unwrap();
+        assert!(txns[0].postings.iter().any(|p| p.account_id == a));
+        assert!(
+            vault
+                .rename_account(a.clone(), "Equity:Opening".into())
+                .is_err()
+        );
+        assert!(matches!(
+            vault.rename_account("missing".into(), "Assets:X".into()),
+            Err(LdgrError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn archive_hides_refuses_postings_and_keeps_history() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "x".into(),
+                "cleared".into(),
+                vec![posting(&a, "5"), posting(&e, "-5")],
+            )
+            .unwrap();
+        vault.archive_account(a.clone()).unwrap();
+        assert!(
+            vault
+                .list_accounts(false)
+                .unwrap()
+                .iter()
+                .all(|x| x.id != a)
+        );
+        assert!(
+            vault
+                .list_accounts(true)
+                .unwrap()
+                .iter()
+                .any(|x| x.id == a && x.archived)
+        );
+        let err = vault
+            .add_transaction(
+                "2024-01-02".into(),
+                "y".into(),
+                "cleared".into(),
+                vec![posting(&a, "1"), posting(&e, "-1")],
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, LdgrError::InvalidInput(m) if m.contains("archived")),
+            "{err:?}"
+        );
+        // History and balances are kept.
+        assert_eq!(vault.list_transactions().unwrap().len(), 1);
+        let balances = vault.balance(None, None, None).unwrap();
+        assert!(balances.iter().any(|b| b.account == a && b.amount == "5"));
+
+        vault.unarchive_account(a.clone()).unwrap();
+        vault
+            .add_transaction(
+                "2024-01-02".into(),
+                "y".into(),
+                "cleared".into(),
+                vec![posting(&a, "1"), posting(&e, "-1")],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn opening_balances_post_one_balanced_transaction() {
+        let (_dir, vault) = unlocked_vault();
+        let cash = vault
+            .add_account("Assets:Cash".into(), "asset".into(), Some("USD".into()))
+            .unwrap();
+        let card = vault
+            .add_account(
+                "Liabilities:Card".into(),
+                "liability".into(),
+                Some("USD".into()),
+            )
+            .unwrap();
+        let entry = |id: &str, amount: &str| FfiOpeningBalance {
+            account_id: id.into(),
+            amount: amount.into(),
+            commodity: Some("USD".into()),
+        };
+        let id = vault
+            .add_opening_balances(
+                "2024-01-01".into(),
+                vec![entry(&cash, "1000.00"), entry(&card, "-250.25")],
+                None,
+            )
+            .unwrap();
+        let txn = vault
+            .list_transactions()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        assert_eq!(txn.postings.len(), 3);
+        let equity = vault
+            .list_accounts(false)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Equity:Opening Balances")
+            .unwrap();
+        assert_eq!(equity.account_type, "equity");
+        let balances = vault.balance(None, None, None).unwrap();
+        let of = |acct: &str| {
+            balances
+                .iter()
+                .find(|b| b.account == acct)
+                .unwrap()
+                .amount
+                .clone()
+        };
+        assert_eq!(of(&equity.id), "-749.75");
+
+        // Invalid input writes nothing (not even the equity account).
+        let (_dir2, other) = unlocked_vault();
+        let x = other
+            .add_account("Assets:X".into(), "asset".into(), None)
+            .unwrap();
+        for bad in [
+            vec![],
+            vec![entry(&x, "1e3")],
+            vec![entry(&x, "0")],
+            vec![entry(&x, "1"), entry(&x, "2")],
+        ] {
+            assert!(
+                other
+                    .add_opening_balances("2024-01-01".into(), bad, None)
+                    .is_err()
+            );
+        }
+        assert!(
+            other
+                .add_opening_balances("not-a-date".into(), vec![entry(&x, "1")], None)
+                .is_err()
+        );
+        assert!(
+            other
+                .add_opening_balances("2024-01-01".into(), vec![entry(&x, "1")], Some(x.clone()))
+                .is_err()
+        );
+        assert!(other.list_transactions().unwrap().is_empty());
+        assert_eq!(other.list_accounts(true).unwrap().len(), 1);
     }
 }

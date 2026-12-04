@@ -61,6 +61,23 @@ public struct Account: Sendable, Identifiable {
     public let name: String
     public let type: AccountKind
     public let commodity: String?
+    /// Archived accounts keep their history but are hidden from pickers and
+    /// refuse new postings until restored.
+    public let isArchived: Bool
+}
+
+/// One account's starting balance for ``LdgrClient/addOpeningBalances(date:balances:equityAccount:)``.
+public struct OpeningBalance: Sendable {
+    public let accountId: String
+    /// Exact decimal text (see ``LdgrAmount/normalize(_:)``).
+    public let amount: String
+    public let commodity: String?
+
+    public init(accountId: String, amount: String, commodity: String? = nil) {
+        self.accountId = accountId
+        self.amount = amount
+        self.commodity = commodity
+    }
 }
 
 /// A transaction with its postings.
@@ -95,7 +112,9 @@ public final class SyncTicket: Sendable {
     public func revoke() { valid.withLock { $0 = false } }
 }
 
-/// A consistent read of the ledger: see ``LdgrClient/snapshot()``.
+/// A consistent read of the ledger: see ``LdgrClient/snapshot()``. `accounts`
+/// includes archived accounts so history can show their names; filter on
+/// ``Account/isArchived`` for pickers.
 public struct LedgerSnapshot: Sendable {
     public let vaultName: String
     public let accounts: [Account]
@@ -530,9 +549,47 @@ public actor LdgrClient {
         }
     }
 
-    /// List all accounts.
-    public nonisolated func listAccounts() async throws(LdgrClientError) -> [Account] {
-        try await submit(Self.accounts)
+    /// List accounts. Archived accounts are left out unless `includeArchived`
+    /// (needed to show names in history, not in pickers).
+    public nonisolated func listAccounts(includeArchived: Bool = false) async throws(LdgrClientError) -> [Account] {
+        try await submit { try Self.accounts($0, includeArchived: includeArchived) }
+    }
+
+    /// Rename an account. It keeps its identity, type and history; the name
+    /// must start with its type's root (`Assets:`, `Liabilities:`, `Equity:`,
+    /// `Income:` or `Expenses:`) and not match another account, ignoring case.
+    public nonisolated func renameAccount(id: String, to newName: String) async throws(LdgrClientError) {
+        try await submit { try $0.renameAccount(id: id, newName: newName) }
+    }
+
+    /// Archive an account: hidden from pickers, refuses new postings, history kept.
+    public nonisolated func archiveAccount(id: String) async throws(LdgrClientError) {
+        try await submit { try $0.archiveAccount(id: id) }
+    }
+
+    /// Restore an archived account.
+    public nonisolated func unarchiveAccount(id: String) async throws(LdgrClientError) {
+        try await submit { try $0.unarchiveAccount(id: id) }
+    }
+
+    /// Record opening balances as one balanced transaction against
+    /// `equityAccount` (an equity account's id or name; default
+    /// `Equity:Opening Balances`, created if missing). Returns the transaction
+    /// ID. All or nothing.
+    public nonisolated func addOpeningBalances(
+        date: String,
+        balances: [OpeningBalance],
+        equityAccount: String? = nil
+    ) async throws(LdgrClientError) -> String {
+        try await submit {
+            try $0.addOpeningBalances(
+                date: date,
+                balances: balances.map {
+                    FfiOpeningBalance(accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity)
+                },
+                equityAccount: equityAccount
+            )
+        }
     }
 
     /// Add a new transaction. Returns the transaction ID.
@@ -622,7 +679,7 @@ public actor LdgrClient {
         try await submit { vault in
             LedgerSnapshot(
                 vaultName: try vault.vaultName(),
-                accounts: try Self.accounts(vault),
+                accounts: try Self.accounts(vault, includeArchived: true),
                 transactions: try Self.transactions(vault),
                 balances: try Self.balances(vault)
             )
@@ -633,13 +690,14 @@ public actor LdgrClient {
         postings.map { FfiNewPosting(accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity) }
     }
 
-    @Sendable private static func accounts(_ vault: LdgrVault) throws -> [Account] {
-        try vault.listAccounts().map { ffi in
+    private static func accounts(_ vault: LdgrVault, includeArchived: Bool) throws -> [Account] {
+        try vault.listAccounts(includeArchived: includeArchived).map { ffi in
             Account(
                 id: ffi.id,
                 name: ffi.name,
                 type: AccountKind(rawValue: ffi.accountType) ?? .asset,
-                commodity: ffi.commodity
+                commodity: ffi.commodity,
+                isArchived: ffi.archived
             )
         }
     }

@@ -304,6 +304,44 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertEqual(txns.first?.description, "new")
     }
 
+    func testAccountLifecycleAndOpeningBalances() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset, commodity: "USD")
+        let card = try await client.addAccount(name: "Liabilities:Card", type: .liability, commodity: "USD")
+
+        let opening = try await client.addOpeningBalances(
+            date: "2024-01-01",
+            balances: [
+                OpeningBalance(accountId: cash, amount: "1000.00", commodity: "USD"),
+                OpeningBalance(accountId: card, amount: "-250.25", commodity: "USD"),
+            ]
+        )
+        let txns = try await client.listTransactions()
+        XCTAssertEqual(txns.map(\.id), [opening])
+
+        try await client.renameAccount(id: cash, to: "Assets:Wallet")
+        do {
+            try await client.renameAccount(id: card, to: "assets:wallet")
+            XCTFail("names must follow the hierarchy rules")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+
+        try await client.archiveAccount(id: card)
+        let active = try await client.listAccounts().map(\.name)
+        XCTAssertFalse(active.contains("Liabilities:Card"))
+        XCTAssertTrue(active.contains("Assets:Wallet"))
+        let all = try await client.listAccounts(includeArchived: true)
+        XCTAssertEqual(all.first { $0.id == card }?.isArchived, true)
+        let snapshot = try await client.snapshot()
+        XCTAssertTrue(snapshot.accounts.contains { $0.id == card }, "history still resolves the name")
+
+        try await client.unarchiveAccount(id: card)
+        let restored = try await client.listAccounts().map(\.id)
+        XCTAssertTrue(restored.contains(card))
+    }
+
     func testErrorMappingIsTypedAndPayloadFree() {
         XCTAssertEqual(LdgrClientError(from: .Internal(message: "x")), .internal)
         XCTAssertEqual(LdgrClientError(from: .Cancelled(message: "x")), .cancelled)

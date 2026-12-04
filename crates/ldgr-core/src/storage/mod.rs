@@ -16,6 +16,8 @@ pub mod goals;
 #[cfg(feature = "sqlite")]
 pub mod journal_import;
 #[cfg(feature = "sqlite")]
+pub mod opening_balances;
+#[cfg(feature = "sqlite")]
 pub mod prices;
 #[cfg(feature = "sqlite")]
 pub mod schema;
