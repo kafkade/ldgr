@@ -122,6 +122,11 @@ Migration is **user-driven**, never silent: the CLI's `ldgr unlock` only *detect
 plus `migrate(password)` and `migrate_with_session_key(key)` (biometric-upgrade path); the app
 runs migration explicitly before opening. Web needs no migration — it was never plaintext at rest.
 
+> **Amended for the alpha (#363, ADR-012 D-14):** the iPhone and Mac app no longer migrate. A
+> legacy plaintext store is detected (`store_state`) and left untouched behind an explicit reset,
+> and a leftover `vault.db.plaintext.bak` is deleted only after the encrypted store opens with its
+> key. The FFI migration entry points remain for dormant tooling.
+
 ## Consequences
 
 ### Positive

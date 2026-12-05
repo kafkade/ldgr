@@ -255,7 +255,8 @@ values are whatever the header stores):
 | Preset | memory (KiB) | iterations | parallelism |
 | --- | --- | --- | --- |
 | Desktop | `262144` (256 MiB) | `3` | `4` |
-| Mobile | `65536` (64 MiB) | `4` | `2` |
+| Alpha floor (new iPhone/Mac vaults; ADR-013 §4, provisional) | `131072` (128 MiB) | `3` | `4` |
+| Mobile (vaults from earlier app builds) | `65536` (64 MiB) | `4` | `2` |
 | WASM | `65536` (64 MiB) | `3` | `1` |
 
 On derivation, the implementation also enforces lower bounds: `memory_cost_kib ≥

@@ -207,8 +207,11 @@ for memory/swap limitations.
 
 The ledger store's encryption does not cover every local record:
 
-- CLI and Apple working-store migrations retain `vault.db.plaintext.bak` for
-  backout; they do not automatically remove that readable copy or older backups.
+- The CLI working-store migration retains `vault.db.plaintext.bak` for backout and
+  doesn't remove it. The iPhone and Mac app don't migrate; they remove a leftover
+  backup once the encrypted store opens with its key (or on explicit reset), and
+  remove the widget summaries earlier builds left in the `group.com.kafkade.ldgr`
+  App Group (#363). Older OS backups aren't affected.
 - CLI session metadata exposes the vault path and timestamps. The session key is
   cached in the OS keystore; Apple biometric/user-presence unlock caches the vault
   session key in the device-only Keychain, not the MEK.

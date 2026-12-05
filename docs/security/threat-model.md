@@ -60,7 +60,7 @@ rather than silently assumed away.
 | **Vault recovery key** | Client memory during creation/recovery and the user's retained copy; distinct from the account-authentication Emergency Kit | 256-bit random; wraps VK independently of the password |
 | **Vault metadata** (vault name, `created_at`) | Encrypted blob in the header (`encrypted_metadata`) | AES-256-GCM under VK — **not** readable without unlocking |
 | **Header KDF parameters** (`salt`, `argon2_params`, `format_version`, `kdf_version`) | **Plaintext** in the header (`VaultHeader`) | Parseable without the password; only *indirectly* authenticated (see [§9](#9-future-improvements)) |
-| **Legacy working-store backup** | `vault.db.plaintext.bak` after migration | **Not encrypted by migration**; retained for backout |
+| **Legacy working-store backup** | `vault.db.plaintext.bak` after a CLI migration (or one by an earlier app build) | **Not encrypted.** The iPhone and Mac app no longer migrate; they delete this file once the encrypted store opens with its key, or on an explicit reset (#363). The dormant CLI still retains it |
 | **Local labels and derived caches** | Filesystem names/session metadata, web vault-name keys, native widget/intent data and watch summaries | Outside the vault-envelope guarantee; see §4.3 and the privacy inventory |
 
 A useful consequence: an attacker holding the raw vault file can read the Argon2id
@@ -173,10 +173,12 @@ encryption does not rescue a weak password or an accessible cached key.
 A locked OS screen does not itself prove that the application session or cached key
 has been cleared.
 
-**Migration does not eliminate every plaintext copy.** CLI and FFI migrations verify
-the encrypted replacement but deliberately retain the original as
-`vault.db.plaintext.bak`. It is not automatically removed and may also be present in
-older backups or snapshots. Until those copies are dealt with, readable financial
+**Migration does not eliminate every plaintext copy.** The (dormant) CLI migration
+verifies the encrypted replacement but deliberately retains the original as
+`vault.db.plaintext.bak`. The iPhone and Mac app never migrate: a plaintext store is
+left untouched behind an explicit reset, and a leftover backup is deleted only after
+the encrypted store opens with its key or by that reset (#363). Copies may still be
+present in older OS backups or snapshots. Until those copies are dealt with, readable financial
 data remains outside the encrypted working-store boundary. Removing a file is not
 a secure-erasure guarantee.
 
@@ -270,7 +272,8 @@ be mistaken for guarantees provided by the vault format.
 - **A compromised or rooted operating system.** Root-level access can read process memory,
   intercept syscalls, or harvest cached keys (including a biometric-unlock vault session key in the OS
   keychain). Application-level encryption cannot defeat a hostile OS (see §4.6).
-- **Plaintext copies and derived caches.** Migration retains a plaintext backup.
+- **Plaintext copies and derived caches.** CLI migration retains a plaintext backup (the app
+  removes it; see §3).
   Local labels, native widget/intent data and watch summaries are not vault-encrypted.
   Native database encryption and sealed web ledger persistence do not automatically
   protect those copies or separately stored sync credentials.
@@ -302,7 +305,8 @@ resistance against an acceptable unlock latency on real hardware:
 | Profile | Memory | Iterations | Parallelism | Rationale |
 |---------|--------|-----------|-------------|-----------|
 | **Desktop** | 256 MB | 3 | 4 | Ample RAM and cores → maximize memory hardness, the strongest lever against parallel attackers |
-| **Mobile** | 64 MB | 4 | 2 | Less RAM and stricter latency budgets → trade memory down, raise iterations to partially compensate |
+| **Alpha floor** (new iPhone and Mac vaults) | 128 MiB | 3 | 4 | ADR-013 §4 candidate floor, **provisional** until measured on an A13-class iPhone and a Mac (#357, #388). Not yet enforced when opening older vaults |
+| **Mobile** (legacy) | 64 MB | 4 | 2 | Vaults created by earlier app builds; less RAM and stricter latency budgets → trade memory down, raise iterations to partially compensate |
 | **WASM** | 64 MB | 3 | 1 | Browser threading is limited, so single-threaded; memory bounded to keep page download/init reasonable |
 | **Test** | 64 KB | 1 | 1 | **Fast, deliberately weak — never for production.** Used only so the test suite runs quickly |
 
