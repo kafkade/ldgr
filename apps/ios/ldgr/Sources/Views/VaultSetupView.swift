@@ -53,13 +53,16 @@ struct VaultSetupView: View {
                 Section("Vault Name") {
                     TextField("e.g. Personal Finances", text: $vaultName)
                         .autocorrectionDisabled()
+                        .accessibilityIdentifier("setup.name")
                 }
 
                 Section {
                     SecureField("Master password", text: $password)
                         .textContentType(.newPassword)
+                        .accessibilityIdentifier("setup.password")
                     SecureField("Confirm password", text: $confirmPassword)
                         .textContentType(.newPassword)
+                        .accessibilityIdentifier("setup.confirm")
                     if let check, !password.isEmpty {
                         StrengthView(check: check)
                     }
@@ -90,6 +93,7 @@ struct VaultSetupView: View {
                         }
                     }
                     .disabled(!canCreate)
+                    .accessibilityIdentifier("setup.continue")
                 }
 
                 if let error {

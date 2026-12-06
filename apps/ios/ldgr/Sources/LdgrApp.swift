@@ -77,6 +77,9 @@ struct LdgrApp: App {
         LegacyCleanup.run()
         do {
             let newClient = try LdgrClient(path: appState.vaultPath)
+            #if DEBUG
+            try await UITestHooks.seedFixtureIfRequested(client: newClient)
+            #endif
             client = newClient
             await appState.refreshStoreState(client: newClient)
         } catch {

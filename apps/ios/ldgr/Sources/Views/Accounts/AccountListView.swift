@@ -181,6 +181,7 @@ struct AccountListView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel(node))
+        .accessibilityIdentifier("account.\(node.name)")
     }
 
     private func accessibilityLabel(_ node: AccountNode) -> String {

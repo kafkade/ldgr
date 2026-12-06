@@ -37,7 +37,7 @@ The XcodeGen project (`project.yml`) defines **one native multiplatform app targ
 | Scheme | Platform | Notes |
 | ------ | -------- | ----- |
 | `ldgr` | iOS 26+ / macOS 26+ | Shared SwiftUI sources and assets; native Mac navigation and commands |
-| `ldgr` (test action) | iOS Simulator / macOS | Hosted `ldgrTests`: vault lifecycle, relaunch and app-linked SQLCipher ciphertext |
+| `ldgr` (test action) | iOS Simulator / macOS | Hosted `ldgrTests`: vault lifecycle, relaunch and app-linked SQLCipher ciphertext. `ldgrUITests`: the app's screens driven with XCUITest |
 
 The iOS and macOS destinations share the same SwiftUI views. Genuinely platform-specific
 APIs (UIKit colours, tab-bar toolbar placements, `UIPasteboard`, keyboard
@@ -55,12 +55,20 @@ xcodegen generate
 xcodebuild build -scheme ldgr -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 xcodebuild build -scheme ldgr -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO
+# macOS: UI tests need a signed runner, so sign ad hoc with the sandbox-only entitlements.
 xcodebuild test -scheme ldgr -destination 'platform=macOS,arch=arm64' \
-  CODE_SIGNING_ALLOWED=NO
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+  LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements
 # Replace SIMULATOR_UDID with an available iPhone simulator from `xcrun simctl list`.
 xcodebuild test -scheme ldgr -destination 'id=SIMULATOR_UDID' \
   CODE_SIGNING_ALLOWED=NO
+# Only the UI tests (or only the hosted tests): add -only-testing:ldgrUITests
+# (or -skip-testing:ldgrUITests).
 ```
+
+Running the Mac UI tests takes over the mouse and keyboard for a couple of minutes. Use
+a Simulator no other project is driving: a shared booted Simulator can send the app to
+the background mid-test.
 
 Both destinations use bundle ID `com.kafkade.ldgr`. The shared, committed
 `ldgr/Info.plist` is not rewritten by XcodeGen. SDK-specific entitlements configure
@@ -70,12 +78,36 @@ prefixed `com.kafkade.ldgr` Keychain group. The vault lives in Documents inside
 the signed app's container.
 
 CI builds Mac, iOS Simulator and unsigned iOS-device apps, checks their SQLCipher
-linkage and dormant containment, and runs package and app tests on both platforms.
-CI tests are unsigned and do not test Keychain, biometrics, sandbox enforcement or
-CloudKit access. Those require provisioned builds (#358/#385); entitlement
-configuration alone does not enable sync or implement key custody.
+linkage and dormant containment, and runs package, app and UI tests on both platforms.
+CI's iOS tests are unsigned and its Mac tests ad-hoc signed with the sandbox-only
+entitlements; neither tests Keychain, biometrics or CloudKit access. Those require
+provisioned builds (#358/#385); entitlement configuration alone does not enable sync or
+implement key custody.
 Debug XCTest hosts use an isolated temporary vault path, never the developer's
 Documents vault.
+
+### UI tests
+
+`ldgrUITests` follows the pattern of kafkade/toku's UI tests. Each test launches the
+app on a fresh vault from Debug-only launch hooks (`ldgr/Sources/Services/UITestHooks.swift`,
+compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces this):
+
+| Hook | Effect |
+| ---- | ------ |
+| `LDGR_DATA_DIR=<name>` | The vault lives in `<name>` inside the app's temporary directory; only a bare folder name is accepted. |
+| `LDGR_FIXTURE=demo` | On first launch, creates that vault with the fixture password and imports the demo journal (`UITestHooks.demoJournal`, expected balances in its comment), then leaves it locked. |
+
+`LdgrUITestCase.makeApp` sets both, turns device unlock off and pins auto-lock so a run
+never depends on earlier ones. Its helpers hide the platform differences (tap or click, tab
+bar or sidebar, label or value), confirm keyboard focus and the typed length in secure
+fields, scroll lazily built rows into view, and on a timeout attach the accessibility tree
+and a screenshot and say which screen is showing. Screens carry accessibility identifiers
+named `screen.element` (`setup.password`, `recovery.key`, `unlock.submit`,
+`sidebar.accounts`, `account.Assets:Bank:Checking`, `register.balance`).
+
+Covered so far: vault creation with the recovery key typed back, relaunch and password
+unlock (J1), and the demo ledger's account balances and a register (J2, J4). Biometrics,
+Keychain custody and CloudKit need provisioned builds (#385) and stay out of these tests.
 
 ### App icon and accent colour
 

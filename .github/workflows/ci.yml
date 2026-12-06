@@ -382,7 +382,9 @@ jobs:
           scripts/check-apple-artifacts.sh app --archs "arm64" "$P/Debug-iphoneos/ldgr.app"
 
       # Keep test products separate: a hosted test run rebuilds the app for the
-      # active architecture and embeds its XCTest bundle.
+      # active architecture and embeds its XCTest bundle. UI tests (#426) need a
+      # signed runner on macOS: ad-hoc sign with the sandbox-only entitlements
+      # (iCloud, App Groups and Keychain groups need a provisioning profile).
       - name: Test app (macOS)
         working-directory: apps/ios
         run: |
@@ -390,10 +392,14 @@ jobs:
           xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
             -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath "$RUNNER_TEMP/app-tests-macos" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements \
             | tee "$RUNNER_TEMP/app-tests-macos.log"
-          for test in testVaultLifecycleAndRelaunch testAppWorkingStoreEncryptedAtRest testHostUsesTemporaryVaultDirectory; do
-            grep -q "AppTests $test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
+          for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
+              "AppTests testHostUsesTemporaryVaultDirectory" \
+              "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
+              "AccountsUITests testDemoAccountBalancesAndRegister"; do
+            grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
               || { echo "::error::app test $test did not pass on macOS"; exit 1; }
           done
 
@@ -406,8 +412,11 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/app-tests-ios" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             | tee "$RUNNER_TEMP/app-tests-ios.log"
-          for test in testVaultLifecycleAndRelaunch testAppWorkingStoreEncryptedAtRest testHostUsesTemporaryVaultDirectory; do
-            grep -q "AppTests $test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
+          for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
+              "AppTests testHostUsesTemporaryVaultDirectory" \
+              "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
+              "AccountsUITests testDemoAccountBalancesAndRegister"; do
+            grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
               || { echo "::error::app test $test did not pass on iOS"; exit 1; }
           done
 
