@@ -19,8 +19,10 @@ struct ConflictDetailView: View {
                 header
 
                 HStack(alignment: .top, spacing: 16) {
-                    payloadCard(title: "Local", payload: conflict.localPayload, color: .blue)
-                    payloadCard(title: "Remote", payload: conflict.remotePayload, color: .purple)
+                    payloadCard(title: "Local", systemImage: "iphone",
+                                payload: conflict.localPayload, color: .accentColor)
+                    payloadCard(title: "Remote", systemImage: "cloud",
+                                payload: conflict.remotePayload, color: .purple)
                 }
 
                 resolutionButtons
@@ -51,9 +53,11 @@ struct ConflictDetailView: View {
         }
     }
 
-    private func payloadCard(title: String, payload: String, color: Color) -> some View {
+    // Each side keeps its own label and symbol, matching its button, so the two
+    // never differ by colour alone; Local takes the app accent.
+    private func payloadCard(title: String, systemImage: String, payload: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
+            Label(title, systemImage: systemImage)
                 .font(.subheadline.bold())
                 .foregroundStyle(color)
 
@@ -74,9 +78,10 @@ struct ConflictDetailView: View {
             } label: {
                 Label("Keep Local", systemImage: "iphone")
                     .frame(maxWidth: .infinity)
+                    .foregroundStyle(isResolving ? Color.secondary : Color.onAccent)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.blue)
+            .tint(.brandAccent)
 
             Button {
                 Task { await resolve(.keepRemote) }

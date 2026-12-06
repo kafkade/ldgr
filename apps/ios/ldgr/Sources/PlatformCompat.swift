@@ -6,6 +6,14 @@ import SwiftUI
 // these thin shims pick the right platform API behind `#if`.
 
 extension Color {
+    /// ldgr's own accent (navy / light blue). Unlike `Color.accentColor`, a Mac
+    /// user's system accent never replaces it, so it can pair with `onAccent`.
+    static let brandAccent = Color("AccentColor")
+
+    /// Label colour on a `brandAccent` fill (paper on navy, night on the dark-mode
+    /// light blue, where the system's white would be about 2.8:1).
+    static let onAccent = Color("OnAccent")
+
     /// Primary window/background fill (`UIColor.systemBackground` on iOS,
     /// `NSColor.windowBackgroundColor` on macOS).
     static var platformBackground: Color {

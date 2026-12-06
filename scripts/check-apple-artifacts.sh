@@ -5,7 +5,8 @@
 #       No Swift package or Xcode project links the system SQLite.
 #   scripts/check-apple-artifacts.sh project
 #       One generated iPhone + Mac app and its hosted tests, correct floors and
-#       capabilities, no dormant targets or source files (#360, N-06/N-07).
+#       capabilities, no dormant targets or source files (#360, N-06/N-07); the
+#       app icon is the generated AppIcon.icon, its layers equal to the brand's (#401).
 #   scripts/check-apple-artifacts.sh xcframework
 #       bindings/swift/Frameworks/ldgr_ffiFFI.xcframework has exactly the iOS,
 #       iOS Simulator and macOS slices; every architecture of every slice carries
@@ -16,7 +17,8 @@
 #       SQLCipher (CommonCrypto) in one of its own Mach-O images, in every
 #       architecture of that image (and at least the --archs given). Expects
 #       unstripped (Debug, as CI builds) binaries: stripped Release images may
-#       hide these symbols from `nm` and fail the check.
+#       hide these symbols from `nm` and fail the check. Its compiled asset
+#       catalog has the light, dark and tinted app icon and the accent colour.
 #
 # Plain SQLite silently ignores `PRAGMA key` and writes the ledger in plaintext;
 # ldgr-ffi also refuses to open the store at runtime in that case (see
@@ -89,6 +91,10 @@ for name, target in targets.items():
         if name == "ldgr":
             require(settings["PRODUCT_BUNDLE_IDENTIFIER"] == "com.kafkade.ldgr",
                     "wrong bundle identifier")
+            require(settings.get("ASSETCATALOG_COMPILER_APPICON_NAME") == "AppIcon",
+                    "the app icon must be AppIcon")
+            require(settings.get("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME") == "AccentColor",
+                    "the accent colour must be AccentColor")
             for sdk, path in (("iphone*", "ldgr/ldgr.entitlements"),
                               ("macosx*", "ldgr-macos/ldgr-macos.entitlements")):
                 require(settings[f"CODE_SIGN_ENTITLEMENTS[sdk={sdk}]"] == path,
@@ -142,7 +148,21 @@ for source in sources.rglob("*.swift"):
 cleanup = (sources / "Services/LegacyCleanup.swift").read_text()
 require(not any(w in cleanup for w in (".set(", "write(", "createFile(", "register(")),
         "LegacyCleanup must only remove legacy data")
-print("project: one iPhone + Mac app, hosted tests, capabilities and dormant exclusions ok")
+# The app icon is the Icon Composer document brand/build.py generates (#401); its
+# layers must match the brand masters, and no asset-catalog icon may shadow it.
+resources = [objects[objects[f]["fileRef"]]
+             for p in targets["ldgr"]["buildPhases"]
+             if objects[p]["isa"] == "PBXResourcesBuildPhase"
+             for f in objects[p]["files"]]
+require(any(r.get("path") == "AppIcon.icon" and r.get("lastKnownFileType") == "wrapper.icon"
+            for r in resources), "ldgr must bundle AppIcon.icon as a resource")
+require(not list((root / "ldgr/Resources").rglob("AppIcon.appiconset")),
+        "AppIcon.appiconset would duplicate AppIcon.icon")
+for layer in ("dot.svg", "equals.svg"):
+    require((root / "ldgr/Resources/AppIcon.icon/Assets" / layer).read_bytes() ==
+            (Path("brand/assets/app-icon/layers") / layer).read_bytes(),
+            f"AppIcon.icon/Assets/{layer} differs from the brand layer; run brand/build.py")
+print("project: one iPhone + Mac app, hosted tests, capabilities, app icon and dormant exclusions ok")
 PY
 }
 
@@ -182,6 +202,34 @@ check_xcframework() {
     [ "$checked" -eq 5 ] || fail "expected 5 slice architectures, checked $checked"
 }
 
+# The compiled catalog carries the app icon in its light, dark and tinted
+# appearances and the accent colour with its dark variant (#401).
+check_app_assets() {
+    local app="$1" car info
+    car="$app/Assets.car"
+    [ -f "$car" ] || car="$app/Contents/Resources/Assets.car"
+    [ -f "$car" ] || fail "$app: no compiled asset catalog"
+    info=$(xcrun assetutil --info "$car") || fail "$car: assetutil failed"
+    python3 -c '
+import json, sys
+assets = json.load(sys.stdin)[1:]
+def appearances(name, kind):
+    return {a.get("Appearance", "") for a in assets
+            if a.get("Name") == name and a.get("AssetType") == kind}
+icon = appearances("AppIcon", "IconImageStack")
+accent = appearances("AccentColor", "Color")
+missing = []
+if not icon & {"UIAppearanceLight", "NSAppearanceNameAqua"}: missing.append("light icon")
+if not icon & {"UIAppearanceDark", "NSAppearanceNameDarkAqua"}: missing.append("dark icon")
+if "ISAppearanceTintable" not in icon: missing.append("tinted icon")
+if "" not in accent: missing.append("accent colour")
+if not accent & {"UIAppearanceDark", "NSAppearanceNameDarkAqua"}: missing.append("dark accent colour")
+if missing:
+    sys.exit("::error::" + sys.argv[1] + ": missing " + ", ".join(missing))
+' "$app" <<<"$info" || exit 1
+    echo "app: $app icon (light, dark, tinted) and accent colour ok"
+}
+
 check_app() {
     local want_archs="$1"; shift
     local app image links archs arch syms found dormant
@@ -198,6 +246,7 @@ check_app() {
         dormant=$(find "$app" \( -name "*.appex" -o -name "Watch" -o -name "Metadata.appintents" \) \
             -print) || fail "$app: could not inspect payloads"
         [ -z "$dormant" ] || fail "$app: contains dormant extensions, watch or App Intents"
+        check_app_assets "$app"
         found=0
         # The app's own Mach-O images (main binary and, in debug builds, its
         # .debug.dylib); embedded watch apps and extensions are not the app.

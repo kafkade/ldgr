@@ -8,7 +8,7 @@ The alpha ships one iPhone + Mac app ([ADR-012](../../docs/adr/012-iphone-mac-fi
 | iOS widgets | `ldgrWidgets/` | No generated target or embedded extension. Legacy App Group cleanup is tracked in #375. |
 | Siri / App Intents | `ldgr/Sources/Intents/` | Excluded from the app's sources. |
 | Summary writers and transport | `ldgr/Sources/Services/WidgetDataManager.swift`, `WatchConnectivityManager.swift`, `LdgrShared/` | Excluded from the app; no activation, environment injection or summary updates. |
-| Separate Mac target | `ldgr-macos/Info.plist`, `ldgr-macos/Resources/` | Unused legacy resources; the single `ldgr` target uses shared resources. `ldgr-macos.entitlements` remains active for the Mac SDK. |
+| Separate Mac target | `ldgr-macos/Info.plist` | Unused legacy plist; the single `ldgr` target uses shared resources. `ldgr-macos.entitlements` remains active for the Mac SDK. |
 | Self-hosted server sync UI | `ldgr/Sources/Services/ServerConfig.swift`, `ldgr/Sources/Views/Sync/EmergencyKitView.swift`, the server parts of `SyncSettingsView.swift` and `SyncManager.swift` | Compiled only with `LDGR_SERVER_SYNC`; off in alpha builds. |
 
 To build the server sync UI for the dormant server path:
