@@ -55,11 +55,14 @@ struct RecoveryKeyView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 8)
                 .accessibilityLabel(spokenKey)
+                .accessibilityIdentifier("recovery.key")
         }
         Section {
             Toggle("I've written it down", isOn: $wroteItDown)
+                .accessibilityIdentifier("recovery.wroteItDown")
             Button("Continue") { step = .reenter }
                 .disabled(!wroteItDown)
+                .accessibilityIdentifier("recovery.continue")
         }
     }
 
@@ -78,6 +81,7 @@ struct RecoveryKeyView: View {
                 .keyboardType(.asciiCapable)
                 #endif
                 .privacySensitive()
+                .accessibilityIdentifier("recovery.entry")
             Text("\(entry.filter { $0.isLetter || $0.isNumber }.count) of 52 characters")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -91,6 +95,7 @@ struct RecoveryKeyView: View {
                 }
             }
             .disabled(entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConfirming)
+            .accessibilityIdentifier("recovery.confirm")
             Button("Show the Key Again") {
                 entry = ""
                 error = nil

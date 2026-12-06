@@ -84,6 +84,7 @@ struct MacRootView: View {
         List(Section.allCases, selection: $selection) { section in
             Label(section.rawValue, systemImage: section.icon)
                 .tag(section)
+                .accessibilityIdentifier("sidebar.\(section.rawValue.lowercased())")
         }
         .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 320)
         .navigationTitle(store.vaultName.isEmpty ? "ldgr" : store.vaultName)

@@ -36,6 +36,7 @@ struct UnlockView: View {
                 VStack(spacing: 12) {
                     SecureField("Master password", text: $password)
                         .textContentType(.password)
+                        .accessibilityIdentifier("unlock.password")
                         .submitLabel(.go)
                         .padding()
                         .background(.ultraThinMaterial)
@@ -64,6 +65,7 @@ struct UnlockView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.brandAccent)
+                    .accessibilityIdentifier("unlock.submit")
                     .controlSize(.large)
                     .disabled(!canUnlock)
                 }

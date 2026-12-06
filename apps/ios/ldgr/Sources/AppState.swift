@@ -136,6 +136,7 @@ final class AppState {
 
     static var defaultVaultDirectory: URL {
         #if DEBUG
+        if let directory = UITestHooks.vaultDirectory { return directory }
         // The unsigned test host has no sandbox: never inspect real Documents.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return FileManager.default.temporaryDirectory

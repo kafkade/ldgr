@@ -47,7 +47,12 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": ldgr/ldgr.entitlements
-        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": ldgr-macos/ldgr-macos.entitlements
+        # Ad-hoc signed Mac builds (CI and local UI tests without a team) set
+        # LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements: the
+        # same App Sandbox without iCloud, App Groups or Keychain groups, which
+        # need a provisioning profile.
+        LDGR_MACOS_ENTITLEMENTS: ldgr-macos/ldgr-macos.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": "$(LDGR_MACOS_ENTITLEMENTS)"
         "COMBINE_HIDPI_IMAGES[sdk=macosx*]": YES
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "$(inherited) @executable_path/../Frameworks"
     dependencies:
@@ -56,6 +61,7 @@ targets:
     scheme:
       testTargets:
         - ldgrTests
+        - ldgrUITests
       gatherCoverageData: false
 
   ldgrTests:
@@ -72,5 +78,21 @@ targets:
         "TEST_HOST[sdk=iphone*]": "$(BUILT_PRODUCTS_DIR)/ldgr.app/ldgr"
         "TEST_HOST[sdk=macosx*]": "$(BUILT_PRODUCTS_DIR)/ldgr.app/Contents/MacOS/ldgr"
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"
+    dependencies:
+      - target: ldgr
+
+  # UI tests (#426): drive the app's screens on iPhone and Mac from a throwaway
+  # vault (LDGR_DATA_DIR) and the demo fixture (LDGR_FIXTURE), Debug only.
+  ldgrUITests:
+    templates: [apple]
+    type: bundle.ui-testing
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: ldgrUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kafkade.ldgr.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ldgr
     dependencies:
       - target: ldgr

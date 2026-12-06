@@ -5,7 +5,8 @@
 #       No Swift package or Xcode project links the system SQLite.
 #   scripts/check-apple-artifacts.sh project
 #       One generated iPhone + Mac app and its hosted tests, correct floors and
-#       capabilities, no dormant targets or source files (#360, N-06/N-07); the
+#       capabilities, UI tests and their Debug-only hooks (#426), no dormant
+#       targets or source files (#360, N-06/N-07); the
 #       app icon is the generated AppIcon.icon, its layers equal to the brand's (#401).
 #   scripts/check-apple-artifacts.sh xcframework
 #       bindings/swift/Frameworks/ldgr_ffiFFI.xcframework has exactly the iOS,
@@ -69,11 +70,13 @@ def require(condition, message):
 
 targets = {obj["name"]: obj for obj in objects.values()
            if obj.get("isa") == "PBXNativeTarget"}
-require(set(targets) == {"ldgr", "ldgrTests"}, f"unexpected targets: {list(targets)}")
+require(set(targets) == {"ldgr", "ldgrTests", "ldgrUITests"}, f"unexpected targets: {list(targets)}")
 require(targets["ldgr"]["productType"] == "com.apple.product-type.application",
         "ldgr must be an app")
 require(targets["ldgrTests"]["productType"] == "com.apple.product-type.bundle.unit-test",
         "ldgrTests must be hosted unit tests")
+require(targets["ldgrUITests"]["productType"] == "com.apple.product-type.bundle.ui-testing",
+        "ldgrUITests must be UI tests")
 for name, target in targets.items():
     configs = objects[target["buildConfigurationList"]]["buildConfigurations"]
     for config in configs:
@@ -95,10 +98,14 @@ for name, target in targets.items():
                     "the app icon must be AppIcon")
             require(settings.get("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME") == "AccentColor",
                     "the accent colour must be AccentColor")
+            # The Mac entitlements are chosen through LDGR_MACOS_ENTITLEMENTS so
+            # ad-hoc signed test builds can swap in the sandbox-only file.
             for sdk, path in (("iphone*", "ldgr/ldgr.entitlements"),
-                              ("macosx*", "ldgr-macos/ldgr-macos.entitlements")):
+                              ("macosx*", "$(LDGR_MACOS_ENTITLEMENTS)")):
                 require(settings[f"CODE_SIGN_ENTITLEMENTS[sdk={sdk}]"] == path,
                         f"wrong {sdk} entitlements")
+            require(settings.get("LDGR_MACOS_ENTITLEMENTS") == "ldgr-macos/ldgr-macos.entitlements",
+                    "the default Mac entitlements must be ldgr-macos/ldgr-macos.entitlements")
     for phase in target["buildPhases"]:
         phase = objects[phase]
         if phase["isa"] != "PBXSourcesBuildPhase":
@@ -111,9 +118,9 @@ for name, target in targets.items():
 
 scheme = ET.parse(project / "xcshareddata/xcschemes/ldgr.xcscheme")
 tests = scheme.findall(".//TestAction/Testables/TestableReference")
-require(len(tests) == 1 and tests[0].get("skipped") == "NO" and
-        tests[0].find("BuildableReference").get("BlueprintName") == "ldgrTests",
-        "ldgr scheme must run ldgrTests")
+require(sorted(t.find("BuildableReference").get("BlueprintName") for t in tests
+               if t.get("skipped") == "NO") == ["ldgrTests", "ldgrUITests"],
+        "ldgr scheme must run ldgrTests and ldgrUITests")
 for path in ("ldgr/ldgr.entitlements", "ldgr-macos/ldgr-macos.entitlements"):
     with (root / path).open("rb") as file:
         entitlements = plistlib.load(file)
@@ -134,6 +141,27 @@ for path in ("ldgr/ldgr.entitlements", "ldgr-macos/ldgr-macos.entitlements"):
     else:
         require(entitlements["com.apple.security.app-sandbox"] is True,
                 "macOS needs App Sandbox")
+# Ad-hoc signed test builds get the App Sandbox and nothing that needs a
+# provisioning profile.
+with (root / "ldgr-macos/ldgr-macos-adhoc.entitlements").open("rb") as file:
+    adhoc = plistlib.load(file)
+require(adhoc == {"com.apple.security.app-sandbox": True,
+                  "com.apple.security.network.client": True,
+                  "com.apple.security.files.user-selected.read-write": True},
+        "ldgr-macos-adhoc.entitlements must be the sandbox without iCloud, App Groups or Keychain")
+# UI-test hooks (#426) exist only in Debug builds.
+hooks = (root / "ldgr/Sources/Services/UITestHooks.swift").read_text().strip().splitlines()
+require(hooks[0] == "#if DEBUG" and hooks[-1] == "#endif",
+        "UITestHooks.swift must be compiled only in Debug")
+for source in (root / "ldgr/Sources").rglob("*.swift"):
+    if source.name == "UITestHooks.swift":
+        continue
+    lines = source.read_text().splitlines()
+    for number, text in enumerate(lines):
+        if "UITestHooks" in text:
+            above = [l.strip() for l in lines[:number] if l.strip().startswith("#")]
+            require(above and above[-1] == "#if DEBUG",
+                    f"{source.relative_to(root)}:{number + 1}: UITestHooks used outside #if DEBUG")
 # The App Group is reachable only from the cleanup, which only removes.
 sources = root / "ldgr/Sources"
 for source in sources.rglob("*.swift"):
@@ -162,7 +190,7 @@ for layer in ("dot.svg", "equals.svg"):
     require((root / "ldgr/Resources/AppIcon.icon/Assets" / layer).read_bytes() ==
             (Path("brand/assets/app-icon/layers") / layer).read_bytes(),
             f"AppIcon.icon/Assets/{layer} differs from the brand layer; run brand/build.py")
-print("project: one iPhone + Mac app, hosted tests, capabilities, app icon and dormant exclusions ok")
+print("project: one iPhone + Mac app, hosted and UI tests, capabilities, app icon and dormant exclusions ok")
 PY
 }
 

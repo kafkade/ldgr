@@ -164,7 +164,10 @@ scripts/check-apple-artifacts.sh manifests | project | xcframework | app <App.ap
 ```
 
 `xcodegen generate` uses the committed shared `apps/ios/ldgr/Info.plist` without rewriting it.
-The single `ldgr` scheme builds and runs app-hosted tests on iOS Simulator and macOS.
+The single `ldgr` scheme builds and runs app-hosted tests (`ldgrTests`) and XCUITest UI tests
+(`ldgrUITests`) on iOS Simulator and macOS. Mac UI tests need an ad-hoc signed runner
+(`LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements`); new screens get
+`screen.element` accessibility identifiers. Details: `apps/ios/README.md` (UI tests).
 
 ### Apple build invariants
 

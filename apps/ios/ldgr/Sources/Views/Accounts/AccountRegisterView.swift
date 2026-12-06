@@ -173,6 +173,7 @@ struct AccountRegisterView: View {
             .font(.title3.weight(.semibold))
         }
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("register.balance")
     }
 
     /// Own balance, or with sub-accounts when they're included; not loaded
@@ -235,6 +236,7 @@ struct AccountRegisterView: View {
         .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowLabel(row))
+        .accessibilityIdentifier("register.row")
     }
 
     @ViewBuilder

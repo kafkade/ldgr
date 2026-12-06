@@ -1,0 +1,255 @@
+import XCTest
+
+/// Shared helpers for the app's UI tests on iPhone and Mac (#426).
+///
+/// Every test launches the app on a fresh vault folder in the app's temporary
+/// directory (`LDGR_DATA_DIR`, Debug builds only), so no test sees the
+/// developer's vault. `fixture: "demo"` seeds the demo ledger behind
+/// `fixturePassword` (`UITestHooks` in the app). Launch arguments pin the
+/// settings that would otherwise make a run depend on earlier ones: device
+/// unlock is off (no Keychain or biometric prompts) and leaving the app doesn't
+/// lock it (a Mac runner can take focus away mid-test).
+class LdgrUITestCase: XCTestCase {
+    static let fixturePassword = "correct horse battery staple wobbly"
+
+    var app: XCUIApplication!
+
+    func makeApp(_ prefix: String, fixture: String? = nil) {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["LDGR_DATA_DIR"] = "ldgr-uitest-\(prefix)-\(UUID().uuidString)"
+        if let fixture { app.launchEnvironment["LDGR_FIXTURE"] = fixture }
+        app.launchArguments += [
+            "-deviceUnlockEnabled", "NO",
+            "-autoLockInterval", "900",
+            "-inactivityLock", "900",
+            "-ApplePersistenceIgnoreState", "YES",
+        ]
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+    }
+
+    // MARK: - Elements
+
+    func element(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    /// Static text is exposed as `label` on iOS and as `value` on macOS.
+    func text(_ text: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text))
+            .firstMatch
+    }
+
+    /// The text an element shows or speaks: its label, else its value.
+    func shown(_ element: XCUIElement) -> String {
+        if !element.label.isEmpty { return element.label }
+        return element.value as? String ?? ""
+    }
+
+    // MARK: - Navigation
+
+    /// Open a top-level section: the tab (iPhone) or the sidebar item (Mac).
+    @MainActor
+    func openSection(_ title: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(iOS)
+        let item = app.tabBars.buttons[title]
+        #else
+        let item = element("sidebar.\(title.lowercased())")
+        #endif
+        try waitFor(item, file: file, line: line)
+        open(item)
+    }
+
+    /// Wait for the unlocked app: its navigation is on screen.
+    @MainActor
+    func waitForMainScreen(file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(iOS)
+        let navigation = app.tabBars.buttons["Dashboard"]
+        #else
+        let navigation = element("sidebar.dashboard")
+        #endif
+        try waitFor(navigation, timeout: 60, file: file, line: line)
+    }
+
+    /// Unlock with the master password from the unlock screen.
+    @MainActor
+    func unlock(password: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        try type(password, into: "unlock.password", file: file, line: line)
+        let submit = element("unlock.submit")
+        try waitFor(submit, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        open(submit)
+        try waitForMainScreen(file: file, line: line)
+    }
+
+    // MARK: - Actions
+
+    /// Scroll until a lazily built row exists (lists only create visible rows):
+    /// down the list, or back `up` it.
+    @MainActor
+    func reveal(
+        _ element: XCUIElement, up: Bool = false,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        for _ in 0..<8 where !(element.exists && element.isHittable) {
+            #if os(iOS)
+            if up { app.swipeDown() } else { app.swipeUp() }
+            #else
+            app.windows.firstMatch.scroll(byDeltaX: 0, deltaY: up ? 400 : -400)
+            #endif
+        }
+        try waitFor(element, timeout: 5, file: file, line: line)
+    }
+
+    func open(_ element: XCUIElement) {
+        #if os(iOS)
+        element.tap()
+        #else
+        element.click()
+        #endif
+    }
+
+    /// Turn a toggle on and wait until it reports on. On iOS the identifier
+    /// names the whole row; the control is the switch inside it, whose place in
+    /// the row depends on the device's width, so it's tapped directly.
+    @MainActor
+    func turnOn(_ toggle: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(iOS)
+        let inner = toggle.switches.firstMatch
+        open(inner.exists ? inner : toggle)
+        #else
+        open(toggle)
+        #endif
+        try waitFor(toggle, toBe: "on", timeout: 10, file: file, line: line) {
+            ($0.value as? String) == "1" || ($0.value as? Int) == 1 || ($0.value as? Bool) == true
+        }
+    }
+
+    /// Focus a field and type into it. A field under the keyboard isn't
+    /// hittable yet; tapping it scrolls it into view. A screen that's still
+    /// settling can drop the first tap's focus, so focus (only) is retried.
+    @MainActor
+    func type(
+        _ text: String, into identifier: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let field = element(identifier)
+        try waitFor(field, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        for _ in 0..<3 {
+            open(field)
+            if poll(timeout: 3, { self.hasFocus(field) }) { break }
+        }
+        try waitFor(field, toBe: "focused", timeout: 5, file: file, line: line) { self.hasFocus($0) }
+        #if os(iOS)
+        // Keys typed before the keyboard is up are lost.
+        try waitFor(app.keyboards.firstMatch, file: file, line: line)
+        #endif
+        field.typeText(text)
+        // A secure field's value is one bullet per character: retype once if
+        // keys were dropped, and fail with the count if they still are.
+        guard field.elementType == .secureTextField else { return }
+        if typedCount(field) != text.count {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typedCount(field)))
+            field.typeText(text)
+        }
+        let typed = typedCount(field)
+        if typed != text.count {
+            throw failure("Typed \(text.count) characters into \(identifier), it has \(typed)",
+                          file: file, line: line)
+        }
+    }
+
+    private func typedCount(_ field: XCUIElement) -> Int {
+        guard let value = field.value as? String,
+              value != field.placeholderValue else { return 0 }
+        return value.count
+    }
+
+    func hasFocus(_ element: XCUIElement) -> Bool {
+        (element.value(forKey: "hasKeyboardFocus") as? Bool) == true
+    }
+
+    // MARK: - Waiting
+
+    /// Wait for `element`; on timeout, attach the accessibility tree and fail.
+    @MainActor
+    func waitFor(
+        _ element: XCUIElement, timeout: TimeInterval = 30,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        if element.waitForExistence(timeout: timeout) { return }
+        throw failure("Timed out waiting for \(element)\(screenState())", file: file, line: line)
+    }
+
+    /// Wait until `condition` holds for `element`; on timeout, attach the tree and fail.
+    @MainActor
+    func waitFor(
+        _ element: XCUIElement, toBe description: String, timeout: TimeInterval = 30,
+        file: StaticString = #filePath, line: UInt = #line,
+        _ condition: @escaping (XCUIElement) -> Bool
+    ) throws {
+        if poll(timeout: timeout, { element.exists && condition(element) }) { return }
+        throw failure("Not \(description) after \(Int(timeout)) s: \(element)\(screenState())",
+                      file: file, line: line)
+    }
+
+    /// Wait until `element` shows `expected` in its label or value.
+    @MainActor
+    func waitFor(
+        _ element: XCUIElement, toShow expected: String, timeout: TimeInterval = 30,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        if poll(timeout: timeout, { element.exists && self.shown(element).contains(expected) }) {
+            return
+        }
+        let actual = element.exists ? "\"\(shown(element))\"" : "nothing (no such element)"
+        throw failure("Expected \(element) to show \"\(expected)\"; it shows \(actual)\(screenState())",
+                      file: file, line: line)
+    }
+
+    /// Which screen is up, for failure messages.
+    func screenState() -> String {
+        // The recovery key is a sheet over setup: check it first.
+        if element("recovery.key").exists || element("recovery.entry").exists {
+            return " (on the recovery key)"
+        }
+        if element("setup.continue").exists { return " (on vault setup)" }
+        if element("unlock.password").exists { return " (on unlock)" }
+        if app.tabBars.firstMatch.exists || element("sidebar.dashboard").exists {
+            return " (on the main screen)"
+        }
+        return " (on an unknown screen)"
+    }
+
+    /// Re-check `condition` until it holds or `timeout` passes.
+    func poll(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() > deadline { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return true
+    }
+
+    /// Record the failure with the accessibility tree and a screenshot, and
+    /// return an error that stops the test.
+    func failure(_ message: String, file: StaticString, line: UInt) -> Error {
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "Accessibility tree"
+        tree.lifetime = .keepAlways
+        add(tree)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        print(app.debugDescription)
+        XCTFail(message, file: file, line: line)
+        return UITestFailure(message: message)
+    }
+}
+
+struct UITestFailure: Error, CustomStringConvertible {
+    let message: String
+    var description: String { message }
+}
