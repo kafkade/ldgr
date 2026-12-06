@@ -6,8 +6,10 @@ Run from the repository root (see brand/brand-guidelines.md, "Regenerating"):
     /tmp/ldgr-brand/bin/pip install -r brand/requirements.txt
     /tmp/ldgr-brand/bin/python brand/build.py
 
-Writes SVGs to brand/assets/ and brand/social/, and brand/preview.html.
+Writes SVGs to brand/assets/ and brand/social/, brand/preview.html, and the app's
+Icon Composer document, apps/ios/ldgr/Resources/AppIcon.icon.
 """
+import json
 import math
 import pathlib
 
@@ -201,6 +203,44 @@ for name, (bg, ink, dot, op) in FULL.items():
         svg(f'<rect width="1024" height="1024" fill="{bg}"/>' + glyph(ink, dot, op)))
 (APP / "layers" / "dot.svg").write_text(svg(f'<circle cx="{CX:.1f}" cy="{CY}" r="{DOT}" fill="{C["emberDark"]}"/>'))
 (APP / "layers" / "equals.svg").write_text(svg(f'<path d="{BARS}" fill="{C["paper"]}"/>'))
+
+# --- Icon Composer document for the iPhone + Mac app (#401) --------------------
+# The layers above on the light tile, with per-appearance fills matching FULL. The
+# system adds the Liquid Glass highlights; group translucency stays off so the
+# equals keeps its full contrast on the tile, as in the 1024 masters.
+ICON = ROOT.parent / "apps/ios/ldgr/Resources/AppIcon.icon"
+(ICON / "Assets").mkdir(parents=True, exist_ok=True)
+for layer in ("dot", "equals"):
+    (ICON / "Assets" / f"{layer}.svg").write_bytes((APP / "layers" / f"{layer}.svg").read_bytes())
+
+
+def solid(hex_colour):
+    r, g, b = (int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return {"solid": f"srgb:{r:.5f},{g:.5f},{b:.5f},1.00000"}
+
+
+icon_doc = {
+    "fill-specializations": [
+        {"value": solid(FULL["light"][0])},
+        {"appearance": "dark", "value": solid(FULL["dark"][0])},
+    ],
+    "groups": [{
+        "name": "mark",
+        "layers": [
+            {"name": "dot", "image-name": "dot.svg",
+             "fill-specializations": [{"appearance": "tinted", "value": solid(FULL["tinted"][2])}]},
+            {"name": "equals", "image-name": "equals.svg",
+             "fill-specializations": [
+                 {"appearance": "dark", "value": solid(FULL["dark"][1])},
+                 {"appearance": "tinted", "value": solid(FULL["tinted"][1])}],
+             "opacity-specializations": [{"appearance": "tinted", "value": FULL["tinted"][3]}]},
+        ],
+        "shadow": {"kind": "neutral", "opacity": 0.5},
+        "translucency": {"enabled": False, "value": 0.5},
+    }],
+    "supported-platforms": {"squares": "shared"},
+}
+(ICON / "icon.json").write_text(json.dumps(icon_doc, indent=2) + "\n")
 
 # --- Social banner (GitHub social preview, 1280x640) ---------------------------
 sans = TTFont(ROOT / "fonts/ibm-plex-sans-latin.woff2")

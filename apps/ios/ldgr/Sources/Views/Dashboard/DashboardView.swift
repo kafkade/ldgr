@@ -97,7 +97,7 @@ struct DashboardView: View {
                     title: "Accounts",
                     value: "\(store.activeAccounts.count)",
                     icon: "building.columns",
-                    color: .blue
+                    color: .accentColor
                 )
                 StatCard(
                     title: "Transactions",

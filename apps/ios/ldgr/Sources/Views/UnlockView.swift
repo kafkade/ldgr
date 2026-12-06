@@ -60,8 +60,10 @@ struct UnlockView: View {
                             }
                             Spacer()
                         }
+                        .foregroundStyle(canUnlock ? Color.onAccent : Color.secondary)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(.brandAccent)
                     .controlSize(.large)
                     .disabled(!canUnlock)
                 }

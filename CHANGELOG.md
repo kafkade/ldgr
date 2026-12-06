@@ -108,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The iPhone and Mac app has its ldgr icon (the ember dot and equals sign on navy) in light, dark and tinted Home Screen and Dock appearances, and uses ldgr's navy as its accent colour (light blue in dark mode). The two sides of a sync conflict are labelled with their own symbols as well as colours
 - Creating a vault in the iPhone and Mac app now needs a strong master password (at least 12 characters and hard to guess, with live feedback) and asks you to type the recovery key back before anything is saved. The recovery key is shown once, without copy or share buttons; if setup is cancelled or the app is closed first, nothing is written
 - Face ID, Touch ID and device unlock now fall back to the device passcode (or the Mac's login password on Macs without Touch ID) and are available whenever the device can authenticate you. Changing your enrolled fingerprints or face turns device unlock off until you next unlock with your master password; it can also be turned off in Settings
 - New vaults use stronger key-derivation settings, so creating or unlocking a vault with the master password takes a little longer

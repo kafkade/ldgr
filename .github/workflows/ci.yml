@@ -59,6 +59,7 @@ jobs:
               - *rust
               - 'bindings/swift/**'
               - 'apps/ios/**'
+              - 'brand/assets/app-icon/**'
               - 'scripts/check-apple-artifacts.sh'
             docs:
               - '**/*.md'

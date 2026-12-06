@@ -81,6 +81,15 @@ transparency; iOS and macOS apply the mask:
   Composer (`.icon`), with navy `#163B66` as the background fill. Let the system add
   the Liquid Glass highlights; don't bake shadows or gradients into the layers.
 
+`build.py` also writes the app's Icon Composer document,
+`apps/ios/ldgr/Resources/AppIcon.icon`, from these layers and the colours above;
+regenerate it with the other assets. CI checks that its layers match `layers/`. In
+the tinted appearance the system draws the tile, so only the equals and dot carry the
+tinted master's values.
+
+In the app, the accent colour is navy `#163B66` in light mode and light blue `#66A0C8`
+in dark mode.
+
 ## Clear space and minimum size
 
 - Keep at least one dot diameter clear around the icon and around any lockup.
