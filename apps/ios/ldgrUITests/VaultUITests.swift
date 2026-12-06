@@ -25,12 +25,7 @@ final class VaultUITests: LdgrUITestCase {
 
         let wroteItDown = element("recovery.wroteItDown")
         try waitFor(wroteItDown)
-        #if os(iOS)
-        // Tap the switch itself, at the row's trailing edge.
-        wroteItDown.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        #else
-        wroteItDown.click()
-        #endif
+        try turnOn(wroteItDown)
         let next = element("recovery.continue")
         try waitFor(next, toBe: "enabled") { $0.isEnabled }
         open(next)

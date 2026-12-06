@@ -111,6 +111,22 @@ class LdgrUITestCase: XCTestCase {
         #endif
     }
 
+    /// Turn a toggle on and wait until it reports on. On iOS the identifier
+    /// names the whole row; the control is the switch inside it, whose place in
+    /// the row depends on the device's width, so it's tapped directly.
+    @MainActor
+    func turnOn(_ toggle: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(iOS)
+        let inner = toggle.switches.firstMatch
+        open(inner.exists ? inner : toggle)
+        #else
+        open(toggle)
+        #endif
+        try waitFor(toggle, toBe: "on", timeout: 10, file: file, line: line) {
+            ($0.value as? String) == "1" || ($0.value as? Int) == 1 || ($0.value as? Bool) == true
+        }
+    }
+
     /// Focus a field and type into it. A field under the keyboard isn't
     /// hittable yet; tapping it scrolls it into view. A screen that's still
     /// settling can drop the first tap's focus, so focus (only) is retried.
@@ -195,10 +211,11 @@ class LdgrUITestCase: XCTestCase {
 
     /// Which screen is up, for failure messages.
     func screenState() -> String {
-        if element("setup.continue").exists { return " (on vault setup)" }
+        // The recovery key is a sheet over setup: check it first.
         if element("recovery.key").exists || element("recovery.entry").exists {
             return " (on the recovery key)"
         }
+        if element("setup.continue").exists { return " (on vault setup)" }
         if element("unlock.password").exists { return " (on unlock)" }
         if app.tabBars.firstMatch.exists || element("sidebar.dashboard").exists {
             return " (on the main screen)"
