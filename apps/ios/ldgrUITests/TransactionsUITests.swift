@@ -41,7 +41,9 @@ final class TransactionsUITests: LdgrUITestCase {
         // Leaving the edit for another transaction asks first; keep editing.
         open(bakery)
         try waitFor(element("tx.discard"))
-        app.buttons["Keep Editing"].firstMatch.click()
+        let keepEditing = dialogButton("Keep Editing")
+        try waitFor(keepEditing)
+        open(keepEditing)
         open(element("tx.inspector.save"))
         #else
         save()

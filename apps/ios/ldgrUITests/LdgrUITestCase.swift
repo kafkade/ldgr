@@ -37,6 +37,17 @@ class LdgrUITestCase: XCTestCase {
         app.descendants(matching: .any)[identifier].firstMatch
     }
 
+    /// A button in a dialog or sheet, by title. On a Mac with a Touch Bar
+    /// (hosted CI runners have one) the dialog's buttons are mirrored there,
+    /// and those copies can't be clicked, so only the windows are searched.
+    func dialogButton(_ title: String) -> XCUIElement {
+        #if os(macOS)
+        app.windows.buttons[title].firstMatch
+        #else
+        app.buttons[title].firstMatch
+        #endif
+    }
+
     /// Static text is exposed as `label` on iOS and as `value` on macOS.
     func text(_ text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text))

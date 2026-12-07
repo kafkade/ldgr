@@ -57,7 +57,7 @@ final class ScreenshotsUITests: LdgrUITestCase {
         try reveal(element("tx.balance"))
         shot("new-split", look)
         open(element("tx.cancel"))
-        let discard = app.buttons["Discard Changes"].firstMatch
+        let discard = dialogButton("Discard Changes")
         if discard.waitForExistence(timeout: 5) { open(discard) }
 
         // Editing an existing one: on the Mac in the inspector.
