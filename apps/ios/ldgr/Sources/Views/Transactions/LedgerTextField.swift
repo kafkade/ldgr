@@ -28,6 +28,8 @@ struct LedgerTextField: View {
         /// As wide as what's typed (or the placeholder), so a figure and its
         /// commodity can sit centred together.
         var fitsContent = false
+        /// The Mac focus ring's asset colour (light blue on the navy board).
+        var ring = "AccentColor"
 
         enum Size { case body, footnote, display }
         enum Weight { case light, regular, semibold }
@@ -45,11 +47,26 @@ struct LedgerTextField: View {
     /// it doesn't also press the window's default button).
     var onSubmit: (() -> Void)?
 
+    @State private var focused = false
+
     var body: some View {
         PlatformField(
             placeholder: placeholder, text: $text, kind: kind, style: style,
-            identifier: identifier, onSubmit: onSubmit
+            identifier: identifier, onSubmit: onSubmit, focused: $focused
         )
+        #if os(macOS)
+        // AppKit's ring hugs the borderless field and clips its text; this one
+        // sits just outside it, rounded like the cards.
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color(style.ring).opacity(0.7), lineWidth: 1.5)
+                    .padding(.horizontal, -7)
+                    .padding(.vertical, -4)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
         .privacySensitive()
         .accessibilityLabel(placeholder)
     }
@@ -65,6 +82,7 @@ private struct PlatformField: UIViewRepresentable {
     let style: LedgerTextField.Style
     let identifier: String?
     let onSubmit: (() -> Void)?
+    @Binding var focused: Bool
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
@@ -152,13 +170,15 @@ private struct PlatformField: NSViewRepresentable {
     let style: LedgerTextField.Style
     let identifier: String?
     let onSubmit: (() -> Void)?
+    @Binding var focused: Bool
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        let field = FocusReportingField()
         field.placeholderString = placeholder
         field.isBordered = false
         field.drawsBackground = false
-        field.focusRingType = .default
+        field.focusRingType = .none
+        field.onFocus = { [weak coordinator = context.coordinator] in coordinator?.parent.focused = true }
         field.isAutomaticTextCompletionEnabled = false
         field.allowsEditingTextAttributes = false
         field.setAccessibilityIdentifier(identifier)
@@ -233,6 +253,10 @@ private struct PlatformField: NSViewRepresentable {
             editor.inlinePredictionType = .no
         }
 
+        func controlTextDidEndEditing(_ note: Notification) {
+            parent.focused = false
+        }
+
         func controlTextDidChange(_ note: Notification) {
             guard let field = note.object as? NSTextField else { return }
             parent.text = field.stringValue
@@ -245,6 +269,20 @@ private struct PlatformField: NSViewRepresentable {
             }
             return false
         }
+    }
+}
+#endif
+
+#if os(macOS)
+/// Reports when it takes keyboard focus (AppKit only tells the delegate once
+/// typing starts).
+private final class FocusReportingField: NSTextField {
+    var onFocus: () -> Void = {}
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocus() }
+        return accepted
     }
 }
 #endif

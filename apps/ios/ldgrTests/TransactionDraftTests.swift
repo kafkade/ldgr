@@ -34,6 +34,10 @@ final class TransactionDraftTests: XCTestCase {
         Expenses:Food  5 USD
         Expenses:Food  -5 USD
 
+    2024-03-05 Savings
+        Assets:Bank:Savings  50 USD
+        Assets:Bank:Checking
+
     """
 
     /// Two postings of one commodity open as From → To; anything else as
@@ -83,11 +87,19 @@ final class TransactionDraftTests: XCTestCase {
         let name = { (id: String) in accounts.first { $0.id == id }?.name ?? id }
         func summary(_ description: String) throws -> (route: String, amount: String?) {
             let tx = try XCTUnwrap(txs.first { $0.description == description })
-            return TransactionListRow.summary(tx.postings, precisions: DisplayPrecisions(), name: name)
+            return TransactionListRow.summary(
+                tx.postings, precisions: DisplayPrecisions(), name: name,
+                kind: { id in accounts.first { $0.id == id }?.type }
+            )
         }
         let groceries = try summary("Groceries")
         XCTAssertEqual(groceries.route, "Food \u{2190} Checking")
-        XCTAssertEqual(groceries.amount, "12.50 USD")
+        // Spending leaves your accounts.
+        XCTAssertEqual(groceries.amount, "\u{2212}12.50 USD")
+        // Between two of your own accounts: no sign.
+        let savings = try summary("Savings")
+        XCTAssertEqual(savings.route, "Savings \u{2190} Checking")
+        XCTAssertEqual(savings.amount, "50 USD")
         let exchange = try summary("Exchange")
         XCTAssertEqual(exchange.route, "Checking · Savings")
         XCTAssertNil(exchange.amount)
@@ -153,7 +165,7 @@ final class TransactionDraftTests: XCTestCase {
         draft.split(locale: us)
         XCTAssertEqual(draft.mode, .split)
         XCTAssertEqual(draft.legs[draft.toIndex].amountText, "42")
-        XCTAssertEqual(draft.legs[draft.fromIndex].amountText, "-42")
+        XCTAssertEqual(draft.legs[draft.fromIndex].amountText, "\u{2212}42")
         XCTAssertEqual(try draft.postings(locale: us).map(\.amount), ["42", "-42"])
     }
 

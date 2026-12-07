@@ -55,6 +55,10 @@ struct TransactionFormView: View {
                         Task { await save() }
                     }
                     .disabled(isSaving || !draft.hasChanges)
+                    #if os(macOS)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color("AccentFill"))
+                    #endif
                     .accessibilityIdentifier("tx.save")
                 }
             }
@@ -72,7 +76,7 @@ struct TransactionFormView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 520, minHeight: 560)
+        .frame(minWidth: 760, minHeight: 440)
         #endif
     }
 

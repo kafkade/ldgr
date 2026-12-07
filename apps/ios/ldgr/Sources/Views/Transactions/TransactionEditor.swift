@@ -83,42 +83,75 @@ struct TransactionEditor: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color("LedgerGround"))
     }
 
     // MARK: - Mac: cards on the window, the board drawn as one
 
     #if os(macOS)
+    @ViewBuilder
     private var macBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if layout == .inspector { MacCard { detailsRows } }
-                switch draft.mode {
-                case .simple:
-                    MacCard { amountContent }
-                    MacBoard {
-                        fromToContent
-                        splitButton
-                    } strip: {
-                        balanceStrip
+        switch layout {
+        case .sheet:
+            // As in the chosen sketch: the entry on the left, the details on
+            // the right, so nothing scrolls at the sheet's size.
+            ScrollView {
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        macEntry
                     }
-                case .split:
-                    MacSectionHeader("Postings")
-                    MacBoard {
-                        ForEach($draft.legs) { $leg in
-                            legRow($leg)
-                        }
-                        addPostingButton
-                    } strip: {
-                        balanceStrip
+                    .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 14) {
+                        MacCard { detailsRows }
+                        MacSectionHeader("Note and tags")
+                        MacCard { notesRows }
+                        if let errorMessage { errorLabel(errorMessage) }
+                        if let onDelete { deleteButton(onDelete) }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                if layout == .sheet { MacCard { detailsRows } }
-                MacSectionHeader("Note and tags")
-                MacCard { notesRows }
-                if let errorMessage { errorLabel(errorMessage) }
-                if let onDelete { deleteButton(onDelete) }
+                .padding(16)
             }
-            .padding(16)
+            .background(Color("LedgerGround"))
+        case .inspector:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    MacCard { detailsRows }
+                    macEntry
+                    MacSectionHeader("Note and tags")
+                    MacCard { notesRows }
+                    if let errorMessage { errorLabel(errorMessage) }
+                    if let onDelete { deleteButton(onDelete) }
+                }
+                .padding(16)
+            }
+            .background(Color("LedgerGround"))
+        }
+    }
+
+    /// The amount and board, or the postings.
+    @ViewBuilder
+    private var macEntry: some View {
+        switch draft.mode {
+        case .simple:
+            MacCard { amountContent }
+            MacBoard {
+                fromToContent
+                splitButton
+            } strip: {
+                balanceStrip
+            }
+        case .split:
+            MacSectionHeader("Postings")
+            MacBoard {
+                ForEach($draft.legs) { $leg in
+                    legRow($leg)
+                }
+                addPostingButton
+            } strip: {
+                balanceStrip
+            }
         }
     }
     #endif
@@ -203,14 +236,14 @@ struct TransactionEditor: View {
 
     private func errorLabel(_ message: String) -> some View {
         Label(message, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(Color("Ember"))
+            .foregroundStyle(Color("EmberText"))
             .accessibilityIdentifier("tx.error")
     }
 
     private func deleteButton(_ action: @escaping () -> Void) -> some View {
         Button("Delete Transaction…", role: .destructive, action: action)
             .buttonStyle(.borderless)
-            .foregroundStyle(Color("Ember"))
+            .foregroundStyle(Color("EmberText"))
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("tx.delete")
     }
@@ -283,7 +316,8 @@ struct TransactionEditor: View {
         for (i, p) in check.postings.enumerated() where p.inferred && i < draft.legs.count {
             if let amount = p.amount {
                 inferred[draft.legs[i].id] = InferredAmount(
-                    number: LdgrAmount.localized(amount, locale: locale) ?? amount, commodity: p.commodity
+                    number: TransactionDraft.trueMinus(LdgrAmount.localized(amount, locale: locale) ?? amount),
+                    commodity: p.commodity
                 )
                 inferredText = inferredText ?? shown(amount, p.commodity)
             }
@@ -302,7 +336,7 @@ struct TransactionEditor: View {
     }
 
     private func shown(_ amount: String, _ commodity: String) -> String {
-        let text = LdgrAmount.localized(amount, locale: locale) ?? amount
+        let text = TransactionDraft.trueMinus(LdgrAmount.localized(amount, locale: locale) ?? amount)
         return commodity.isEmpty ? text : "\(text) \(commodity)"
     }
 
@@ -310,10 +344,13 @@ struct TransactionEditor: View {
 
     private var balanceStrip: some View {
         let state = balance
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(state.balanced ? Color("LedgerBoardSecondary") : Color("Ember"))
-                .frame(width: 8, height: 8)
+        // The dot is a symbol in the text's font, so it scales with Dynamic
+        // Type and sits on the first line when the text wraps.
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "circle.fill")
+                .font(.footnote)
+                .imageScale(.small)
+                .foregroundStyle(state.balanced ? Color("LedgerBoardSecondary") : Color("Ember"))
                 .accessibilityHidden(true)
             Text(state.text)
                 .font(.footnote.weight(.medium))
@@ -402,7 +439,7 @@ struct TransactionEditor: View {
         }
         .padding(.vertical, 2)
         if let tagError = draft.tagError {
-            Text(tagError).font(.caption).foregroundStyle(Color("Ember"))
+            Text(tagError).font(.caption).foregroundStyle(Color("EmberText"))
         }
     }
 
@@ -558,7 +595,8 @@ private struct LegRow: View {
                     placeholder: inferred.map { "\($0.number) inferred" } ?? "Amount",
                     text: $leg.amountText, kind: .amount,
                     style: .init(weight: .semibold, alignment: .trailing, color: "LedgerPaper",
-                                 placeholderColor: "LedgerBoardSecondary", italicPlaceholder: inferred != nil),
+                                 placeholderColor: "LedgerBoardSecondary", italicPlaceholder: inferred != nil,
+                                 ring: "LedgerBoardSecondary"),
                     identifier: "tx.leg.\(index).amount"
                 )
                 // An inferred leg's commodity shows as the placeholder; it
@@ -568,7 +606,7 @@ private struct LegRow: View {
                     text: Binding(get: { leg.commodity }, set: { leg.commodity = $0.uppercased() }),
                     kind: .code,
                     style: .init(size: .footnote, color: "LedgerBoardSecondary", placeholderColor: "LedgerBoardSecondary",
-                                 italicPlaceholder: inferred != nil),
+                                 italicPlaceholder: inferred != nil, ring: "LedgerBoardSecondary"),
                     identifier: "tx.leg.\(index).commodity"
                 )
                 .frame(width: 72)

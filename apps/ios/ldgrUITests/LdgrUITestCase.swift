@@ -174,10 +174,25 @@ class LdgrUITestCase: XCTestCase {
         // Keys typed before the keyboard is up are lost.
         try waitFor(app.keyboards.firstMatch, file: file, line: line)
         #endif
+        let before = field.elementType == .secureTextField ? "" : shownText(field)
         field.typeText(text)
+        // A slow runner can drop keys. In a text field, type what's missing
+        // once and fail if it's still wrong.
+        if field.elementType != .secureTextField {
+            let expected = before + text
+            let typed = shownText(field)
+            if typed != expected, expected.hasPrefix(typed) {
+                field.typeText(String(expected.dropFirst(typed.count)))
+            }
+            let final = shownText(field)
+            if final != expected {
+                throw failure("Typed \"\(text)\" into \(identifier), it shows \"\(final)\"",
+                              file: file, line: line)
+            }
+            return
+        }
         // A secure field's value is one bullet per character: retype once if
         // keys were dropped, and fail with the count if they still are.
-        guard field.elementType == .secureTextField else { return }
         if typedCount(field) != text.count {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typedCount(field)))
             field.typeText(text)
@@ -187,6 +202,12 @@ class LdgrUITestCase: XCTestCase {
             throw failure("Typed \(text.count) characters into \(identifier), it has \(typed)",
                           file: file, line: line)
         }
+    }
+
+    /// A text field's text (empty while it shows its placeholder).
+    private func shownText(_ field: XCUIElement) -> String {
+        guard let value = field.value as? String, value != field.placeholderValue else { return "" }
+        return value
     }
 
     private func typedCount(_ field: XCUIElement) -> Int {

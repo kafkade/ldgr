@@ -154,12 +154,16 @@ struct MacInspector: ViewModifier {
                     inspector.open(inspector.selectedId, store: store, client: client)
                 }
                 .disabled(!inspector.draft.hasChanges || inspector.isSaving)
-                Button("Save") {
+                Button {
                     Task { await inspector.save(store: store, client: client, locale: locale) }
+                } label: {
+                    Text("Save")
                 }
                 .keyboardShortcut("s", modifiers: .command)
+                // A fill white text reads on in both modes (the dark-mode
+                // accent is too light for it).
                 .buttonStyle(.borderedProminent)
-                .tint(.brandAccent)
+                .tint(Color("AccentFill"))
                 .disabled(!inspector.draft.hasChanges || inspector.isSaving)
                 .accessibilityIdentifier("tx.inspector.save")
             }

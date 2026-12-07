@@ -70,6 +70,8 @@ struct TransactionListView: View {
                 transactionSections
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color("LedgerGround"))
         #if os(macOS)
         .modifier(MacInspector(store: store, client: client, inspector: inspector))
         #endif
@@ -321,13 +323,20 @@ struct TransactionListRow: View {
     /// Where it went and how much: for two postings, "To ← From" and the
     /// amount moved; otherwise the number of postings.
     private var summary: (route: String, amount: String?) {
-        Self.summary(transaction.postings, precisions: store.displayPrecisions) {
-            store.account(byId: $0)?.name ?? $0
-        }
+        Self.summary(
+            transaction.postings, precisions: store.displayPrecisions,
+            name: { store.account(byId: $0)?.name ?? $0 },
+            kind: { store.account(byId: $0)?.type }
+        )
     }
 
+    /// The route and the amount moved, signed by direction: `+` when money
+    /// comes into your assets and liabilities from income, expenses or
+    /// equity, `−` when it leaves them, unsigned between two of your own
+    /// accounts.
     static func summary(
-        _ postings: [Posting], precisions: DisplayPrecisions, name: (String) -> String
+        _ postings: [Posting], precisions: DisplayPrecisions,
+        name: (String) -> String, kind: (String) -> AccountKind?
     ) -> (route: String, amount: String?) {
         func leaf(_ accountId: String) -> String {
             let full = name(accountId)
@@ -353,7 +362,15 @@ struct TransactionListRow: View {
         let route = "\(leaf(postings[to].accountId)) \u{2190} \(leaf(postings[from].accountId))"
         let magnitude = to == 0 ? first : second
         let commodity = check.postings[0].commodity
-        let shown = precisions.number(magnitude, commodity: commodity)
+        let ownAccount: Set<AccountKind> = [.asset, .liability]
+        let fromOwn = kind(postings[from].accountId).map(ownAccount.contains) ?? false
+        let toOwn = kind(postings[to].accountId).map(ownAccount.contains) ?? false
+        let sign = switch (fromOwn, toOwn) {
+        case (false, true): "+"
+        case (true, false): "\u{2212}"
+        default: ""
+        }
+        let shown = sign + precisions.number(magnitude, commodity: commodity)
         return (route, commodity.isEmpty ? shown : "\(shown) \(commodity)")
     }
 

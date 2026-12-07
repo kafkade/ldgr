@@ -82,7 +82,7 @@ struct TransactionDraft: Equatable {
         legs = transaction.postings.map { p in
             DraftLeg(
                 postingId: p.id, accountId: p.accountId,
-                amountText: p.amount.flatMap { LdgrAmount.localized($0, locale: locale) } ?? "",
+                amountText: p.amount.flatMap { LdgrAmount.localized($0, locale: locale) }.map(Self.trueMinus) ?? "",
                 commodity: p.commodity ?? "",
                 storedAmount: p.amount, storedCommodity: p.commodity
             )
@@ -216,7 +216,7 @@ struct TransactionDraft: Equatable {
     }
 
     private static func storedText(_ leg: DraftLeg, locale: Locale) -> String {
-        leg.storedAmount.flatMap { LdgrAmount.localized($0, locale: locale) } ?? ""
+        leg.storedAmount.flatMap { LdgrAmount.localized($0, locale: locale) }.map(trueMinus) ?? ""
     }
 
     /// Canonical text for an amount typed in `locale`; `nil` when empty.
@@ -234,7 +234,13 @@ struct TransactionDraft: Equatable {
     static func negated(_ text: String) -> String {
         let t = text.trimmingCharacters(in: .whitespaces)
         if t.hasPrefix("-") || t.hasPrefix("\u{2212}") { return String(t.dropFirst()) }
-        return "-" + t
+        return "\u{2212}" + t
+    }
+
+    /// Amount text as shown: a leading hyphen-minus written as the true
+    /// minus sign (U+2212), which amount parsing also accepts.
+    static func trueMinus(_ text: String) -> String {
+        text.hasPrefix("-") ? "\u{2212}" + text.dropFirst() : text
     }
 
     private static func isZero(_ canonical: String) -> Bool {
