@@ -1,0 +1,608 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T10:00:56-08:00",
+  "title": "Design System: ldgr",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Navy",
+        "canonical": "#163B66",
+        "asset": "AccentColor (light)",
+        "tonalRamp": [
+          "#010B1C",
+          "#10253E",
+          "#264162",
+          "#3D5F89",
+          "#5B80AD",
+          "#81A1CA",
+          "#ACC7E9",
+          "#DCF1FF"
+        ]
+      },
+      "accent-dark": {
+        "role": "primary",
+        "displayName": "Light Blue",
+        "canonical": "#66A0C8",
+        "asset": "AccentColor (dark)",
+        "tonalRamp": [
+          "#000D1B",
+          "#05273B",
+          "#1A445F",
+          "#306385",
+          "#4E84A8",
+          "#77A5C5",
+          "#A4CAE5",
+          "#D6F3FF"
+        ]
+      },
+      "on-accent": {
+        "role": "neutral",
+        "displayName": "On Accent (Paper)",
+        "canonical": "#FFFCF0",
+        "asset": "OnAccent (light)",
+        "tonalRamp": [
+          "#0C0B08",
+          "#25241F",
+          "#424038",
+          "#605E54",
+          "#807D73",
+          "#A19E96",
+          "#C6C4BD",
+          "#F0EEE9"
+        ]
+      },
+      "on-accent-dark": {
+        "role": "neutral",
+        "displayName": "On Accent (Night)",
+        "canonical": "#1C1B1A",
+        "asset": "OnAccent (dark)",
+        "tonalRamp": [
+          "#0C0B0A",
+          "#252423",
+          "#413F3E",
+          "#5E5D5C",
+          "#7E7D7C",
+          "#9F9E9D",
+          "#C5C4C2",
+          "#EFEEED"
+        ]
+      },
+      "accent-fill": {
+        "role": "primary",
+        "displayName": "Accent Fill",
+        "canonical": "#163B66",
+        "asset": "AccentFill (light)",
+        "tonalRamp": [
+          "#010B1C",
+          "#10253E",
+          "#264162",
+          "#3D5F89",
+          "#5B80AD",
+          "#81A1CA",
+          "#ACC7E9",
+          "#DCF1FF"
+        ]
+      },
+      "accent-fill-dark": {
+        "role": "primary",
+        "displayName": "Accent Fill, Dark",
+        "canonical": "#3D73A6",
+        "asset": "AccentFill (dark)",
+        "tonalRamp": [
+          "#000B1E",
+          "#062541",
+          "#1B4266",
+          "#31618E",
+          "#4E81B3",
+          "#77A3CE",
+          "#A4C8ED",
+          "#D6F2FF"
+        ]
+      },
+      "label-on-fill": {
+        "role": "neutral",
+        "displayName": "System White Label",
+        "canonical": "#FFFFFF",
+        "asset": "system (default bordered-prominent label)",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#242424",
+          "#404040",
+          "#5E5E5E",
+          "#7D7D7D",
+          "#9E9E9E",
+          "#C4C4C4",
+          "#EEEEEE"
+        ]
+      },
+      "ember": {
+        "role": "tertiary",
+        "displayName": "Ember (dot)",
+        "canonical": "#D14D41",
+        "asset": "Ember (both)",
+        "tonalRamp": [
+          "#240000",
+          "#4B0001",
+          "#761612",
+          "#A32E26",
+          "#CB4F43",
+          "#E77A6D",
+          "#FFA89B",
+          "#FFDACF"
+        ]
+      },
+      "ember-text": {
+        "role": "tertiary",
+        "displayName": "Ember Text",
+        "canonical": "#AF3029",
+        "asset": "EmberText (light)",
+        "tonalRamp": [
+          "#240000",
+          "#4B0103",
+          "#741814",
+          "#A13029",
+          "#C95046",
+          "#E57B6F",
+          "#FFA99D",
+          "#FFDBD1"
+        ]
+      },
+      "ember-text-dark": {
+        "role": "tertiary",
+        "displayName": "Ember Text, Dark",
+        "canonical": "#EA7A6F",
+        "asset": "EmberText (dark)",
+        "tonalRamp": [
+          "#210000",
+          "#460B0A",
+          "#6E221E",
+          "#993B34",
+          "#C05A50",
+          "#DC8278",
+          "#FAADA4",
+          "#FFDED6"
+        ]
+      },
+      "ledger-ground": {
+        "role": "neutral",
+        "displayName": "Concourse Grey",
+        "canonical": "#F6F6F4",
+        "asset": "LedgerGround (light)",
+        "tonalRamp": [
+          "#0B0B0A",
+          "#242423",
+          "#40403E",
+          "#5E5E5C",
+          "#7D7D7B",
+          "#9E9E9D",
+          "#C4C4C2",
+          "#EEEEEC"
+        ]
+      },
+      "ledger-ground-dark": {
+        "role": "neutral",
+        "displayName": "Concourse Night",
+        "canonical": "#111214",
+        "asset": "LedgerGround (dark)",
+        "tonalRamp": [
+          "#0A0B0D",
+          "#232426",
+          "#3E4042",
+          "#5C5E60",
+          "#7C7D80",
+          "#9D9EA1",
+          "#C3C4C7",
+          "#EDEEF1"
+        ]
+      },
+      "ledger-board": {
+        "role": "primary",
+        "displayName": "Board Navy",
+        "canonical": "#163B66",
+        "asset": "LedgerBoard (light)",
+        "tonalRamp": [
+          "#010B1C",
+          "#10253E",
+          "#264162",
+          "#3D5F89",
+          "#5B80AD",
+          "#81A1CA",
+          "#ACC7E9",
+          "#DCF1FF"
+        ]
+      },
+      "ledger-board-dark": {
+        "role": "primary",
+        "displayName": "Board Navy, Dark",
+        "canonical": "#0F2A4A",
+        "asset": "LedgerBoard (dark)",
+        "tonalRamp": [
+          "#030B19",
+          "#152538",
+          "#2C415B",
+          "#455F80",
+          "#637FA3",
+          "#88A1C0",
+          "#B1C6E1",
+          "#E0F0FF"
+        ]
+      },
+      "ledger-board-strip": {
+        "role": "primary",
+        "displayName": "Board Strip",
+        "canonical": "#0F2A4A",
+        "asset": "LedgerBoardStrip (light)",
+        "tonalRamp": [
+          "#030B19",
+          "#152538",
+          "#2C415B",
+          "#455F80",
+          "#637FA3",
+          "#88A1C0",
+          "#B1C6E1",
+          "#E0F0FF"
+        ]
+      },
+      "ledger-board-strip-dark": {
+        "role": "primary",
+        "displayName": "Board Strip, Dark",
+        "canonical": "#0A1E36",
+        "asset": "LedgerBoardStrip (dark)",
+        "tonalRamp": [
+          "#040C16",
+          "#192534",
+          "#314155",
+          "#4B5F79",
+          "#697F9B",
+          "#8DA0B9",
+          "#B5C6DB",
+          "#E3F0FF"
+        ]
+      },
+      "ledger-board-secondary": {
+        "role": "primary",
+        "displayName": "Board Secondary",
+        "canonical": "#9FB6D0",
+        "asset": "LedgerBoardSecondary (both)",
+        "tonalRamp": [
+          "#050C14",
+          "#1A2532",
+          "#324152",
+          "#4D5F75",
+          "#6B7F97",
+          "#8EA0B5",
+          "#B7C6D7",
+          "#E4F0FD"
+        ]
+      },
+      "ledger-paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#FFFCF0",
+        "asset": "LedgerPaper (both)",
+        "tonalRamp": [
+          "#0C0B08",
+          "#25241F",
+          "#424038",
+          "#605E54",
+          "#807D73",
+          "#A19E96",
+          "#C6C4BD",
+          "#F0EEE9"
+        ]
+      },
+      "ledger-ink": {
+        "role": "primary",
+        "displayName": "Ink",
+        "canonical": "#163B66",
+        "asset": "LedgerInk (light)",
+        "tonalRamp": [
+          "#010B1C",
+          "#10253E",
+          "#264162",
+          "#3D5F89",
+          "#5B80AD",
+          "#81A1CA",
+          "#ACC7E9",
+          "#DCF1FF"
+        ]
+      },
+      "ledger-ink-dark": {
+        "role": "primary",
+        "displayName": "Ink, Dark",
+        "canonical": "#C9D8EA",
+        "asset": "LedgerInk (dark)",
+        "tonalRamp": [
+          "#070C11",
+          "#1E252D",
+          "#37414C",
+          "#535F6D",
+          "#727F8E",
+          "#94A0AD",
+          "#BBC5D1",
+          "#E8EFF8"
+        ]
+      },
+      "ledger-muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#6B7280",
+        "asset": "LedgerMuted (light)",
+        "tonalRamp": [
+          "#090B10",
+          "#20242B",
+          "#3B404A",
+          "#585E6A",
+          "#777D8B",
+          "#989FAB",
+          "#BFC4CE",
+          "#EBEFF6"
+        ]
+      },
+      "ledger-muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted, Dark",
+        "canonical": "#9AA1AC",
+        "asset": "LedgerMuted (dark)",
+        "tonalRamp": [
+          "#090B0F",
+          "#21242A",
+          "#3B4047",
+          "#585E67",
+          "#777E88",
+          "#999FA8",
+          "#C0C4CC",
+          "#EBEFF5"
+        ]
+      },
+      "ledger-chip": {
+        "role": "neutral",
+        "displayName": "Chip Tint",
+        "canonical": "#E3ECF6",
+        "asset": "LedgerChip (light)",
+        "tonalRamp": [
+          "#090B0F",
+          "#202429",
+          "#3B4046",
+          "#575E66",
+          "#777E87",
+          "#989FA7",
+          "#BFC5CB",
+          "#EBEFF4"
+        ]
+      },
+      "ledger-chip-dark": {
+        "role": "neutral",
+        "displayName": "Chip Tint, Dark",
+        "canonical": "#1E3A5C",
+        "asset": "LedgerChip (dark)",
+        "tonalRamp": [
+          "#030B19",
+          "#152539",
+          "#2C415B",
+          "#455F81",
+          "#627FA4",
+          "#87A1C1",
+          "#B1C6E2",
+          "#E0F0FF"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "amount-display": {
+        "displayName": "Amount display",
+        "purpose": "The entry sheet's amount figure. Large Title scaled on iPhone (44 pt base), 34 pt on Mac; light, tabular, ink."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Form fields and rows. Dynamic Type Body."
+      },
+      "body-emphasis": {
+        "displayName": "Body emphasis",
+        "purpose": "Payees in the list, account names on the board."
+      },
+      "amount": {
+        "displayName": "Amount",
+        "purpose": "Amounts in list rows (ink) and on the board (paper); tabular."
+      },
+      "section-label": {
+        "displayName": "Section label",
+        "purpose": "Mac section headers, secondary colour, header trait."
+      },
+      "chip": {
+        "displayName": "Chip",
+        "purpose": "Tag chips (Subheadline)."
+      },
+      "footnote": {
+        "displayName": "Footnote",
+        "purpose": "List subtitles, the Amount label, commodity on board rows."
+      },
+      "strip": {
+        "displayName": "Strip",
+        "purpose": "The balance sentence on the strip (Footnote, medium)."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "From/To labels, account kinds, saved-date notes."
+      },
+      "caption-strong": {
+        "displayName": "Caption strong",
+        "purpose": "The Pending mark in list rows (Caption 2, semibold, muted)."
+      }
+    },
+    "shadows": [],
+    "motion": [],
+    "breakpoints": [
+      {
+        "name": "accessibility-type",
+        "value": "DynamicTypeSize.isAccessibilitySize",
+        "purpose": "Board and list rows stack vertically; the amount goes under the text."
+      },
+      {
+        "name": "mac-inspector",
+        "value": "340 / 380 / 520 pt",
+        "purpose": "Min, ideal and max width of the Mac transaction inspector."
+      },
+      {
+        "name": "mac-sheet",
+        "value": "760 pt minimum width (440 pt height)",
+        "purpose": "New-transaction sheet on the Mac: amount and board left; details, note and tags right."
+      }
+    ],
+    "focusRing": {
+      "platform": "macOS",
+      "value": "AppKit ring off; 1.5pt stroke, 70% opacity, 6pt radius, 5pt outset horizontally and 4pt vertically",
+      "color": "The style's ring colour: AccentColor on cards, LedgerBoardSecondary on the board",
+      "purpose": "AppKit's ring hugs the borderless field and clips its text.",
+      "clearance": "A label or icon beside a field keeps 11pt from it (LedgerTextField.ringClearance) so the ring clears it."
+    }
+  },
+  "components": [
+    {
+      "name": "Postings Board",
+      "kind": "custom",
+      "refersTo": "board",
+      "description": "The navy panel carrying From/To or posting rows; account in paper, kind and actions in board secondary, inferred amounts italic with the word inferred.",
+      "html": "<div class=\"ds-board\"><div class=\"ds-board-row\"><div><div class=\"ds-board-account\">Expenses:Housing</div><div class=\"ds-board-kind\">Expense</div></div><div class=\"ds-board-amount\">1950.00 <span class=\"ds-board-commodity\">USD</span></div></div><div class=\"ds-board-row\"><div><div class=\"ds-board-account\">Assets:Bank:Checking</div><div class=\"ds-board-kind\">Asset</div></div><div class=\"ds-board-amount ds-inferred\">−1950.00 inferred <span class=\"ds-board-commodity\">USD</span></div></div><button class=\"ds-board-action\">+ Add posting</button><div class=\"ds-strip\"><span class=\"ds-strip-dot\"></span>Balanced · one amount inferred: −1950.00 USD</div></div>",
+      "css": ".ds-board { background: #163B66; color: #FFFCF0; border-radius: 10px; overflow: hidden; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; } .ds-board-row { display: flex; justify-content: space-between; align-items: flex-end; padding: 10px 14px; border-top: 1px solid #0F2A4A; } .ds-board-row:first-child { border-top: none; } .ds-board-account { font-size: 17px; font-weight: 600; } .ds-board-kind { font-size: 12px; color: #9FB6D0; } .ds-board-amount { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; } .ds-board-commodity { font-size: 13px; font-weight: 400; color: #9FB6D0; } .ds-inferred { font-style: italic; color: #9FB6D0; } .ds-board-action { display: block; width: 100%; text-align: left; background: none; border: none; border-top: 1px solid #0F2A4A; color: #9FB6D0; font: inherit; font-size: 17px; padding: 10px 14px; cursor: pointer; } .ds-board-action:hover { color: #FFFCF0; } .ds-board-action:focus-visible { outline: 2px solid rgba(159,182,208,0.7); outline-offset: -4px; border-radius: 5px; } .ds-strip { background: #0F2A4A; padding: 9px 14px; font-size: 13px; font-weight: 500; display: flex; gap: 8px; align-items: baseline; } .ds-strip-dot { width: 8px; height: 8px; border-radius: 50%; background: #9FB6D0; flex: none; }"
+    },
+    {
+      "name": "Balance Strip, Unbalanced",
+      "kind": "custom",
+      "refersTo": "board-strip",
+      "description": "The strip when the postings don't balance: ember dot, the residual stated in words.",
+      "html": "<div class=\"ds-strip-off\"><span class=\"ds-strip-off-dot\"></span>Doesn't balance: off by 12.50 USD</div>",
+      "css": ".ds-strip-off { background: #0F2A4A; color: #FFFCF0; padding: 9px 14px; font-family: -apple-system, system-ui, sans-serif; font-size: 13px; font-weight: 500; display: flex; gap: 8px; align-items: baseline; border-radius: 0 0 10px 10px; max-width: 352px; } .ds-strip-off-dot { width: 8px; height: 8px; border-radius: 50%; background: #D14D41; flex: none; }"
+    },
+    {
+      "name": "Amount Card",
+      "kind": "input",
+      "refersTo": "amount-field",
+      "description": "The entry sheet's amount: light tabular figure in ink, commodity beside it in muted body.",
+      "html": "<div class=\"ds-amount-card\"><div class=\"ds-amount-label\">Amount</div><div class=\"ds-amount-line\"><input class=\"ds-amount-input\" value=\"86.42\" inputmode=\"decimal\" autocomplete=\"off\" autocorrect=\"off\" spellcheck=\"false\"><span class=\"ds-amount-commodity\">USD</span></div></div>",
+      "css": ".ds-amount-card { background: #FFFFFF; border-radius: 10px; padding: 9px 12px; text-align: center; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; } .ds-amount-label { font-size: 13px; color: #6B7280; } .ds-amount-line { display: flex; justify-content: center; align-items: baseline; gap: 6px; } .ds-amount-input { width: 5ch; border: none; background: none; text-align: right; font: inherit; font-size: 44px; font-weight: 300; font-variant-numeric: tabular-nums; color: #163B66; } .ds-amount-input:focus-visible { outline: 1.5px solid rgba(22,59,102,0.7); outline-offset: 4px; border-radius: 6px; } .ds-amount-commodity { font-size: 17px; color: #6B7280; }"
+    },
+    {
+      "name": "Detail Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "White card of label/value rows with hairline dividers (Payee, Date, Status).",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-row\"><span>Payee</span><span>Trader Joe's</span></div><div class=\"ds-card-row\"><span>Date</span><span>Dec 6, 2026</span></div><div class=\"ds-card-row\"><span>Status</span><span class=\"ds-card-value\">Unmarked</span></div></div>",
+      "css": ".ds-card { background: #FFFFFF; border: 1px solid rgba(0,0,0,0.05); border-radius: 10px; font-family: -apple-system, system-ui, sans-serif; font-size: 17px; color: #1C1B1A; max-width: 380px; } .ds-card-row { display: flex; justify-content: space-between; padding: 9px 12px; border-top: 1px solid rgba(60,60,67,0.18); } .ds-card-row:first-child { border-top: none; } .ds-card-value { color: #6B7280; }"
+    },
+    {
+      "name": "Tag Chip",
+      "kind": "chip",
+      "refersTo": "tag-chip",
+      "description": "Removable tag as a capsule in chip tint with ink text; the remove button is a 44pt target on iPhone (it sets the chip's height there). One accessibility element per chip, \"Tag key: value\", with a Remove action; a tag too long for the line wraps, keeping its remove button.",
+      "html": "<span class=\"ds-chip\">home: flat <button class=\"ds-chip-remove\" aria-label=\"Remove tag home\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\"><circle cx=\"7\" cy=\"7\" r=\"7\" fill=\"#163B66\"/><path d=\"M4.5 4.5l5 5M9.5 4.5l-5 5\" stroke=\"#E3ECF6\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg></button></span>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; gap: 4px; background: #E3ECF6; color: #163B66; border-radius: 9999px; padding: 4px 10px; font-family: -apple-system, system-ui, sans-serif; font-size: 15px; } .ds-chip-remove { background: none; border: none; padding: 0; display: inline-flex; cursor: pointer; } .ds-chip-remove:hover svg circle { fill: #10253E; } .ds-chip-remove:focus-visible { outline: 2px solid rgba(22,59,102,0.7); outline-offset: 2px; border-radius: 50%; }"
+    },
+    {
+      "name": "Prominent Button",
+      "kind": "button",
+      "refersTo": "button-prominent",
+      "description": "Mac bordered prominent button tinted Accent Fill with the system white label: inspector Save, sheet Add and Save.",
+      "html": "<button class=\"ds-btn-prominent\">Save</button>",
+      "css": ".ds-btn-prominent { background: #163B66; color: #FFFFFF; border: none; border-radius: 9999px; padding: 6px 16px; font-family: -apple-system, system-ui, sans-serif; font-size: 13px; font-weight: 600; cursor: pointer; transition: background 0.15s; } .ds-btn-prominent:hover { background: #10253E; } .ds-btn-prominent:focus-visible { outline: 3px solid rgba(22,59,102,0.5); outline-offset: 2px; } .ds-btn-prominent:disabled { background: rgba(22,59,102,0.35); color: rgba(255,255,255,0.6); } @media (prefers-color-scheme: dark) { .ds-btn-prominent { background: #3D73A6; } .ds-btn-prominent:hover { background: #31618E; } }"
+    },
+    {
+      "name": "Transaction List Row",
+      "kind": "custom",
+      "refersTo": "list-row-amount",
+      "description": "Payee, muted date and route (To ← From), amount trailing in ink, ungrouped, signed by direction (+ in, − out, unsigned between own accounts), never red or green.",
+      "html": "<div class=\"ds-row\"><div><div class=\"ds-row-payee\">Trader Joe's</div><div class=\"ds-row-sub\">Dec 5 · Groceries ← Visa</div></div><div class=\"ds-row-amount\">−86.42 USD</div></div>",
+      "css": ".ds-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; background: #FFFFFF; padding: 11px 16px; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; border-radius: 10px; } .ds-row:hover { background: #F6F6F4; } .ds-row-payee { font-size: 17px; font-weight: 600; color: #1C1B1A; } .ds-row-sub { font-size: 13px; color: #6B7280; margin-top: 3px; } .ds-row-amount { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; color: #163B66; white-space: nowrap; }"
+    },
+    {
+      "name": "Destructive Action",
+      "kind": "button",
+      "refersTo": "destructive-action",
+      "description": "Borderless Ember Text action at the end of the editor; always confirms.",
+      "html": "<button class=\"ds-btn-destructive\">Delete Transaction…</button>",
+      "css": ".ds-btn-destructive { background: none; border: none; color: #AF3029; font-family: -apple-system, system-ui, sans-serif; font-size: 17px; padding: 8px 12px; cursor: pointer; } .ds-btn-destructive:hover { text-decoration: underline; } .ds-btn-destructive:focus-visible { outline: 2px solid rgba(22,59,102,0.7); outline-offset: 2px; border-radius: 5px; } @media (prefers-color-scheme: dark) { .ds-btn-destructive { color: #EA7A6F; } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Departure Board",
+    "overview": "ldgr sets money like a station departure board: a light grey concourse of white cards, and one navy board where the figures that matter are posted in paper-coloured type. The board carries the postings; under it, a darker strip states in words whether the books balance. Everything else is native Apple: SF type, system pickers, sheets, inspectors and toolbars, Dynamic Type and Dark Mode. It must read as a competent app, never as a spreadsheet or a debit/credit grid.\n\nThe world is applied so far to the Transactions surfaces (list, entry sheet, Mac inspector), and the Unlock and conflict-review buttons use the accent with its On Accent label. The Dashboard that names the world (net worth, cash forecast, the \"Next due\" board) is not built yet (#427); nothing here documents it.\n\nThe colour assets and their light/dark values live in `apps/ios/ldgr/Resources/Assets.xcassets`; the frontmatter mirrors them, with `-dark` keys for the dark appearance.",
+    "keyCharacteristics": [
+      "Light grey ground, white grouped cards, one navy board per editor.",
+      "Balance stated in words with a dot; colour is never the only signal.",
+      "Every amount in tabular figures; negatives with the true minus sign.",
+      "System font, system controls, platform containers (sheet on iPhone, inspector on Mac).",
+      "Financial text fields never feed autocorrect, predictions or the keyboard's dictionaries."
+    ],
+    "rules": [
+      {
+        "name": "The One Board Rule",
+        "body": "A screen has at most one navy board, and it carries postings or departures, nothing else. Details, notes and tags sit on white cards.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ember Means Attention Rule",
+        "body": "Ember marks what needs the owner: an unbalanced strip, an error, a destructive action. Never a fill, a decoration or a sign colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ember Text Rule",
+        "body": "Ember words use Ember Text; the bright Ember is only ever the dot on navy. Body-size ember text must reach 4.5:1 on its card in both appearances.",
+        "section": "colors"
+      },
+      {
+        "name": "The Brand Accent Rule",
+        "body": "Use ldgr's assets, never `Color.accentColor`, so a Mac user's system accent can't replace navy. A prominent fill is either Accent Fill with the system white label, or the accent with `Color.onAccent`; never system white on the dark-mode accent.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Figures Rule",
+        "body": "Every amount, typed or shown, uses monospaced digits (`.monospacedDigit()`, or `monospacedDigitSystemFont` inside `LedgerTextField`).",
+        "section": "typography"
+      },
+      {
+        "name": "The Text Styles Rule",
+        "body": "Sizes come from text styles and scale with Dynamic Type; the wrapped fields scale through `UIFontMetrics`. No fixed point sizes in app UI.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tonal Step Rule",
+        "body": "Separate layers by tone, never by shadow: the strip is one step darker than the board, the board's row hairlines are the strip colour.",
+        "section": "elevation"
+      },
+      {
+        "name": "The True Minus Rule",
+        "body": "Shown negatives use the minus sign U+2212 (−), never a hyphen; amount parsing accepts both.",
+        "section": "components"
+      },
+      {
+        "name": "The Ink, Not Red Rule",
+        "body": "Amounts are ink (paper on the board) whatever their sign; direction is the sign and the arrow, never a red/green colour.",
+        "section": "components"
+      },
+      {
+        "name": "The Words First Rule",
+        "body": "State, balance and inference are always written out (\"Balanced\", \"inferred\", \"Pending\"); dots and tints only repeat what the words say.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do use `LedgerTextField` for every field that holds payees, amounts, commodities, notes or tags.",
+      "Do keep amounts in tabular figures, ink on light surfaces and paper on the board, with the true minus (−).",
+      "Do put postings on the board and state the balance in the strip in words, with the dot as a repeat.",
+      "Do stack rows vertically at accessibility type sizes rather than truncating account names or amounts.",
+      "Do fill Mac prominent buttons with Accent Fill and the system white label.",
+      "Do set ember words in Ember Text and keep the bright Ember for the dot on navy.",
+      "Do use native containers: a sheet for entry on iPhone and for new transactions on the Mac, the inspector for editing beside the Mac list."
+    ],
+    "donts": [
+      "Don't use SwiftUI `TextField` for financial text; it can't turn off predictions and completions.",
+      "Don't lay out transactions as a debit/credit grid or spreadsheet register.",
+      "Don't colour amounts red or green, or use ember for anything but attention.",
+      "Don't set text in the bright Ember on light or dark cards.",
+      "Don't add a second navy board to a screen, or shadows to cards.",
+      "Don't use `Color.accentColor`, or put system white on the dark-mode accent.",
+      "Don't use Space Grotesk or IBM Plex in app UI."
+    ]
+  }
+}

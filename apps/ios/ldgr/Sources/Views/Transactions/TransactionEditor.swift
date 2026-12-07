@@ -25,16 +25,18 @@ struct TransactionEditor: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // One balance check per update, shared by the strip and the legs.
+        let state = balance
         #if os(macOS)
-        macBody
+        macBody(state)
         #else
-        formBody
+        formBody(state)
         #endif
     }
 
     // MARK: - iPhone: a grouped form
 
-    private var formBody: some View {
+    private func formBody(_ state: BalanceState) -> some View {
         Form {
             if layout == .inspector { Section { detailsRows } }
             switch draft.mode {
@@ -46,7 +48,7 @@ struct TransactionEditor: View {
                         .listRowBackground(Color("LedgerBoard"))
                     splitButton
                         .listRowBackground(Color("LedgerBoard"))
-                    balanceStrip
+                    balanceStrip(state)
                         .padding(.vertical, 2)
                         .listRowBackground(Color("LedgerBoardStrip"))
                 }
@@ -54,13 +56,18 @@ struct TransactionEditor: View {
             case .split:
                 Section {
                     ForEach($draft.legs) { $leg in
-                        legRow($leg)
+                        legRow($leg, state)
                             .listRowBackground(Color("LedgerBoard"))
+                            // A transaction keeps at least two postings.
+                            .deleteDisabled(draft.legs.count <= 2)
                     }
-                    .onDelete { draft.legs.remove(atOffsets: $0) }
+                    .onDelete { offsets in
+                        guard draft.legs.count - offsets.count >= 2 else { return }
+                        draft.legs.remove(atOffsets: offsets)
+                    }
                     addPostingButton
                         .listRowBackground(Color("LedgerBoard"))
-                    balanceStrip
+                    balanceStrip(state)
                         .padding(.vertical, 2)
                         .listRowBackground(Color("LedgerBoardStrip"))
                 } header: {
@@ -91,7 +98,7 @@ struct TransactionEditor: View {
 
     #if os(macOS)
     @ViewBuilder
-    private var macBody: some View {
+    private func macBody(_ state: BalanceState) -> some View {
         switch layout {
         case .sheet:
             // As in the chosen sketch: the entry on the left, the details on
@@ -99,7 +106,7 @@ struct TransactionEditor: View {
             ScrollView {
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 14) {
-                        macEntry
+                        macEntry(state)
                     }
                     .frame(maxWidth: .infinity)
                     VStack(alignment: .leading, spacing: 14) {
@@ -118,7 +125,7 @@ struct TransactionEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     MacCard { detailsRows }
-                    macEntry
+                    macEntry(state)
                     MacSectionHeader("Note and tags")
                     MacCard { notesRows }
                     if let errorMessage { errorLabel(errorMessage) }
@@ -132,7 +139,7 @@ struct TransactionEditor: View {
 
     /// The amount and board, or the postings.
     @ViewBuilder
-    private var macEntry: some View {
+    private func macEntry(_ state: BalanceState) -> some View {
         switch draft.mode {
         case .simple:
             MacCard { amountContent }
@@ -140,17 +147,17 @@ struct TransactionEditor: View {
                 fromToContent
                 splitButton
             } strip: {
-                balanceStrip
+                balanceStrip(state)
             }
         case .split:
             MacSectionHeader("Postings")
             MacBoard {
                 ForEach($draft.legs) { $leg in
-                    legRow($leg)
+                    legRow($leg, state)
                 }
                 addPostingButton
             } strip: {
-                balanceStrip
+                balanceStrip(state)
             }
         }
     }
@@ -169,7 +176,8 @@ struct TransactionEditor: View {
                     text: Binding(get: { draft.amountText }, set: { draft.amountText = $0; draft.amountEdited = true }),
                     kind: .amount,
                     style: .init(size: .display, weight: .light, alignment: .trailing, color: "LedgerInk", fitsContent: true),
-                    identifier: "tx.amount"
+                    identifier: "tx.amount",
+                    accessibilityLabel: "Amount"
                 )
                 .layoutPriority(1)
                 LedgerTextField(
@@ -179,7 +187,6 @@ struct TransactionEditor: View {
                     style: .init(size: .body, color: "LedgerMuted", fitsContent: true),
                     identifier: "tx.commodity"
                 )
-                .accessibilityLabel("Commodity")
             }
             .frame(maxWidth: .infinity)
         }
@@ -211,12 +218,12 @@ struct TransactionEditor: View {
         .accessibilityIdentifier("tx.split")
     }
 
-    private func legRow(_ leg: Binding<DraftLeg>) -> some View {
+    private func legRow(_ leg: Binding<DraftLeg>, _ state: BalanceState) -> some View {
         // Captured now: the binding indexes into the array the removal changes.
         let id = leg.wrappedValue.id
         let index = draft.legs.firstIndex { $0.id == id } ?? 0
         return LegRow(
-            leg: leg, accounts: accounts, inferred: inferredAmount(for: id), index: index,
+            leg: leg, accounts: accounts, inferred: state.inferred[id], index: index,
             onRemove: draft.legs.count > 2 ? { draft.legs.removeAll { $0.id == id } } : nil
         )
     }
@@ -278,7 +285,9 @@ struct TransactionEditor: View {
 
     /// Rust's resolution of what's typed: whether it balances, what's
     /// inferred, how far off it is, or which amount it can't read.
-    private var balance: (text: String, balanced: Bool, inferred: [UUID: InferredAmount]) {
+    typealias BalanceState = (text: String, balanced: Bool, inferred: [UUID: InferredAmount])
+
+    private var balance: BalanceState {
         let postings: [NewPosting]
         do {
             postings = try draft.postings(locale: locale).map {
@@ -292,7 +301,7 @@ struct TransactionEditor: View {
         return describe(postings)
     }
 
-    private func balanceIgnoringAccounts() -> (text: String, balanced: Bool, inferred: [UUID: InferredAmount]) {
+    private func balanceIgnoringAccounts() -> BalanceState {
         var filled = draft
         for i in filled.legs.indices where filled.legs[i].accountId.isEmpty {
             filled.legs[i].accountId = "-\(i)"
@@ -305,7 +314,7 @@ struct TransactionEditor: View {
         }
     }
 
-    private func describe(_ postings: [NewPosting]) -> (text: String, balanced: Bool, inferred: [UUID: InferredAmount]) {
+    private func describe(_ postings: [NewPosting]) -> BalanceState {
         guard let check = try? LdgrPostings.check(postings) else {
             return ("Can't check these amounts", false, [:])
         }
@@ -340,10 +349,7 @@ struct TransactionEditor: View {
         return commodity.isEmpty ? text : "\(text) \(commodity)"
     }
 
-    private func inferredAmount(for leg: UUID) -> InferredAmount? { balance.inferred[leg] }
-
-    private var balanceStrip: some View {
-        let state = balance
+    private func balanceStrip(_ state: BalanceState) -> some View {
         // The dot is a symbol in the text's font, so it scales with Dynamic
         // Type and sits on the first line when the text wraps.
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -365,9 +371,11 @@ struct TransactionEditor: View {
 
     @ViewBuilder
     private var detailsRows: some View {
-        LabeledContent("Payee") {
-            LedgerTextField(placeholder: "Payee or description", text: $draft.payee, style: .trailing, identifier: "tx.payee")
-        }
+        #if os(macOS)
+        macRow("Payee") { payeeField }
+        #else
+        LabeledContent("Payee") { payeeField }
+        #endif
         #if os(macOS)
         macRow("Date") { datePicker.labelsHidden().fixedSize() }
         #else
@@ -385,12 +393,20 @@ struct TransactionEditor: View {
         #endif
     }
 
+    private var payeeField: some View {
+        LedgerTextField(
+            placeholder: "Payee or description", text: $draft.payee, style: .trailing,
+            identifier: "tx.payee", accessibilityLabel: "Payee"
+        )
+    }
+
     #if os(macOS)
-    /// A label with its control at the trailing edge, as in a grouped form.
+    /// A label with its control at the trailing edge, as in a grouped form,
+    /// far enough apart that a field's focus ring clears the label.
     private func macRow(_ title: String, @ViewBuilder control: () -> some View) -> some View {
-        HStack {
+        HStack(spacing: 0) {
             Text(title)
-            Spacer()
+            Spacer(minLength: LedgerTextField.ringClearance)
             control()
         }
     }
@@ -422,12 +438,15 @@ struct TransactionEditor: View {
             if !draft.tags.isEmpty {
                 TagChips(tags: $draft.tags)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: Self.fieldSpacing) {
                 Image(systemName: "tag")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                LedgerTextField(placeholder: "Add a tag, like trip: paris", text: $draft.tagInput, kind: .code, identifier: "tx.tag.add") {
+                LedgerTextField(
+                    placeholder: "Add a tag, like trip: paris", text: $draft.tagInput, kind: .code,
+                    identifier: "tx.tag.add", accessibilityLabel: "New tag"
+                ) {
                     addTag()
                 }
                 if !draft.tagInput.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -459,6 +478,13 @@ struct TransactionEditor: View {
     }
 
     private var decimalSeparator: String { locale.decimalSeparator ?? "." }
+
+    /// Space beside a field: on the Mac, room for its focus ring.
+    #if os(macOS)
+    static let fieldSpacing = LedgerTextField.ringClearance
+    #else
+    static let fieldSpacing: CGFloat = 6
+    #endif
 }
 
 private extension Array where Element == String {
@@ -502,7 +528,7 @@ struct AccountPicker: View {
             .pickerStyle(.inline)
         } label: {
             HStack(spacing: 4) {
-                Text(chosen?.name ?? (accountId.isEmpty ? "Choose account" : accountId))
+                Text(Self.breakable(chosen?.name ?? (accountId.isEmpty ? "Choose account" : accountId)))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(accountId.isEmpty ? Color("LedgerBoardSecondary") : Color("LedgerPaper"))
                     .multilineTextAlignment(.leading)
@@ -528,6 +554,12 @@ struct AccountPicker: View {
 
     private var chosen: Account? { accounts.first { $0.id == accountId } }
 
+    /// The name with a line-break opportunity after each ":", so a long name
+    /// wraps between segments rather than hyphenating one. Display only.
+    static func breakable(_ name: String) -> String {
+        name.replacingOccurrences(of: ":", with: ":\u{200B}")
+    }
+
     private var groups: [(type: AccountKind, accounts: [Account])] {
         let grouped = Dictionary(grouping: accounts.filter { !$0.isArchived }) { $0.type }
         let order: [AccountKind] = [.asset, .liability, .income, .expense, .equity]
@@ -552,11 +584,14 @@ private struct LegRow: View {
     let accounts: [Account]
     let inferred: InferredAmount?
     let index: Int
-    /// Offered on the Mac, where there's no swipe to delete.
+    /// Offered while the transaction has more than two postings.
     var onRemove: (() -> Void)?
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .footnote) private var commodityWidth: CGFloat = 72
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Self.lineSpacing) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 1) {
                     AccountPicker(label: "Posting \(index + 1)", accountId: $leg.accountId, accounts: accounts) { account in
@@ -569,80 +604,139 @@ private struct LegRow: View {
                             .foregroundStyle(Color("LedgerBoardSecondary"))
                     }
                 }
-                #if os(macOS)
                 if let onRemove {
                     Spacer()
                     Button(action: onRemove) {
                         Image(systemName: "minus.circle")
+                            .modifier(TouchTarget())
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Color("LedgerBoardSecondary"))
                     .accessibilityLabel("Remove posting \(index + 1)")
+                    .accessibilityIdentifier("tx.leg.\(index).remove")
                 }
-                #endif
             }
-            HStack(spacing: 8) {
-                Button {
-                    leg.amountText = TransactionDraft.negated(leg.amountText)
-                } label: {
-                    Image(systemName: "plus.forwardslash.minus")
+            // At accessibility sizes the commodity goes under the amount, so
+            // neither is cut short.
+            if typeSize.isAccessibilitySize {
+                HStack(spacing: TransactionEditor.fieldSpacing) {
+                    signButton
+                    amountField
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(Color("LedgerBoardSecondary"))
-                .accessibilityLabel("Change sign")
-                .disabled(leg.amountText.isEmpty)
-                LedgerTextField(
-                    placeholder: inferred.map { "\($0.number) inferred" } ?? "Amount",
-                    text: $leg.amountText, kind: .amount,
-                    style: .init(weight: .semibold, alignment: .trailing, color: "LedgerPaper",
-                                 placeholderColor: "LedgerBoardSecondary", italicPlaceholder: inferred != nil,
-                                 ring: "LedgerBoardSecondary"),
-                    identifier: "tx.leg.\(index).amount"
-                )
-                // An inferred leg's commodity shows as the placeholder; it
-                // isn't written back.
-                LedgerTextField(
-                    placeholder: inferred.map(\.commodity).flatMap { $0.isEmpty ? nil : $0 } ?? "Commodity",
-                    text: Binding(get: { leg.commodity }, set: { leg.commodity = $0.uppercased() }),
-                    kind: .code,
-                    style: .init(size: .footnote, color: "LedgerBoardSecondary", placeholderColor: "LedgerBoardSecondary",
-                                 italicPlaceholder: inferred != nil, ring: "LedgerBoardSecondary"),
-                    identifier: "tx.leg.\(index).commodity"
-                )
-                .frame(width: 72)
-                .accessibilityLabel("Commodity")
+                commodityField
+            } else {
+                HStack(spacing: TransactionEditor.fieldSpacing) {
+                    signButton
+                    amountField
+                    commodityField.frame(width: commodityWidth)
+                }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, Self.rowPadding)
+    }
+
+    /// On iPhone the 44 pt targets already space the lines.
+    #if os(iOS)
+    private static let lineSpacing: CGFloat = 0
+    private static let rowPadding: CGFloat = 0
+    #else
+    private static let lineSpacing: CGFloat = 6
+    private static let rowPadding: CGFloat = 4
+    #endif
+
+    private var signButton: some View {
+        Button {
+            leg.amountText = TransactionDraft.negated(leg.amountText)
+        } label: {
+            Image(systemName: "plus.forwardslash.minus")
+                .modifier(TouchTarget())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(Color("LedgerBoardSecondary"))
+        .accessibilityLabel("Change sign of posting \(index + 1)")
+        .disabled(leg.amountText.isEmpty)
+    }
+
+    private var amountField: some View {
+        LedgerTextField(
+            placeholder: inferred.map { "\($0.number) inferred" } ?? "Amount",
+            text: $leg.amountText, kind: .amount,
+            style: .init(weight: .semibold, alignment: .trailing, color: "LedgerPaper",
+                         placeholderColor: "LedgerBoardSecondary", italicPlaceholder: inferred != nil,
+                         ring: "LedgerBoardSecondary"),
+            identifier: "tx.leg.\(index).amount",
+            accessibilityLabel: "Posting \(index + 1) amount"
+        )
+    }
+
+    /// An inferred leg's commodity shows as the placeholder; it isn't
+    /// written back.
+    private var commodityField: some View {
+        LedgerTextField(
+            placeholder: inferred.map(\.commodity).flatMap { $0.isEmpty ? nil : $0 } ?? "Commodity",
+            text: Binding(get: { leg.commodity }, set: { leg.commodity = $0.uppercased() }),
+            kind: .code,
+            style: .init(size: .footnote, color: "LedgerBoardSecondary", placeholderColor: "LedgerBoardSecondary",
+                         italicPlaceholder: inferred != nil, ring: "LedgerBoardSecondary"),
+            identifier: "tx.leg.\(index).commodity",
+            accessibilityLabel: "Posting \(index + 1) commodity"
+        )
     }
 }
 
-/// Tags as removable chips.
+/// A small icon button's hit area: 44 pt on iPhone (the icon stays its
+/// size), as drawn on the Mac.
+private struct TouchTarget: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        #else
+        content
+        #endif
+    }
+}
+
+/// Tags as removable chips. VoiceOver reads each chip as one element with a
+/// Remove action.
 private struct TagChips: View {
     @Binding var tags: [TransactionTag]
 
     var body: some View {
         FlowLayout(spacing: 6) {
             ForEach(tags, id: \.key) { tag in
-                HStack(spacing: 4) {
-                    Text(tag.value.isEmpty ? tag.key : "\(tag.key): \(tag.value)")
+                let name = tag.value.isEmpty ? tag.key : "\(tag.key): \(tag.value)"
+                HStack(spacing: 0) {
+                    Text(name)
+                        .padding(.trailing, 2)
                     Button {
-                        tags.removeAll { $0.key == tag.key }
+                        remove(tag)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color("LedgerMuted"))
+                            .modifier(TouchTarget())
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove tag \(tag.key)")
                 }
                 .font(.subheadline)
-                .padding(.horizontal, 10)
+                .padding(.leading, 10)
+                #if os(macOS)
+                .padding(.trailing, 8)
                 .padding(.vertical, 4)
+                #endif
                 .background(Color("LedgerChip"), in: Capsule())
                 .foregroundStyle(Color("LedgerInk"))
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Tag \(name)")
+                .accessibilityAction(named: "Remove") { remove(tag) }
                 .accessibilityIdentifier("tx.tag.\(tag.key)")
             }
         }
+    }
+
+    private func remove(_ tag: TransactionTag) {
+        tags.removeAll { $0.key == tag.key }
     }
 }
 
@@ -654,7 +748,7 @@ struct FlowLayout: Layout {
         let width = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = Self.size(of: view, within: width)
             if x > 0, x + size.width > width { x = 0; y += line + spacing; line = 0 }
             x += size.width + spacing
             line = max(line, size.height)
@@ -666,12 +760,20 @@ struct FlowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = Self.size(of: view, within: bounds.width)
             if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += line + spacing; line = 0 }
             view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
             x += size.width + spacing
             line = max(line, size.height)
         }
+    }
+
+    /// A view's ideal size, or, when that's wider than a line, its size
+    /// wrapped to the line's width (a long tag keeps its remove button).
+    private static func size(of view: LayoutSubview, within width: CGFloat) -> CGSize {
+        let ideal = view.sizeThatFits(.unspecified)
+        guard ideal.width > width else { return ideal }
+        return view.sizeThatFits(ProposedViewSize(width: width, height: nil))
     }
 }
 
