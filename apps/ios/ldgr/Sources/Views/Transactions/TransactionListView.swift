@@ -177,7 +177,7 @@ struct TransactionListView: View {
         return ForEach(sortedKeys, id: \.self) { month in
             Section(formatMonthHeader(month)) {
                 ForEach(grouped[month] ?? []) { tx in
-                    TransactionRow(transaction: tx, store: store)
+                    TransactionListRow(transaction: tx, store: store)
                         .contentShape(Rectangle())
                         #if os(iOS)
                         .onTapGesture {
@@ -264,3 +264,98 @@ struct TransactionListView: View {
         return yearMonth
     }
 }
+
+/// A transaction in the list: payee, then the date and where the money went
+/// ("Dec 5 · Groceries ← Visa"), and the amount moved.
+struct TransactionListRow: View {
+    let transaction: Transaction
+    let store: VaultDataStore
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // At accessibility sizes the amount goes under the text rather than
+        // squeezing it.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(transaction.description)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    if transaction.status == .pending {
+                        Text("Pending")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color("LedgerMuted"))
+                    }
+                }
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(Color("LedgerMuted"))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            }
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            if let amount = summary.amount {
+                Text(amount)
+                    .font(.body.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Color("LedgerInk"))
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let date = CivilDate.date(from: transaction.date) {
+            parts.append(date.formatted(.dateTime.month(.abbreviated).day()))
+        } else {
+            parts.append(transaction.date)
+        }
+        parts.append(summary.route)
+        return parts.joined(separator: " · ")
+    }
+
+    /// Where it went and how much: for two postings, "To ← From" and the
+    /// amount moved; otherwise the number of postings.
+    private var summary: (route: String, amount: String?) {
+        Self.summary(transaction.postings, precisions: store.displayPrecisions) {
+            store.account(byId: $0)?.name ?? $0
+        }
+    }
+
+    static func summary(
+        _ postings: [Posting], precisions: DisplayPrecisions, name: (String) -> String
+    ) -> (route: String, amount: String?) {
+        func leaf(_ accountId: String) -> String {
+            let full = name(accountId)
+            return full.split(separator: ":").last.map(String.init) ?? full
+        }
+        guard postings.count == 2 else {
+            return ("\(postings.count) postings", nil)
+        }
+        let neutral = (postings.map { leaf($0.accountId) }.joined(separator: " · "), nil as String?)
+        // One transfer: two accounts whose amounts Rust resolves to a nonzero
+        // amount and its opposite in one commodity (as the form's From → To).
+        guard postings[0].accountId != postings[1].accountId,
+              let check = try? LdgrPostings.check(postings.map {
+                  NewPosting(accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity)
+              }),
+              check.balanced,
+              let first = check.postings[0].amount, let second = check.postings[1].amount,
+              check.postings[0].commodity == check.postings[1].commodity,
+              first.contains(where: { $0.isNumber && $0 != "0" })
+        else { return neutral }
+        let to = first.hasPrefix("-") ? 1 : 0
+        let from = 1 - to
+        let route = "\(leaf(postings[to].accountId)) \u{2190} \(leaf(postings[from].accountId))"
+        let magnitude = to == 0 ? first : second
+        let commodity = check.postings[0].commodity
+        let shown = precisions.number(magnitude, commodity: commodity)
+        return (route, commodity.isEmpty ? shown : "\(shown) \(commodity)")
+    }
+
+}
+

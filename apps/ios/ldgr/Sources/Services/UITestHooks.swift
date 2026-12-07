@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import LdgrSwift
+import SwiftUI
 
 /// Launch hooks for the UI tests (`ldgrUITests`), compiled only into Debug
 /// builds, so a Release app has no way to read them.
@@ -11,12 +12,22 @@ import LdgrSwift
 /// - `LDGR_FIXTURE=demo`: when that vault is empty, create it with
 ///   `fixturePassword` and import `demoJournal`, then leave it locked, so a
 ///   test starts on the unlock screen with known data.
+/// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
 enum UITestHooks {
     static let dataDirectoryKey = "LDGR_DATA_DIR"
     static let fixtureKey = "LDGR_FIXTURE"
     static let fixturePassword = "correct horse battery staple wobbly"
 
     private static var environment: [String: String] { ProcessInfo.processInfo.environment }
+
+    /// The colour scheme a UI test asked for, or `nil` to follow the system.
+    static var colorScheme: ColorScheme? {
+        switch environment["LDGR_APPEARANCE"] {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
 
     /// The vault directory a UI test asked for, or `nil` when none was given.
     static var vaultDirectory: URL? {

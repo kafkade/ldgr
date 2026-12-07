@@ -15,15 +15,39 @@ struct LedgerTextField: View {
         case code
     }
 
+    /// How the field draws its text. SwiftUI's `.font` and alignment don't
+    /// reach a wrapped platform field, so they're set here.
+    struct Style {
+        var size: Size = .body
+        var weight: Weight = .regular
+        var alignment: TextAlignment = .leading
+        /// Asset colour names; `nil` uses the system's.
+        var color: String?
+        var placeholderColor: String?
+        var italicPlaceholder = false
+        /// As wide as what's typed (or the placeholder), so a figure and its
+        /// commodity can sit centred together.
+        var fitsContent = false
+
+        enum Size { case body, footnote, display }
+        enum Weight { case light, regular, semibold }
+
+        static let plain = Style()
+        static let trailing = Style(alignment: .trailing)
+    }
+
     let placeholder: String
     @Binding var text: String
     var kind: Kind = .words
+    var style: Style = .plain
     var identifier: String?
-    var onSubmit: () -> Void = {}
+    /// Return's action. A field with one keeps Return to itself (on the Mac
+    /// it doesn't also press the window's default button).
+    var onSubmit: (() -> Void)?
 
     var body: some View {
         PlatformField(
-            placeholder: placeholder, text: $text, kind: kind,
+            placeholder: placeholder, text: $text, kind: kind, style: style,
             identifier: identifier, onSubmit: onSubmit
         )
         .privacySensitive()
@@ -38,13 +62,13 @@ private struct PlatformField: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
     let kind: LedgerTextField.Kind
+    let style: LedgerTextField.Style
     let identifier: String?
-    let onSubmit: () -> Void
+    let onSubmit: (() -> Void)?
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
-        field.placeholder = placeholder
-        field.font = .preferredFont(forTextStyle: kind == .amount ? .title3 : .body)
+        field.font = font
         field.adjustsFontForContentSizeCategory = true
         field.autocorrectionType = .no
         field.spellCheckingType = .no
@@ -57,7 +81,7 @@ private struct PlatformField: UIViewRepresentable {
         field.autocapitalizationType = kind == .words ? .sentences : .none
         field.keyboardType = kind == .amount ? .decimalPad : .default
         field.returnKeyType = .done
-        field.clearButtonMode = .whileEditing
+        field.clearButtonMode = style.fitsContent ? .never : .whileEditing
         field.accessibilityIdentifier = identifier
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -69,7 +93,38 @@ private struct PlatformField: UIViewRepresentable {
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
         if field.text != text { field.text = text }
-        field.placeholder = placeholder
+        field.font = font
+        field.textAlignment = style.alignment.platform
+        field.textColor = style.color.map { UIColor(named: $0) } ?? .label
+        var attributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: style.placeholderColor.flatMap { UIColor(named: $0) } ?? UIColor.placeholderText,
+        ]
+        if style.italicPlaceholder, let italic = font.fontDescriptor.withSymbolicTraits(.traitItalic) {
+            attributes[.font] = UIFont(descriptor: italic, size: 0)
+        }
+        field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: attributes)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        guard style.fitsContent else { return nil }
+        let shown = text.isEmpty ? placeholder : text
+        let width = (shown as NSString).size(withAttributes: [.font: font]).width.rounded(.up) + 8
+        return CGSize(width: min(width, proposal.width ?? .infinity), height: font.lineHeight.rounded(.up) + 4)
+    }
+
+    private var font: UIFont {
+        let (textStyle, size): (UIFont.TextStyle, CGFloat) = switch style.size {
+        case .body: (.body, 17)
+        case .footnote: (.footnote, 13)
+        case .display: (.largeTitle, 44)
+        }
+        let weight: UIFont.Weight = switch style.weight {
+        case .light: .light
+        case .regular: .regular
+        case .semibold: .semibold
+        }
+        let base = UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: base)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -81,7 +136,7 @@ private struct PlatformField: UIViewRepresentable {
         @objc func changed(_ field: UITextField) { parent.text = field.text ?? "" }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
-            parent.onSubmit()
+            parent.onSubmit?()
             field.resignFirstResponder()
             return true
         }
@@ -94,8 +149,9 @@ private struct PlatformField: NSViewRepresentable {
     let placeholder: String
     @Binding var text: String
     let kind: LedgerTextField.Kind
+    let style: LedgerTextField.Style
     let identifier: String?
-    let onSubmit: () -> Void
+    let onSubmit: (() -> Void)?
 
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField()
@@ -105,7 +161,6 @@ private struct PlatformField: NSViewRepresentable {
         field.focusRingType = .default
         field.isAutomaticTextCompletionEnabled = false
         field.allowsEditingTextAttributes = false
-        field.font = .preferredFont(forTextStyle: kind == .amount ? .title3 : .body)
         field.setAccessibilityIdentifier(identifier)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -116,7 +171,43 @@ private struct PlatformField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
-        field.placeholderString = placeholder
+        let font = self.font
+        field.font = font
+        field.alignment = style.alignment.platform
+        field.textColor = style.color.flatMap { NSColor(named: $0) } ?? .labelColor
+        var attributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: style.placeholderColor.flatMap { NSColor(named: $0) } ?? NSColor.placeholderTextColor,
+            .font: font,
+        ]
+        if style.italicPlaceholder {
+            attributes[.font] = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = style.alignment.platform
+        attributes[.paragraphStyle] = paragraph
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: attributes)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        guard style.fitsContent else { return nil }
+        let shown = text.isEmpty ? placeholder : text
+        let width = (shown as NSString).size(withAttributes: [.font: font]).width.rounded(.up) + 10
+        let height = (font.ascender - font.descender + font.leading).rounded(.up) + 4
+        return CGSize(width: min(width, proposal.width ?? .infinity), height: height)
+    }
+
+    private var font: NSFont {
+        let size: CGFloat = switch style.size {
+        case .body: NSFont.systemFontSize
+        case .footnote: NSFont.smallSystemFontSize
+        case .display: 34
+        }
+        let weight: NSFont.Weight = switch style.weight {
+        case .light: .light
+        case .regular: .regular
+        case .semibold: .semibold
+        }
+        return .monospacedDigitSystemFont(ofSize: size, weight: weight)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -148,11 +239,22 @@ private struct PlatformField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            if selector == #selector(NSResponder.insertNewline(_:)) {
-                parent.onSubmit()
+            if selector == #selector(NSResponder.insertNewline(_:)), let onSubmit = parent.onSubmit {
+                onSubmit()
+                return true
             }
             return false
         }
     }
 }
 #endif
+
+private extension TextAlignment {
+    var platform: NSTextAlignment {
+        switch self {
+        case .leading: return .natural
+        case .center: return .center
+        case .trailing: return Locale.current.language.characterDirection == .rightToLeft ? .left : .right
+        }
+    }
+}

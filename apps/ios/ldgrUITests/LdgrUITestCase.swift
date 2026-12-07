@@ -93,6 +93,13 @@ class LdgrUITestCase: XCTestCase {
         _ element: XCUIElement, up: Bool = false,
         file: StaticString = #filePath, line: UInt = #line
     ) throws {
+        scroll(to: element, up: up)
+        try waitFor(element, timeout: 5, file: file, line: line)
+    }
+
+    /// Scroll one way until `element` is on screen; whether it is.
+    @discardableResult
+    func scroll(to element: XCUIElement, up: Bool) -> Bool {
         for _ in 0..<8 where !(element.exists && element.isHittable) {
             #if os(iOS)
             if up { app.swipeDown() } else { app.swipeUp() }
@@ -100,7 +107,7 @@ class LdgrUITestCase: XCTestCase {
             app.windows.firstMatch.scroll(byDeltaX: 0, deltaY: up ? 400 : -400)
             #endif
         }
-        try waitFor(element, timeout: 5, file: file, line: line)
+        return element.exists && element.isHittable
     }
 
     func open(_ element: XCUIElement) {
@@ -125,6 +132,27 @@ class LdgrUITestCase: XCTestCase {
         try waitFor(toggle, toBe: "on", timeout: 10, file: file, line: line) {
             ($0.value as? String) == "1" || ($0.value as? Int) == 1 || ($0.value as? Bool) == true
         }
+    }
+
+    /// Pick `option` in the menu `identifier`.
+    @MainActor
+    func choose(_ option: String, in identifier: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let picker = element(identifier)
+        // The form may have scrolled past it either way.
+        if !scroll(to: picker, up: false) { scroll(to: picker, up: true) }
+        try waitFor(picker, timeout: 5, file: file, line: line)
+        #if os(iOS)
+        let item = app.buttons[option].firstMatch
+        #else
+        let item = app.menuItems[option].firstMatch
+        #endif
+        // A click while the form is still settling can leave the menu shut.
+        for _ in 0..<3 {
+            open(picker)
+            if item.waitForExistence(timeout: 5) { break }
+        }
+        try waitFor(item, timeout: 1, file: file, line: line)
+        open(item)
     }
 
     /// Focus a field and type into it. A field under the keyboard isn't
@@ -240,7 +268,12 @@ class LdgrUITestCase: XCTestCase {
         tree.name = "Accessibility tree"
         tree.lifetime = .keepAlways
         add(tree)
+        // The app's window only: a Mac screen shows other apps too.
+        #if os(iOS)
         let shot = XCTAttachment(screenshot: app.screenshot())
+        #else
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        #endif
         shot.lifetime = .keepAlways
         add(shot)
         print(app.debugDescription)

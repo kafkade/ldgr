@@ -33,7 +33,7 @@ final class TransactionInspectorModel {
         selectedId = id
         session = client.session
         if let id, let tx = store.transactions.first(where: { $0.id == id }) {
-            draft = TransactionDraft(transaction: tx, locale: .current)
+            draft = Self.draft(for: tx)
         } else {
             selectedId = nil
             draft = TransactionDraft()
@@ -49,8 +49,15 @@ final class TransactionInspectorModel {
             return
         }
         if !draft.hasChanges, tx.version != draft.storedTransaction?.version {
-            draft = TransactionDraft(transaction: tx, locale: .current)
+            draft = Self.draft(for: tx)
         }
+    }
+
+    /// The inspector shows the postings as rows, as they're stored.
+    private static func draft(for transaction: Transaction) -> TransactionDraft {
+        var draft = TransactionDraft(transaction: transaction, locale: .current)
+        draft.split(locale: .current)
+        return draft
     }
 
     func save(store: VaultDataStore, client: LdgrClient, locale: Locale) async {
@@ -136,6 +143,7 @@ struct MacInspector: ViewModifier {
         return TransactionEditor(
             draft: $inspector.draft,
             accounts: store.activeAccounts,
+            layout: .inspector,
             errorMessage: inspector.errorMessage,
             onDelete: { pendingDelete = inspector.draft.storedTransaction }
         )

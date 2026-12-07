@@ -73,6 +73,31 @@ final class TransactionDraftTests: XCTestCase {
         XCTAssertEqual(try note.postings(locale: us).map(\.amount), reclass.postings.map(\.amount))
     }
 
+    /// The list shows "To ← From" and one amount only for a transfer of one
+    /// amount in one commodity; anything else names the accounts.
+    @MainActor
+    func testListRowSummary() async throws {
+        let (client, directory, txs) = try await vault(Self.journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let accounts = try await client.listAccounts()
+        let name = { (id: String) in accounts.first { $0.id == id }?.name ?? id }
+        func summary(_ description: String) throws -> (route: String, amount: String?) {
+            let tx = try XCTUnwrap(txs.first { $0.description == description })
+            return TransactionListRow.summary(tx.postings, precisions: DisplayPrecisions(), name: name)
+        }
+        let groceries = try summary("Groceries")
+        XCTAssertEqual(groceries.route, "Food \u{2190} Checking")
+        XCTAssertEqual(groceries.amount, "12.50 USD")
+        let exchange = try summary("Exchange")
+        XCTAssertEqual(exchange.route, "Checking · Savings")
+        XCTAssertNil(exchange.amount)
+        XCTAssertEqual(try summary("Dinner split").route, "3 postings")
+        // Both postings to one account isn't a transfer.
+        let reclass = try summary("Reclass")
+        XCTAssertEqual(reclass.route, "Food · Food")
+        XCTAssertNil(reclass.amount)
+    }
+
     /// An edited amount is parsed in the user's locale and written to both
     /// legs explicitly, To positive and From negative.
     @MainActor

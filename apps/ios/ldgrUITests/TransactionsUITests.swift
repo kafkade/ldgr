@@ -65,25 +65,6 @@ final class TransactionsUITests: LdgrUITestCase {
         XCTAssertTrue(rent.waitForNonExistence(timeout: 15), "Rent is still listed")
     }
 
-    /// Pick `option` in the account menu `identifier`.
-    @MainActor
-    private func choose(_ option: String, in identifier: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        let picker = element(identifier)
-        try reveal(picker, file: file, line: line)
-        #if os(iOS)
-        let item = app.buttons[option].firstMatch
-        #else
-        let item = app.menuItems[option].firstMatch
-        #endif
-        // A click while the form is still settling can leave the menu shut.
-        for _ in 0..<3 {
-            open(picker)
-            if item.waitForExistence(timeout: 5) { break }
-        }
-        try waitFor(item, timeout: 1, file: file, line: line)
-        open(item)
-    }
-
     @MainActor
     private func save() {
         open(element("tx.save"))

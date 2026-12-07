@@ -6,97 +6,232 @@ import LdgrSwift
 /// or the postings, on the navy board with a balance line computed in Rust;
 /// payee, date and status; note and tags.
 struct TransactionEditor: View {
+    enum Layout {
+        /// Entry first: the amount and the board, then the details.
+        case sheet
+        /// The Mac inspector: details first, then the postings.
+        case inspector
+    }
+
     @Binding var draft: TransactionDraft
     let accounts: [Account]
+    var layout: Layout = .sheet
     /// Shown under the editor when a save fails.
     var errorMessage: String?
     /// Offered when editing.
     var onDelete: (() -> Void)?
 
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        #if os(macOS)
+        macBody
+        #else
+        formBody
+        #endif
+    }
+
+    // MARK: - iPhone: a grouped form
+
+    private var formBody: some View {
         Form {
+            if layout == .inspector { Section { detailsRows } }
             switch draft.mode {
-            case .simple: simpleSections
-            case .split: splitSection
-            }
-            detailsSection
-            notesSection
-            if let errorMessage {
+            case .simple:
+                Section { amountContent.padding(.vertical, 8) }
                 Section {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("tx.error")
+                    fromToContent
+                        .padding(.vertical, 6)
+                        .listRowBackground(Color("LedgerBoard"))
+                    splitButton
+                        .listRowBackground(Color("LedgerBoard"))
+                    balanceStrip
+                        .padding(.vertical, 2)
+                        .listRowBackground(Color("LedgerBoardStrip"))
                 }
+                .listRowSeparatorTint(Color("LedgerBoardStrip"))
+            case .split:
+                Section {
+                    ForEach($draft.legs) { $leg in
+                        legRow($leg)
+                            .listRowBackground(Color("LedgerBoard"))
+                    }
+                    .onDelete { draft.legs.remove(atOffsets: $0) }
+                    addPostingButton
+                        .listRowBackground(Color("LedgerBoard"))
+                    balanceStrip
+                        .padding(.vertical, 2)
+                        .listRowBackground(Color("LedgerBoardStrip"))
+                } header: {
+                    Text("Postings")
+                }
+                .listRowSeparatorTint(Color("LedgerBoardStrip"))
+            }
+            if layout == .sheet { Section { detailsRows } }
+            Section {
+                notesRows
+            } header: {
+                Text("Note and tags")
+            }
+            if let errorMessage {
+                Section { errorLabel(errorMessage) }
             }
             if let onDelete {
-                Section {
-                    Button("Delete Transaction…", role: .destructive, action: onDelete)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityIdentifier("tx.delete")
-                }
+                Section { deleteButton(onDelete) }
+                    .listRowBackground(Color.clear)
             }
         }
         .formStyle(.grouped)
     }
 
-    // MARK: - From → To
+    // MARK: - Mac: cards on the window, the board drawn as one
 
-    @ViewBuilder
-    private var simpleSections: some View {
-        Section {
-            VStack(spacing: 6) {
-                Text("Amount")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    LedgerTextField(
-                        placeholder: "0\(decimalSeparator)00",
-                        text: Binding(get: { draft.amountText }, set: { draft.amountText = $0; draft.amountEdited = true }),
-                        kind: .amount, identifier: "tx.amount"
-                    )
-                    .font(.largeTitle.weight(.light))
-                    .multilineTextAlignment(.center)
-                    LedgerTextField(
-                        placeholder: "Commodity",
-                        text: Binding(get: { draft.commodity }, set: { draft.commodity = $0.uppercased(); draft.amountEdited = true }),
-                        kind: .code, identifier: "tx.commodity"
-                    )
-                    .frame(maxWidth: 110)
+    #if os(macOS)
+    private var macBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if layout == .inspector { MacCard { detailsRows } }
+                switch draft.mode {
+                case .simple:
+                    MacCard { amountContent }
+                    MacBoard {
+                        fromToContent
+                        splitButton
+                    } strip: {
+                        balanceStrip
+                    }
+                case .split:
+                    MacSectionHeader("Postings")
+                    MacBoard {
+                        ForEach($draft.legs) { $leg in
+                            legRow($leg)
+                        }
+                        addPostingButton
+                    } strip: {
+                        balanceStrip
+                    }
                 }
+                if layout == .sheet { MacCard { detailsRows } }
+                MacSectionHeader("Note and tags")
+                MacCard { notesRows }
+                if let errorMessage { errorLabel(errorMessage) }
+                if let onDelete { deleteButton(onDelete) }
             }
-            .padding(.vertical, 6)
+            .padding(16)
         }
-        Section {
-            accountRow(label: "From", index: draft.fromIndex, sign: "−", identifier: "tx.from")
-            accountRow(label: "To", index: draft.toIndex, sign: "", identifier: "tx.to")
-            Button {
-                draft.split(locale: locale)
-            } label: {
-                Label("Split into More Postings…", systemImage: "arrow.triangle.branch")
+    }
+    #endif
+
+    // MARK: - Pieces shared by both
+
+    private var amountContent: some View {
+        VStack(spacing: 2) {
+            Text("Amount")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                LedgerTextField(
+                    placeholder: "0\(decimalSeparator)00",
+                    text: Binding(get: { draft.amountText }, set: { draft.amountText = $0; draft.amountEdited = true }),
+                    kind: .amount,
+                    style: .init(size: .display, weight: .light, alignment: .trailing, color: "LedgerInk", fitsContent: true),
+                    identifier: "tx.amount"
+                )
+                .layoutPriority(1)
+                LedgerTextField(
+                    placeholder: "Commodity",
+                    text: Binding(get: { draft.commodity }, set: { draft.commodity = $0.uppercased(); draft.amountEdited = true }),
+                    kind: .code,
+                    style: .init(size: .body, color: "LedgerMuted", fitsContent: true),
+                    identifier: "tx.commodity"
+                )
+                .accessibilityLabel("Commodity")
             }
-            .foregroundStyle(Color("LedgerBoardSecondary"))
-            .listRowBackground(Color("LedgerBoard"))
-            .accessibilityIdentifier("tx.split")
-            balanceStrip
-        } header: {
-            Text("Postings")
+            .frame(maxWidth: .infinity)
         }
     }
 
+    private var fromToContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            accountRow(label: "From", index: draft.fromIndex, sign: "\u{2212}", identifier: "tx.from")
+            Image(systemName: "arrow.down")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color("LedgerBoardSecondary"))
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+            accountRow(label: "To", index: draft.toIndex, sign: "", identifier: "tx.to")
+        }
+    }
+
+    private var splitButton: some View {
+        Button {
+            draft.split(locale: locale)
+        } label: {
+            Text("Split into more postings…")
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(Color("LedgerBoardSecondary"))
+        .accessibilityIdentifier("tx.split")
+    }
+
+    private func legRow(_ leg: Binding<DraftLeg>) -> some View {
+        // Captured now: the binding indexes into the array the removal changes.
+        let id = leg.wrappedValue.id
+        let index = draft.legs.firstIndex { $0.id == id } ?? 0
+        return LegRow(
+            leg: leg, accounts: accounts, inferred: inferredAmount(for: id), index: index,
+            onRemove: draft.legs.count > 2 ? { draft.legs.removeAll { $0.id == id } } : nil
+        )
+    }
+
+    private var addPostingButton: some View {
+        Button {
+            draft.legs.append(DraftLeg())
+        } label: {
+            Label("Add posting", systemImage: "plus")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(Color("LedgerBoardSecondary"))
+        .accessibilityIdentifier("tx.leg.add")
+    }
+
+    private func errorLabel(_ message: String) -> some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(Color("Ember"))
+            .accessibilityIdentifier("tx.error")
+    }
+
+    private func deleteButton(_ action: @escaping () -> Void) -> some View {
+        Button("Delete Transaction…", role: .destructive, action: action)
+            .buttonStyle(.borderless)
+            .foregroundStyle(Color("Ember"))
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("tx.delete")
+    }
+
     private func accountRow(label: String, index: Int, sign: String, identifier: String) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
+        // At accessibility sizes the amount goes under the account, so the
+        // name isn't broken mid-word.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .lastTextBaseline))
+        return layout {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(label)
                     .font(.caption)
                     .foregroundStyle(Color("LedgerBoardSecondary"))
-                AccountPicker(accountId: $draft.legs[index].accountId, accounts: accounts) { account in
+                AccountPicker(label: label, accountId: $draft.legs[index].accountId, accounts: accounts) { account in
                     if draft.commodity.isEmpty, let symbol = account?.commodity { draft.commodity = symbol }
                 }
                 .accessibilityIdentifier(identifier)
             }
-            Spacer()
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 12) }
             if !draft.amountText.isEmpty {
                 Text(sign + draft.amountText)
                     .font(.body.monospacedDigit().weight(.semibold))
@@ -104,38 +239,13 @@ struct TransactionEditor: View {
                     .accessibilityHidden(true)
             }
         }
-        .listRowBackground(Color("LedgerBoard"))
-    }
-
-    // MARK: - Postings
-
-    private var splitSection: some View {
-        Section {
-            ForEach($draft.legs) { $leg in
-                LegRow(leg: $leg, accounts: accounts, inferred: inferredAmount(for: leg.id),
-                       index: draft.legs.firstIndex { $0.id == leg.id } ?? 0)
-                    .listRowBackground(Color("LedgerBoard"))
-            }
-            .onDelete { draft.legs.remove(atOffsets: $0) }
-            Button {
-                draft.legs.append(DraftLeg())
-            } label: {
-                Label("Add Posting", systemImage: "plus")
-            }
-            .foregroundStyle(Color("LedgerBoardSecondary"))
-            .listRowBackground(Color("LedgerBoard"))
-            .accessibilityIdentifier("tx.leg.add")
-            balanceStrip
-        } header: {
-            Text("Postings")
-        }
     }
 
     // MARK: - Balance
 
     /// Rust's resolution of what's typed: whether it balances, what's
     /// inferred, how far off it is, or which amount it can't read.
-    private var balance: (text: String, balanced: Bool, inferred: [UUID: String]) {
+    private var balance: (text: String, balanced: Bool, inferred: [UUID: InferredAmount]) {
         let postings: [NewPosting]
         do {
             postings = try draft.postings(locale: locale).map {
@@ -149,7 +259,7 @@ struct TransactionEditor: View {
         return describe(postings)
     }
 
-    private func balanceIgnoringAccounts() -> (text: String, balanced: Bool, inferred: [UUID: String]) {
+    private func balanceIgnoringAccounts() -> (text: String, balanced: Bool, inferred: [UUID: InferredAmount]) {
         var filled = draft
         for i in filled.legs.indices where filled.legs[i].accountId.isEmpty {
             filled.legs[i].accountId = "-\(i)"
@@ -162,18 +272,24 @@ struct TransactionEditor: View {
         }
     }
 
-    private func describe(_ postings: [NewPosting]) -> (text: String, balanced: Bool, inferred: [UUID: String]) {
+    private func describe(_ postings: [NewPosting]) -> (text: String, balanced: Bool, inferred: [UUID: InferredAmount]) {
         guard let check = try? LdgrPostings.check(postings) else {
             return ("Can't check these amounts", false, [:])
         }
-        var inferred: [UUID: String] = [:]
+        // The leg shows the inferred number beside its commodity field; the
+        // strip names both.
+        var inferred: [UUID: InferredAmount] = [:]
+        var inferredText: String?
         for (i, p) in check.postings.enumerated() where p.inferred && i < draft.legs.count {
             if let amount = p.amount {
-                inferred[draft.legs[i].id] = shown(amount, p.commodity)
+                inferred[draft.legs[i].id] = InferredAmount(
+                    number: LdgrAmount.localized(amount, locale: locale) ?? amount, commodity: p.commodity
+                )
+                inferredText = inferredText ?? shown(amount, p.commodity)
             }
         }
         if check.balanced {
-            if let amount = inferred.values.first, draft.mode == .split {
+            if let amount = inferredText, draft.mode == .split {
                 return ("Balanced · one amount inferred: \(amount)", true, inferred)
             }
             return ("Balanced", true, inferred)
@@ -190,7 +306,7 @@ struct TransactionEditor: View {
         return commodity.isEmpty ? text : "\(text) \(commodity)"
     }
 
-    private func inferredAmount(for leg: UUID) -> String? { balance.inferred[leg] }
+    private func inferredAmount(for leg: UUID) -> InferredAmount? { balance.inferred[leg] }
 
     private var balanceStrip: some View {
         let state = balance
@@ -203,61 +319,90 @@ struct TransactionEditor: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Color("LedgerPaper"))
         }
-        .listRowBackground(Color("LedgerBoardStrip"))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("tx.balance")
     }
 
     // MARK: - Details
 
-    private var detailsSection: some View {
-        Section {
-            LabeledContent("Payee") {
-                LedgerTextField(placeholder: "Payee or description", text: $draft.payee, identifier: "tx.payee")
-                    .multilineTextAlignment(.trailing)
-            }
-            DatePicker(
-                "Date",
-                selection: Binding(get: { draft.date }, set: { draft.date = $0; draft.dateEdited = true }),
-                displayedComponents: .date
-            )
-            if let stored = draft.storedDate, !draft.dateEdited, CivilDate.date(from: stored) == nil {
-                Text("Saved date: \(stored)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Picker("Status", selection: $draft.status) {
-                Text("Unmarked").tag(TransactionKind.unmarked)
-                Text("Pending").tag(TransactionKind.pending)
-                Text("Cleared").tag(TransactionKind.cleared)
-            }
-            .accessibilityIdentifier("tx.status")
+    @ViewBuilder
+    private var detailsRows: some View {
+        LabeledContent("Payee") {
+            LedgerTextField(placeholder: "Payee or description", text: $draft.payee, style: .trailing, identifier: "tx.payee")
         }
+        #if os(macOS)
+        macRow("Date") { datePicker.labelsHidden().fixedSize() }
+        #else
+        datePicker
+        #endif
+        if let stored = draft.storedDate, !draft.dateEdited, CivilDate.date(from: stored) == nil {
+            Text("Saved date: \(stored)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        #if os(macOS)
+        macRow("Status") { statusPicker.labelsHidden().fixedSize() }
+        #else
+        statusPicker
+        #endif
+    }
+
+    #if os(macOS)
+    /// A label with its control at the trailing edge, as in a grouped form.
+    private func macRow(_ title: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            control()
+        }
+    }
+    #endif
+
+    private var datePicker: some View {
+        DatePicker(
+            "Date",
+            selection: Binding(get: { draft.date }, set: { draft.date = $0; draft.dateEdited = true }),
+            displayedComponents: .date
+        )
+    }
+
+    private var statusPicker: some View {
+        Picker("Status", selection: $draft.status) {
+            Text("Unmarked").tag(TransactionKind.unmarked)
+            Text("Pending").tag(TransactionKind.pending)
+            Text("Cleared").tag(TransactionKind.cleared)
+        }
+        .accessibilityIdentifier("tx.status")
     }
 
     // MARK: - Note and tags
 
-    private var notesSection: some View {
-        Section {
-            LedgerTextField(placeholder: "Note", text: $draft.note, identifier: "tx.note")
+    @ViewBuilder
+    private var notesRows: some View {
+        LedgerTextField(placeholder: "Note", text: $draft.note, identifier: "tx.note")
+        VStack(alignment: .leading, spacing: 8) {
             if !draft.tags.isEmpty {
                 TagChips(tags: $draft.tags)
             }
-            HStack {
-                LedgerTextField(placeholder: "Add tag (name: value)", text: $draft.tagInput, kind: .code, identifier: "tx.tag.add") {
+            HStack(spacing: 6) {
+                Image(systemName: "tag")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                LedgerTextField(placeholder: "Add a tag, like trip: paris", text: $draft.tagInput, kind: .code, identifier: "tx.tag.add") {
                     addTag()
                 }
-                Button("Add", action: addTag)
-                    .disabled(draft.tagInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .accessibilityLabel("Add tag")
+                if !draft.tagInput.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Button("Add", action: addTag)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Add tag")
+                }
             }
-            if let tagError = draft.tagError {
-                Text(tagError).font(.caption).foregroundStyle(.red)
-            }
-        } header: {
-            Text("Note and Tags")
-        } footer: {
-            Text("A tag is a name (letters, digits, _ and -) with an optional value, like trip: paris.")
+        }
+        .padding(.vertical, 2)
+        if let tagError = draft.tagError {
+            Text(tagError).font(.caption).foregroundStyle(Color("Ember"))
         }
     }
 
@@ -290,34 +435,61 @@ extension TransactionDraft {
 
 // MARK: - Pieces
 
-/// An account menu grouped by type. Archived accounts refuse new postings, so
-/// they aren't offered (an existing posting to one keeps showing its name).
+/// An account menu grouped by type, labelled with the chosen account in the
+/// board's type. Archived accounts refuse new postings, so they aren't offered
+/// (an existing posting to one keeps showing its name).
 struct AccountPicker: View {
+    /// What the account is for, for VoiceOver ("From", "To", "Posting 2").
+    var label = "Account"
     @Binding var accountId: String
     let accounts: [Account]
     var onChange: (Account?) -> Void = { _ in }
 
     var body: some View {
-        Picker("Account", selection: Binding(get: { accountId }, set: { id in
-            accountId = id
-            onChange(accounts.first { $0.id == id })
-        })) {
-            Text("Choose account…").tag("")
-            if !accountId.isEmpty, !groups.contains(where: { $0.accounts.contains { $0.id == accountId } }) {
-                Text(accountId).tag(accountId)
-            }
-            ForEach(groups, id: \.type) { group in
-                Section(group.type.rawValue.capitalized) {
-                    ForEach(group.accounts) { account in
-                        Text(account.name).tag(account.id)
+        Menu {
+            Picker(label, selection: Binding(get: { accountId }, set: { id in
+                accountId = id
+                onChange(accounts.first { $0.id == id })
+            })) {
+                if !accountId.isEmpty, !groups.contains(where: { $0.accounts.contains { $0.id == accountId } }) {
+                    Text(accountId).tag(accountId)
+                }
+                ForEach(groups, id: \.type) { group in
+                    Section(group.type.rawValue.capitalized) {
+                        ForEach(group.accounts) { account in
+                            Text(account.name).tag(account.id)
+                        }
                     }
                 }
             }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(chosen?.name ?? (accountId.isEmpty ? "Choose account" : accountId))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(accountId.isEmpty ? Color("LedgerBoardSecondary") : Color("LedgerPaper"))
+                    .multilineTextAlignment(.leading)
+                #if os(iOS)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color("LedgerBoardSecondary"))
+                #endif
+            }
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .tint(Color("LedgerPaper"))
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        #if os(iOS)
+        .menuIndicator(.hidden)
+        #else
+        .menuIndicator(.visible)
+        .tint(Color("LedgerBoardSecondary"))
+        #endif
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityLabel(label)
+        .accessibilityValue(chosen?.name ?? "None")
     }
+
+    private var chosen: Account? { accounts.first { $0.id == accountId } }
 
     private var groups: [(type: AccountKind, accounts: [Account])] {
         let grouped = Dictionary(grouping: accounts.filter { !$0.isArchived }) { $0.type }
@@ -329,21 +501,49 @@ struct AccountPicker: View {
     }
 }
 
-/// One posting on the board: account, amount (with a sign button, since the
-/// decimal keypad has no minus) and commodity; an inferred amount is shown in
-/// words as well as in italics.
+/// An amount Rust inferred for a posting left blank, as shown.
+struct InferredAmount: Equatable {
+    let number: String
+    let commodity: String
+}
+
+/// One posting on the board: account and its type, then the amount (with a
+/// sign button, since the decimal keypad has no minus) and commodity. An
+/// inferred amount shows in italic light blue, with "inferred" in words.
 private struct LegRow: View {
     @Binding var leg: DraftLeg
     let accounts: [Account]
-    let inferred: String?
+    let inferred: InferredAmount?
     let index: Int
+    /// Offered on the Mac, where there's no swipe to delete.
+    var onRemove: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            AccountPicker(accountId: $leg.accountId, accounts: accounts) { account in
-                if leg.commodity.isEmpty, let symbol = account?.commodity { leg.commodity = symbol }
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 1) {
+                    AccountPicker(label: "Posting \(index + 1)", accountId: $leg.accountId, accounts: accounts) { account in
+                        if leg.commodity.isEmpty, let symbol = account?.commodity { leg.commodity = symbol }
+                    }
+                    .accessibilityIdentifier("tx.leg.\(index).account")
+                    if let kind = accounts.first(where: { $0.id == leg.accountId })?.type {
+                        Text(kind.rawValue.capitalized)
+                            .font(.caption)
+                            .foregroundStyle(Color("LedgerBoardSecondary"))
+                    }
+                }
+                #if os(macOS)
+                if let onRemove {
+                    Spacer()
+                    Button(action: onRemove) {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Color("LedgerBoardSecondary"))
+                    .accessibilityLabel("Remove posting \(index + 1)")
+                }
+                #endif
             }
-            .accessibilityIdentifier("tx.leg.\(index).account")
             HStack(spacing: 8) {
                 Button {
                     leg.amountText = TransactionDraft.negated(leg.amountText)
@@ -355,19 +555,27 @@ private struct LegRow: View {
                 .accessibilityLabel("Change sign")
                 .disabled(leg.amountText.isEmpty)
                 LedgerTextField(
-                    placeholder: inferred.map { "\($0) (inferred)" } ?? "Amount",
-                    text: $leg.amountText, kind: .amount, identifier: "tx.leg.\(index).amount"
+                    placeholder: inferred.map { "\($0.number) inferred" } ?? "Amount",
+                    text: $leg.amountText, kind: .amount,
+                    style: .init(weight: .semibold, alignment: .trailing, color: "LedgerPaper",
+                                 placeholderColor: "LedgerBoardSecondary", italicPlaceholder: inferred != nil),
+                    identifier: "tx.leg.\(index).amount"
                 )
+                // An inferred leg's commodity shows as the placeholder; it
+                // isn't written back.
                 LedgerTextField(
-                    placeholder: "Commodity",
+                    placeholder: inferred.map(\.commodity).flatMap { $0.isEmpty ? nil : $0 } ?? "Commodity",
                     text: Binding(get: { leg.commodity }, set: { leg.commodity = $0.uppercased() }),
-                    kind: .code, identifier: "tx.leg.\(index).commodity"
+                    kind: .code,
+                    style: .init(size: .footnote, color: "LedgerBoardSecondary", placeholderColor: "LedgerBoardSecondary",
+                                 italicPlaceholder: inferred != nil),
+                    identifier: "tx.leg.\(index).commodity"
                 )
-                .frame(maxWidth: 90)
+                .frame(width: 72)
+                .accessibilityLabel("Commodity")
             }
         }
-        .foregroundStyle(Color("LedgerPaper"))
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 }
 
@@ -391,8 +599,8 @@ private struct TagChips: View {
                 .font(.subheadline)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                .foregroundStyle(Color.accentColor)
+                .background(Color("LedgerChip"), in: Capsule())
+                .foregroundStyle(Color("LedgerInk"))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("tx.tag.\(tag.key)")
             }
@@ -428,3 +636,63 @@ struct FlowLayout: Layout {
         }
     }
 }
+
+#if os(macOS)
+/// A white card of rows with hairlines between them.
+private struct MacCard<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Group(subviews: content) { rows in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
+                    if offset > 0 { Divider() }
+                    row.padding(.horizontal, 12).padding(.vertical, 9)
+                }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5)))
+    }
+}
+
+/// The navy board: rows in paper type, then the balance strip.
+private struct MacBoard<Rows: View, Strip: View>: View {
+    @ViewBuilder var rows: Rows
+    @ViewBuilder var strip: Strip
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Group(subviews: rows) { rows in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
+                    if offset > 0 {
+                        Rectangle().fill(Color("LedgerBoardStrip")).frame(height: 1)
+                    }
+                    row.padding(.horizontal, 14).padding(.vertical, 10)
+                }
+            }
+            strip
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Color("LedgerBoardStrip"))
+        }
+        .background(Color("LedgerBoard"))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct MacSectionHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 4)
+            .padding(.bottom, -6)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+#endif
+
