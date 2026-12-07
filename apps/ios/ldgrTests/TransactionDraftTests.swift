@@ -203,4 +203,19 @@ final class TransactionDraftTests: XCTestCase {
         XCTAssertNil(deleted)
         XCTAssertNil(store.transactions.first { $0.id == groceries.id })
     }
+
+    /// The list's month groups are Gregorian civil months: their headers, and
+    /// the rows' days, name that month in the user's language, whatever their
+    /// calendar or zone.
+    func testListDatesNameTheGregorianMonth() {
+        let islamic = Locale(identifier: "en_US@calendar=islamic-umalqura")
+        let kiritimati = TimeZone(identifier: "Pacific/Kiritimati")!
+        XCTAssertEqual(TransactionListView.monthHeader("2026-12", locale: us), "December 2026")
+        XCTAssertEqual(TransactionListView.monthHeader("2026-12", locale: islamic), "December 2026")
+        XCTAssertEqual(TransactionListView.monthHeader("2026-01", locale: de, timeZone: kiritimati), "Januar 2026")
+        XCTAssertEqual(TransactionListView.monthHeader("2026-13", locale: us), "2026-13")
+        XCTAssertEqual(TransactionListRow.day("2026-12-05", locale: islamic), "Dec 5")
+        XCTAssertEqual(TransactionListRow.day("2026-12-05", locale: us, timeZone: kiritimati), "Dec 5")
+        XCTAssertEqual(TransactionListRow.day("bad", locale: us), "bad")
+    }
 }

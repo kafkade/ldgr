@@ -137,6 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Transaction screens in the iPhone and Mac app are easier to use with VoiceOver, large text and touch. Amount, commodity and posting fields have their own VoiceOver names instead of their placeholder. A tag chip reads as one element with a Remove action. Small buttons on iPhone (change sign, remove tag, remove posting) have 44 pt targets. A posting can be removed on iPhone with a visible button, and never below two postings. At large text sizes, long account names wrap between segments and a posting's commodity moves to its own line. On iPhone, list rows are buttons. Month headers and row dates use the Gregorian dates the vault stores, in your language. Empty, no-search-result and status-filter states use the system's empty-state view. On the Mac, field focus rings no longer crowd the labels beside them
 - Locking from one window of the Mac app now locks every window, and an unlock or import still in progress when the vault locks no longer reopens it or writes to it
 - The iPhone app-switcher privacy cover now also hides sheets that are open (such as a transaction form or the recovery key)
 - Account balances now appear on the accounts and register screens; they were never shown because balances were looked up by account name instead of the account itself

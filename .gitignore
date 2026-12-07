@@ -38,3 +38,19 @@ target/
 # Environment
 .env
 .env.local
+
+# Impeccable local state, caches, and per-run artifacts. Commit the rest:
+# config.json, design.json, design-full.md, surfaces/, live/config.json and
+# the critique/audit ignore.md files.
+.impeccable/config.local.json
+.impeccable/live/*
+!.impeccable/live/config.json
+.impeccable/critique/*
+!.impeccable/critique/ignore.md
+.impeccable/audit/*
+!.impeccable/audit/ignore.md
+.impeccable/review/
+.impeccable/questions/
+.impeccable/mocks/
+.impeccable/build/
+.impeccable/decision-payload*.json

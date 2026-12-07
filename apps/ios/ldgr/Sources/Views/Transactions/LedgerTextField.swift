@@ -43,6 +43,9 @@ struct LedgerTextField: View {
     var kind: Kind = .words
     var style: Style = .plain
     var identifier: String?
+    /// What VoiceOver calls the field; the placeholder when `nil`. Set on
+    /// the platform field itself, so the field stays one element.
+    var accessibilityLabel: String?
     /// Return's action. A field with one keeps Return to itself (on the Mac
     /// it doesn't also press the window's default button).
     var onSubmit: (() -> Void)?
@@ -52,24 +55,31 @@ struct LedgerTextField: View {
     var body: some View {
         PlatformField(
             placeholder: placeholder, text: $text, kind: kind, style: style,
-            identifier: identifier, onSubmit: onSubmit, focused: $focused
+            identifier: identifier, label: accessibilityLabel ?? placeholder,
+            onSubmit: onSubmit, focused: $focused
         )
         #if os(macOS)
         // AppKit's ring hugs the borderless field and clips its text; this one
-        // sits just outside it, rounded like the cards.
+        // sits just outside it, rounded like the cards. Neighbours keep
+        // `ringClearance` from the field so the ring doesn't touch them.
         .overlay {
             if focused {
                 RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(Color(style.ring).opacity(0.7), lineWidth: 1.5)
-                    .padding(.horizontal, -7)
+                    .padding(.horizontal, -Self.ringOutset)
                     .padding(.vertical, -4)
                     .allowsHitTesting(false)
             }
         }
         #endif
         .privacySensitive()
-        .accessibilityLabel(placeholder)
     }
+
+    /// How far the Mac focus ring reaches past the field's sides.
+    static let ringOutset: CGFloat = 5
+    /// The space to leave beside a field so its focus ring clears a
+    /// neighbouring label or icon.
+    static let ringClearance: CGFloat = ringOutset + 6
 }
 
 #if os(iOS)
@@ -81,6 +91,7 @@ private struct PlatformField: UIViewRepresentable {
     let kind: LedgerTextField.Kind
     let style: LedgerTextField.Style
     let identifier: String?
+    let label: String
     let onSubmit: (() -> Void)?
     @Binding var focused: Bool
 
@@ -111,6 +122,10 @@ private struct PlatformField: UIViewRepresentable {
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
         if field.text != text { field.text = text }
+        // Both follow the row: a posting's number changes when one above it
+        // is removed.
+        field.accessibilityLabel = label
+        field.accessibilityIdentifier = identifier
         field.font = font
         field.textAlignment = style.alignment.platform
         field.textColor = style.color.map { UIColor(named: $0) } ?? .label
@@ -169,6 +184,7 @@ private struct PlatformField: NSViewRepresentable {
     let kind: LedgerTextField.Kind
     let style: LedgerTextField.Style
     let identifier: String?
+    let label: String
     let onSubmit: (() -> Void)?
     @Binding var focused: Bool
 
@@ -191,6 +207,10 @@ private struct PlatformField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
+        // Both follow the row: a posting's number changes when one above it
+        // is removed.
+        field.setAccessibilityLabel(label)
+        field.setAccessibilityIdentifier(identifier)
         let font = self.font
         field.font = font
         field.alignment = style.alignment.platform

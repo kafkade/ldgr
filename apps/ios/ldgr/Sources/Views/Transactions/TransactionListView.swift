@@ -52,22 +52,15 @@ struct TransactionListView: View {
     }
 
     var body: some View {
+        let shown = filteredTransactions
         List(selection: selection) {
+            transactionSections(shown)
+        }
+        .overlay {
             if store.isLoading && store.transactions.isEmpty {
-                Section {
-                    ProgressView("Loading…")
-                        .frame(maxWidth: .infinity)
-                }
-            } else if filteredTransactions.isEmpty {
-                Section {
-                    if store.transactions.isEmpty {
-                        emptyState
-                    } else {
-                        noResultsView
-                    }
-                }
-            } else {
-                transactionSections
+                ProgressView("Loading…")
+            } else if shown.isEmpty {
+                emptyState
             }
         }
         .scrollContentBackground(.hidden)
@@ -140,52 +133,51 @@ struct TransactionListView: View {
 
     // MARK: - Empty States
 
+    /// No transactions at all, none matching the search, or none with the
+    /// chosen status.
+    @ViewBuilder
     private var emptyState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "list.bullet.rectangle")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
-            Text("No Transactions")
-                .font(.title3.weight(.semibold))
-            Text("Tap + to add your first transaction.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        if store.transactions.isEmpty {
+            ContentUnavailableView {
+                Label("No Transactions", systemImage: "list.bullet.rectangle")
+            } description: {
+                #if os(macOS)
+                Text("Click + or press ⌘N to add your first transaction.")
+                #else
+                Text("Tap + to add your first transaction.")
+                #endif
+            }
+        } else if !searchText.isEmpty {
+            ContentUnavailableView.search(text: searchText)
+        } else if let statusFilter {
+            ContentUnavailableView {
+                Label("No \(Self.statusName(statusFilter)) Transactions", systemImage: "line.3.horizontal.decrease.circle")
+            } actions: {
+                Button("Show All") { self.statusFilter = nil }
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
     }
 
-    private var noResultsView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 32))
-                .foregroundStyle(.secondary)
-            Text("No matching transactions")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    private static func statusName(_ status: TransactionKind) -> String {
+        switch status {
+        case .cleared: "Cleared"
+        case .pending: "Pending"
+        case .unmarked: "Unmarked"
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
     }
 
     // MARK: - Transaction Sections (grouped by date)
 
-    private var transactionSections: some View {
-        let grouped = Dictionary(grouping: filteredTransactions) { tx in
+    private func transactionSections(_ transactions: [Transaction]) -> some View {
+        let grouped = Dictionary(grouping: transactions) { tx in
             String(tx.date.prefix(7)) // group by YYYY-MM
         }
         let sortedKeys = grouped.keys.sorted(by: >)
 
         return ForEach(sortedKeys, id: \.self) { month in
-            Section(formatMonthHeader(month)) {
+            Section(Self.monthHeader(month)) {
                 ForEach(grouped[month] ?? []) { tx in
-                    TransactionListRow(transaction: tx, store: store)
-                        .contentShape(Rectangle())
-                        #if os(iOS)
-                        .onTapGesture {
-                            presentedForm = .edit(tx)
-                        }
-                        #endif
+                    row(tx)
                         .tag(tx.id)
                         .accessibilityIdentifier("tx.row.\(tx.description)")
                         .contextMenu {
@@ -203,6 +195,28 @@ struct TransactionListView: View {
                 }
             }
         }
+    }
+
+    /// On iPhone a row is a button that opens the form; on the Mac,
+    /// selecting it opens the inspector.
+    @ViewBuilder
+    private func row(_ tx: Transaction) -> some View {
+        #if os(iOS)
+        Button {
+            presentedForm = .edit(tx)
+        } label: {
+            // The list's row button highlights when pressed. `Color.primary`
+            // (not `.primary`, which is the button's tint here) keeps the
+            // payee in the label colour.
+            TransactionListRow(transaction: tx, store: store)
+                .foregroundStyle(Color.primary)
+                .contentShape(Rectangle())
+        }
+        .accessibilityHint("Opens the transaction for editing")
+        #else
+        TransactionListRow(transaction: tx, store: store)
+            .contentShape(Rectangle())
+        #endif
     }
 
     // MARK: - Filter Menu
@@ -246,24 +260,16 @@ struct TransactionListView: View {
 
     // MARK: - Helpers
 
-    private func formatMonthHeader(_ yearMonth: String) -> String {
-        let parts = yearMonth.split(separator: "-")
-        guard parts.count == 2,
-              let year = Int(parts[0]),
-              let month = Int(parts[1]) else {
-            return yearMonth
-        }
-
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMMM yyyy"
-        var components = DateComponents()
-        components.year = year
-        components.month = month
-        components.day = 1
-        if let date = Calendar.current.date(from: components) {
-            return formatter.string(from: date)
-        }
-        return yearMonth
+    /// "December 2026" for a `YYYY-MM` group, in the user's language. The
+    /// groups are Gregorian civil months, so they're named in the Gregorian
+    /// calendar whatever the user's calendar is.
+    nonisolated static func monthHeader(_ yearMonth: String, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        guard let date = CivilDate.date(from: yearMonth + "-01", timeZone: timeZone) else { return yearMonth }
+        let style = Date.FormatStyle(
+            date: .omitted, time: .omitted, locale: locale,
+            calendar: Calendar(identifier: .gregorian), timeZone: timeZone
+        ).month(.wide).year()
+        return date.formatted(style)
     }
 }
 
@@ -276,6 +282,7 @@ struct TransactionListRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let summary = summary
         // At accessibility sizes the amount goes under the text rather than
         // squeezing it.
         let layout = typeSize.isAccessibilitySize
@@ -293,7 +300,7 @@ struct TransactionListRow: View {
                             .foregroundStyle(Color("LedgerMuted"))
                     }
                 }
-                Text(subtitle)
+                Text(subtitle(route: summary.route))
                     .font(.footnote)
                     .foregroundStyle(Color("LedgerMuted"))
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
@@ -309,15 +316,21 @@ struct TransactionListRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var subtitle: String {
+    private func subtitle(route: String) -> String {
         var parts: [String] = []
-        if let date = CivilDate.date(from: transaction.date) {
-            parts.append(date.formatted(.dateTime.month(.abbreviated).day()))
-        } else {
-            parts.append(transaction.date)
-        }
-        parts.append(summary.route)
+        parts.append(Self.day(transaction.date))
+        parts.append(route)
         return parts.joined(separator: " · ")
+    }
+
+    /// "Dec 5" for a civil date, in the user's language and, like the month
+    /// headers, in the Gregorian calendar the date is stored in.
+    nonisolated static func day(_ civil: String, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        guard let date = CivilDate.date(from: civil, timeZone: timeZone) else { return civil }
+        return date.formatted(Date.FormatStyle(
+            date: .omitted, time: .omitted, locale: locale,
+            calendar: Calendar(identifier: .gregorian), timeZone: timeZone
+        ).month(.abbreviated).day())
     }
 
     /// Where it went and how much: for two postings, "To ← From" and the
