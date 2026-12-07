@@ -111,6 +111,67 @@ pub fn resolve(postings: &[PostingAmount<'_>]) -> Result<Vec<ResolvedAmount>, Ba
         .collect())
 }
 
+/// What a set of postings resolves to, for saving ([`check_balanced`]) and for
+/// showing whether an entry balances while it's typed (the same rules).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Evaluation {
+    /// Each posting's amount after inference, when they could be resolved.
+    pub resolved: Option<Vec<ResolvedAmount>>,
+    /// Per commodity, how far the resolved amounts are from balancing
+    /// (nonzero sums only, by commodity).
+    pub residuals: Vec<(String, Decimal)>,
+    /// Why the postings can't be saved, if they can't.
+    pub error: Option<BalanceError>,
+}
+
+impl std::fmt::Debug for Evaluation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Evaluation")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Resolve and total postings exactly, reporting the first reason they can't
+/// be saved and, when they resolve but don't balance, the residual per
+/// commodity.
+pub fn evaluate(postings: &[PostingAmount<'_>]) -> Evaluation {
+    let fail = |error| Evaluation {
+        resolved: None,
+        residuals: Vec::new(),
+        error: Some(error),
+    };
+    let resolved = match resolve(postings) {
+        Ok(resolved) => resolved,
+        Err(e) => return fail(e),
+    };
+    let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
+    for r in &resolved {
+        let sum = sums.entry(&r.commodity).or_insert(Decimal::ZERO);
+        match checked_exact_add(*sum, r.quantity) {
+            Some(total) => *sum = total,
+            None => return fail(BalanceError::Inexact),
+        }
+    }
+    let residuals: Vec<(String, Decimal)> = sums
+        .into_iter()
+        .filter(|(_, sum)| !sum.is_zero())
+        .map(|(c, sum)| (c.to_string(), sum))
+        .collect();
+    let error = if postings.len() < 2 {
+        Some(BalanceError::TooFewPostings)
+    } else if !residuals.is_empty() {
+        Some(BalanceError::Unbalanced)
+    } else {
+        None
+    };
+    Evaluation {
+        resolved: Some(resolved),
+        residuals,
+        error,
+    }
+}
+
 /// Check that a new or edited transaction balances in every commodity, and
 /// return its resolved amounts.
 ///
@@ -122,16 +183,12 @@ pub fn check_balanced(postings: &[PostingAmount<'_>]) -> Result<Vec<ResolvedAmou
     if postings.len() < 2 {
         return Err(BalanceError::TooFewPostings);
     }
-    let resolved = resolve(postings)?;
-    let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
-    for r in &resolved {
-        let sum = sums.entry(&r.commodity).or_insert(Decimal::ZERO);
-        *sum = checked_exact_add(*sum, r.quantity).ok_or(BalanceError::Inexact)?;
+    let evaluation = evaluate(postings);
+    match (evaluation.error, evaluation.resolved) {
+        (Some(error), _) => Err(error),
+        (None, Some(resolved)) => Ok(resolved),
+        (None, None) => Err(BalanceError::Inexact),
     }
-    if sums.values().any(|sum| !sum.is_zero()) {
-        return Err(BalanceError::Unbalanced);
-    }
-    Ok(resolved)
 }
 
 /// Resolve amounts for display and totals without ever failing: explicit
@@ -289,5 +346,68 @@ mod tests {
             !debug.contains("12345") && !debug.contains("USD"),
             "{debug}"
         );
+    }
+
+    #[test]
+    fn evaluation_matches_saving_and_explains_why() {
+        let usd = |q: &str| PostingAmount {
+            quantity: Some(q.parse().unwrap()),
+            commodity: "USD",
+        };
+        let elided = |c| PostingAmount {
+            quantity: None,
+            commodity: c,
+        };
+        let eur = |q: &str| PostingAmount {
+            quantity: Some(q.parse().unwrap()),
+            commodity: "EUR",
+        };
+
+        let balanced = [usd("86.42"), usd("-86.42")];
+        let e = evaluate(&balanced);
+        assert!(e.error.is_none() && e.residuals.is_empty());
+        assert!(check_balanced(&balanced).is_ok());
+
+        let inferred = [usd("86.42"), elided("")];
+        let e = evaluate(&inferred);
+        let resolved = e.resolved.unwrap();
+        assert!(resolved[1].inferred);
+        assert_eq!(resolved[1].quantity.to_string(), "-86.42");
+        assert!(e.error.is_none());
+
+        let off = [usd("86.42"), usd("-80.00"), eur("5"), eur("-5")];
+        let e = evaluate(&off);
+        assert_eq!(e.error, Some(BalanceError::Unbalanced));
+        assert_eq!(e.residuals.len(), 1);
+        assert_eq!(
+            (
+                e.residuals[0].0.as_str(),
+                e.residuals[0].1.to_string().as_str()
+            ),
+            ("USD", "6.42")
+        );
+        assert_eq!(check_balanced(&off).unwrap_err(), BalanceError::Unbalanced);
+
+        let one = [usd("1")];
+        assert_eq!(evaluate(&one).error, Some(BalanceError::TooFewPostings));
+        assert_eq!(evaluate(&[]).error, Some(BalanceError::TooFewPostings));
+        assert_eq!(
+            evaluate(&[elided(""), elided("")]).error,
+            Some(BalanceError::MultipleElided)
+        );
+        assert_eq!(
+            evaluate(&[usd("1"), eur("1"), elided("")]).error,
+            Some(BalanceError::Ambiguous)
+        );
+        // One commodity already balances; the elided amount takes the residual.
+        let e = evaluate(&[usd("5"), usd("-5"), eur("3"), elided("")]);
+        assert!(e.error.is_none());
+        assert_eq!(e.resolved.unwrap()[3].commodity, "EUR");
+        let max = rust_decimal::Decimal::MAX.to_string();
+        let big = PostingAmount {
+            quantity: Some(max.parse().unwrap()),
+            commodity: "USD",
+        };
+        assert_eq!(evaluate(&[big, big]).error, Some(BalanceError::Inexact));
     }
 }

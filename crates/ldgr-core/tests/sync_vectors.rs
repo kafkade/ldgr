@@ -135,6 +135,7 @@ fn transaction_payload() -> TransactionPayload {
                 version: 1,
             },
         ],
+        tags: Vec::new(),
     }
 }
 

@@ -645,25 +645,16 @@ fn split_account_amount(s: &str) -> (&str, &str) {
     (s, "")
 }
 
-/// Extract `key:value` tags from a comment string.
+/// Extract `key:value` tags from a comment string (see [`super::tags::segments`]);
+/// a repeated key keeps its last value.
 fn extract_tags(comment: &str) -> HashMap<String, String> {
-    let mut tags = HashMap::new();
-    // Tags are comma-separated `key:value` pairs
-    for part in comment.split(',') {
-        let part = part.trim();
-        if let Some(colon_pos) = part.find(':') {
-            let key = part[..colon_pos].trim();
-            let value = part[colon_pos + 1..].trim();
-            if !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-            {
-                tags.insert(key.to_string(), value.to_string());
-            }
-        }
-    }
-    tags
+    super::tags::segments(comment)
+        .into_iter()
+        .filter_map(|s| match s {
+            super::tags::Segment::Tag { key, value } => Some((key.to_string(), value.to_string())),
+            super::tags::Segment::Text(_) => None,
+        })
+        .collect()
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────────

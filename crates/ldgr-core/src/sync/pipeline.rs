@@ -737,6 +737,7 @@ mod tests {
                         balance_assertion_commodity: None,
                     },
                 ],
+                tags: Vec::new(),
             },
             &ctx("dev_a", 3),
         )

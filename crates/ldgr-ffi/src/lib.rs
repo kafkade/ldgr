@@ -21,6 +21,7 @@ use ldgr_core::accounting::balancing;
 use ldgr_core::accounting::parser::{ParseError, parse_journal};
 use ldgr_core::accounting::quantity;
 use ldgr_core::accounting::reports;
+use ldgr_core::accounting::tags::{self as tag_rules, Tag};
 use ldgr_core::accounting::types as acct;
 use ldgr_core::crypto::{
     self, Argon2Params, RecoveryKey, UnlockedVault, derive_db_key, encode_recovery_key,
@@ -190,6 +191,49 @@ pub struct FfiTransaction {
     pub description: String,
     pub status: String,
     pub postings: Vec<FfiPosting>,
+    /// The note (the stored comment), if any.
+    pub note: Option<String>,
+    /// Tags in key order.
+    pub tags: Vec<FfiTag>,
+}
+
+/// A transaction tag (R-05). `value` may be empty.
+pub struct FfiTag {
+    pub key: String,
+    pub value: String,
+}
+
+/// A transaction's note and tags, as written by add and update.
+pub struct FfiTransactionNotes {
+    pub note: Option<String>,
+    pub tags: Vec<FfiTag>,
+}
+
+/// How the user's locale writes numbers (from the platform's number
+/// formatter), for [`normalize_localized_amount`].
+pub struct FfiNumberFormat {
+    pub decimal_separator: String,
+    pub grouping_separator: Option<String>,
+    pub primary_group: u8,
+    pub secondary_group: u8,
+}
+
+/// One posting as [`check_postings`] resolves it: `amount` is `None` when it
+/// can't be resolved (for example two amounts left out).
+pub struct FfiCheckedPosting {
+    pub amount: Option<String>,
+    pub commodity: String,
+    pub inferred: bool,
+}
+
+/// Whether postings balance, by the rules a save uses (R-05).
+pub struct FfiPostingsCheck {
+    pub balanced: bool,
+    pub postings: Vec<FfiCheckedPosting>,
+    /// Per commodity, how far the postings are from balancing.
+    pub residuals: Vec<FfiAmount>,
+    /// Why they can't be saved, in words (never including amounts).
+    pub problem: Option<String>,
 }
 
 /// An exact amount; `commodity` is `""` when there is none.
@@ -729,6 +773,155 @@ pub fn format_amount(amount: String, decimal_places: u32) -> Result<String, Ldgr
         let q = quantity::parse_exact(&amount).map_err(amount_error)?;
         Ok(quantity::display(q, decimal_places))
     })
+}
+
+fn single_char(text: &str, what: &str) -> Result<char, LdgrError> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Ok(c),
+        _ => Err(LdgrError::InvalidInput(format!(
+            "{what} must be one character"
+        ))),
+    }
+}
+
+/// Parse an amount typed in the user's locale (`1.234,56`) into the canonical
+/// exact text the vault stores (`1234.56`). Strict: anything that could be
+/// misread is rejected with the expected format (see
+/// `ldgr_core::accounting::quantity::normalize_localized`).
+pub fn normalize_localized_amount(
+    amount: String,
+    format: FfiNumberFormat,
+) -> Result<String, LdgrError> {
+    guard(|| {
+        let separators = quantity::LocaleSeparators {
+            decimal: single_char(&format.decimal_separator, "the decimal separator")?,
+            grouping: format
+                .grouping_separator
+                .as_deref()
+                .filter(|g| !g.is_empty())
+                .map(|g| single_char(g, "the grouping separator"))
+                .transpose()?,
+            primary_group: format.primary_group,
+            secondary_group: format.secondary_group,
+        };
+        quantity::normalize_localized(&amount, separators)
+            .map_err(|e| LdgrError::InvalidInput(format!("invalid amount: {e}")))
+    })
+}
+
+/// Canonical amount text with the locale's decimal separator, for editing.
+pub fn localize_amount(amount: String, decimal_separator: String) -> Result<String, LdgrError> {
+    guard(|| {
+        let decimal = single_char(&decimal_separator, "the decimal separator")?;
+        quantity::localize(&amount, decimal).map_err(amount_error)
+    })
+}
+
+/// Check postings the way a save does, for showing whether an entry balances
+/// while it's typed. Amounts must be canonical text (see [`normalize_amount`]).
+pub fn check_postings(postings: Vec<FfiNewPosting>) -> Result<FfiPostingsCheck, LdgrError> {
+    guard(|| {
+        let amounts = parse_posting_amounts(&postings)?;
+        let balance = posting_amounts(&postings, &amounts);
+        let evaluation = balancing::evaluate(&balance);
+        let checked = match &evaluation.resolved {
+            Some(resolved) => resolved
+                .iter()
+                .map(|r| FfiCheckedPosting {
+                    amount: Some(r.quantity.to_string()),
+                    commodity: r.commodity.clone(),
+                    inferred: r.inferred,
+                })
+                .collect(),
+            None => balance
+                .iter()
+                .map(|p| FfiCheckedPosting {
+                    amount: p.quantity.map(|q| q.to_string()),
+                    commodity: p.commodity.to_string(),
+                    inferred: false,
+                })
+                .collect(),
+        };
+        Ok(FfiPostingsCheck {
+            balanced: evaluation.error.is_none(),
+            postings: checked,
+            residuals: evaluation
+                .residuals
+                .iter()
+                .map(|(commodity, q)| FfiAmount {
+                    amount: q.to_string(),
+                    commodity: commodity.clone(),
+                })
+                .collect(),
+            problem: evaluation.error.map(|e| e.to_string()),
+        })
+    })
+}
+
+fn parse_posting_amounts(
+    postings: &[FfiNewPosting],
+) -> Result<Vec<Option<rust_decimal::Decimal>>, LdgrError> {
+    postings
+        .iter()
+        .map(|p| {
+            p.amount
+                .as_deref()
+                .map(|a| quantity::parse_exact(a).map_err(amount_error))
+                .transpose()
+        })
+        .collect()
+}
+
+fn posting_amounts<'a>(
+    postings: &'a [FfiNewPosting],
+    amounts: &[Option<rust_decimal::Decimal>],
+) -> Vec<balancing::PostingAmount<'a>> {
+    postings
+        .iter()
+        .zip(amounts)
+        .map(|(p, q)| balancing::PostingAmount {
+            quantity: *q,
+            commodity: p.commodity.as_deref().unwrap_or(""),
+        })
+        .collect()
+}
+
+fn tag_error(e: tag_rules::TagError) -> LdgrError {
+    LdgrError::InvalidInput(e.to_string())
+}
+
+/// Validate a note and tags for writing. An edit whose note is the stored
+/// comment unchanged, with no tags, keeps that comment as it is (earlier
+/// comments may not follow the note rules); otherwise the note must read back
+/// as a note next to the tags in an hledger comment.
+fn notes_input(
+    notes: FfiTransactionNotes,
+    stored_comment: Option<&str>,
+) -> Result<(Option<String>, Vec<Tag>), LdgrError> {
+    let tags = tag_rules::normalize_tags(
+        notes
+            .tags
+            .into_iter()
+            .map(|t| Tag {
+                key: t.key,
+                value: t.value,
+            })
+            .collect(),
+    )
+    .map_err(tag_error)?;
+    let trimmed = |n: Option<&str>| {
+        n.map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+    };
+    let note = trimmed(notes.note.as_deref());
+    if tags.is_empty() && stored_comment.is_some() && note == trimmed(stored_comment) {
+        return Ok((stored_comment.map(str::to_string), tags));
+    }
+    let note = tag_rules::normalize_note(note.as_deref()).map_err(tag_error)?;
+    tag_rules::check_separable(note.as_deref(), &tags).map_err(tag_error)?;
+    Ok((note, tags))
 }
 
 fn amount_error(e: quantity::QuantityError) -> LdgrError {
@@ -1965,6 +2158,7 @@ impl LdgrVault {
         description: String,
         status: String,
         postings: Vec<FfiNewPosting>,
+        notes: FfiTransactionNotes,
     ) -> Result<String, LdgrError> {
         self.guarded(|| {
             if postings.iter().any(|p| p.id.is_some()) {
@@ -1972,13 +2166,15 @@ impl LdgrVault {
                     "a new transaction's postings can't have ids".to_string(),
                 ));
             }
-            let input = new_transaction_input(date, description, &status, &postings)?;
+            let mut input = new_transaction_input(date, description, &status, &postings)?;
+            (input.comment, input.tags) = notes_input(notes, None)?;
             self.write(|tx, _| insert_transaction(tx, input))
         })
     }
 
     /// Edit transaction `id` in place (a versioned edit, R-05): it keeps its
-    /// id, creation time, code and comment, and its version moves on from
+    /// id, creation time and code, and its note and tags unless `notes` is
+    /// given (then they're replaced), and its version moves on from
     /// `expected_version`, which must be the version last read; otherwise
     /// nothing is written and the error is `Conflict`. Validation is as for
     /// [`Self::add_transaction`]. A posting whose `id` is one of this
@@ -1994,6 +2190,7 @@ impl LdgrVault {
         description: String,
         status: String,
         postings: Vec<FfiNewPosting>,
+        notes: Option<FfiTransactionNotes>,
     ) -> Result<u64, LdgrError> {
         self.guarded(|| {
             let input = new_transaction_input(date, description, &status, &postings)?;
@@ -2006,6 +2203,10 @@ impl LdgrVault {
                     .ok_or_else(|| LdgrError::NotFound(format!("transaction '{id}'")))?;
                 let mut postings = input.postings;
                 resolve_accounts(tx, &mut postings)?;
+                let (comment, tags) = match notes {
+                    Some(notes) => notes_input(notes, current.comment.as_deref())?,
+                    None => (current.comment, current.tags),
+                };
                 let ctx = next_sync_context(tx)?;
                 let updated = transactions::update_transaction_with_sync_in(
                     tx,
@@ -2015,8 +2216,9 @@ impl LdgrVault {
                         status: input.status,
                         code: current.code,
                         description: input.description,
-                        comment: current.comment,
+                        comment,
                         postings,
+                        tags,
                         retained_posting_ids,
                         expected_version,
                     },
@@ -2093,12 +2295,25 @@ impl LdgrVault {
         })
     }
 
-    /// Soft-delete a transaction by ID.
-    pub fn delete_transaction(&self, id: String) -> Result<(), LdgrError> {
-        self.write(|tx, _| {
-            let ctx = next_sync_context(tx)?;
-            transactions::soft_delete_transaction_with_sync_in(tx, &id, &ctx)?;
-            Ok(())
+    /// Delete transaction `id` (a soft delete recorded for sync), if it's
+    /// still at `expected_version`, the version last read (R-05); otherwise
+    /// nothing is written and the error is `Conflict`. A transaction that no
+    /// longer exists is `NotFound`.
+    pub fn delete_transaction(&self, id: String, expected_version: u64) -> Result<(), LdgrError> {
+        self.guarded(|| {
+            let expected_version = i64::try_from(expected_version).map_err(|_| {
+                LdgrError::Conflict(format!("transaction '{id}' has a different version"))
+            })?;
+            self.write(|tx, _| {
+                let ctx = next_sync_context(tx)?;
+                transactions::soft_delete_transaction_with_sync_in(
+                    tx,
+                    &id,
+                    Some(expected_version),
+                    &ctx,
+                )?;
+                Ok(())
+            })
         })
     }
 
@@ -2313,23 +2528,8 @@ fn new_transaction_input(
 ) -> Result<NewTransaction, LdgrError> {
     validate_date(&date)?;
     let status = parse_transaction_status(status)?;
-    let amounts = postings
-        .iter()
-        .map(|p| {
-            p.amount
-                .as_deref()
-                .map(|a| quantity::parse_exact(a).map_err(amount_error))
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, LdgrError>>()?;
-    let balance: Vec<_> = postings
-        .iter()
-        .zip(&amounts)
-        .map(|(p, q)| balancing::PostingAmount {
-            quantity: *q,
-            commodity: p.commodity.as_deref().unwrap_or(""),
-        })
-        .collect();
+    let amounts = parse_posting_amounts(postings)?;
+    let balance = posting_amounts(postings, &amounts);
     balancing::check_balanced(&balance).map_err(|e| LdgrError::InvalidInput(e.to_string()))?;
     let postings = postings
         .iter()
@@ -2349,6 +2549,7 @@ fn new_transaction_input(
         description,
         comment: None,
         postings,
+        tags: Vec::new(),
     })
 }
 
@@ -2584,6 +2785,15 @@ fn to_ffi_transaction(txn: transactions::Transaction) -> Result<FfiTransaction, 
         description: txn.description,
         status: format_transaction_status(txn.status),
         postings,
+        note: txn.comment,
+        tags: txn
+            .tags
+            .into_iter()
+            .map(|t| FfiTag {
+                key: t.key,
+                value: t.value,
+            })
+            .collect(),
     })
 }
 
@@ -2904,6 +3114,13 @@ impl LdgrVault {
 
 #[cfg(test)]
 mod tests {
+    fn no_notes() -> super::FfiTransactionNotes {
+        super::FfiTransactionNotes {
+            note: None,
+            tags: Vec::new(),
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -2999,6 +3216,7 @@ mod tests {
                         commodity: Some("USD".to_string()),
                     },
                 ],
+                no_notes(),
             )
             .unwrap();
         assert!(!tx_id.is_empty(), "expected `tx_id` to be non-empty");
@@ -3227,6 +3445,7 @@ mod tests {
                         commodity: Some("USD".to_string()),
                     },
                 ],
+                no_notes(),
             )
             .unwrap();
         vault
@@ -3791,6 +4010,7 @@ mod tests {
                 "Opening".into(),
                 "cleared".into(),
                 vec![posting(&a, "10"), posting(&e, "-10")],
+                no_notes(),
             )
             .unwrap();
         let lamport =
@@ -3935,6 +4155,7 @@ mod tests {
                     "Huge".into(),
                     "cleared".into(),
                     vec![posting(&a, max), posting(&e, &format!("-{max}"))],
+                    no_notes(),
                 )
                 .unwrap();
         }
@@ -3963,6 +4184,7 @@ mod tests {
                     "x".into(),
                     "cleared".into(),
                     vec![posting(&a, amount), posting(&e, &format!("-{amount}"))],
+                    no_notes(),
                 )
                 .unwrap();
         }
@@ -3994,6 +4216,7 @@ mod tests {
                     "x".into(),
                     "cleared".into(),
                     vec![posting(&a, bad), posting(&e, "-1")],
+                    no_notes(),
                 )
                 .unwrap_err();
             assert!(
@@ -4016,6 +4239,7 @@ mod tests {
                 "x".into(),
                 "cleared".into(),
                 vec![posting(&a, "5"), posting(&e, "-5")],
+                no_notes(),
             )
             .unwrap();
         with_conn(&vault, |c| {
@@ -4201,6 +4425,214 @@ mod tests {
         assert_eq!(vault_b.list_transactions().unwrap().len(), 1);
     }
 
+    fn tags(pairs: &[(&str, &str)]) -> Vec<super::FfiTag> {
+        pairs
+            .iter()
+            .map(|(k, v)| super::FfiTag {
+                key: (*k).into(),
+                value: (*v).into(),
+            })
+            .collect()
+    }
+
+    fn notes(note: Option<&str>, pairs: &[(&str, &str)]) -> super::FfiTransactionNotes {
+        super::FfiTransactionNotes {
+            note: note.map(Into::into),
+            tags: tags(pairs),
+        }
+    }
+
+    #[test]
+    fn notes_and_tags_are_written_kept_and_replaced() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        let id = vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "Shop".into(),
+                "cleared".into(),
+                vec![posting(&a, "1"), posting(&e, "-1")],
+                notes(
+                    Some(" weekly shop "),
+                    &[("trip", "paris"), ("reimbursable", "")],
+                ),
+            )
+            .unwrap();
+        let t = vault.get_transaction(id.clone()).unwrap().unwrap();
+        assert_eq!(t.note.as_deref(), Some("weekly shop"));
+        let keys: Vec<_> = t
+            .tags
+            .iter()
+            .map(|t| (t.key.as_str(), t.value.as_str()))
+            .collect();
+        assert_eq!(keys, [("reimbursable", ""), ("trip", "paris")]);
+
+        let update = |version, n| {
+            vault.update_transaction(
+                id.clone(),
+                version,
+                "2024-01-01".into(),
+                "Shop".into(),
+                "cleared".into(),
+                vec![posting(&a, "1"), posting(&e, "-1")],
+                n,
+            )
+        };
+        // No notes: kept as they were.
+        assert_eq!(update(1, None).unwrap(), 2);
+        let t = vault.get_transaction(id.clone()).unwrap().unwrap();
+        assert_eq!((t.note.as_deref(), t.tags.len()), (Some("weekly shop"), 2));
+        // Notes: replaced (here cleared).
+        assert_eq!(update(2, Some(notes(None, &[]))).unwrap(), 3);
+        let t = vault.get_transaction(id.clone()).unwrap().unwrap();
+        assert_eq!((t.note, t.tags.len()), (None, 0));
+        // A note that would read back as a tag is refused with guidance.
+        let err = update(3, Some(notes(Some("paid, ref: 42"), &[]))).unwrap_err();
+        assert!(
+            matches!(&err, LdgrError::InvalidInput(m) if m.contains("reads as a tag")),
+            "{err:?}"
+        );
+        let err = update(3, Some(notes(None, &[("bad key", "")]))).unwrap_err();
+        assert!(matches!(err, LdgrError::InvalidInput(_)));
+        // Next to tags, a note must read back as itself.
+        let err = update(3, Some(notes(Some("Lunch,, coffee"), &[("trip", "x")]))).unwrap_err();
+        assert!(
+            matches!(&err, LdgrError::InvalidInput(m) if m.contains("empty part")),
+            "{err:?}"
+        );
+        assert_eq!(vault.get_transaction(id).unwrap().unwrap().version, 3);
+    }
+
+    #[test]
+    fn a_comment_kept_whole_can_be_edited_but_not_tagged_until_rewritten() {
+        let (_dir, vault) = unlocked_vault();
+        vault
+            .import_journal(
+                "2024-01-01 Lossy  ; a:1, a:2\n    Expenses:Food    1 USD\n    Assets:Cash\n"
+                    .into(),
+            )
+            .unwrap();
+        let t = vault.list_transactions().unwrap().remove(0);
+        assert_eq!(t.note.as_deref(), Some("a:1, a:2"));
+        let postings = || -> Vec<FfiNewPosting> {
+            t.postings
+                .iter()
+                .map(|p| FfiNewPosting {
+                    id: Some(p.id.clone()),
+                    account_id: p.account_id.clone(),
+                    amount: p.amount.clone(),
+                    commodity: p.commodity.clone(),
+                })
+                .collect()
+        };
+        let update = |version, n| {
+            vault.update_transaction(
+                t.id.clone(),
+                version,
+                "2024-01-01".into(),
+                "Lossy".into(),
+                "pending".into(),
+                postings(),
+                n,
+            )
+        };
+        // The note sent back unchanged, without tags: kept as it is.
+        assert_eq!(update(1, Some(notes(Some("a:1, a:2"), &[]))).unwrap(), 2);
+        assert_eq!(
+            vault
+                .get_transaction(t.id.clone())
+                .unwrap()
+                .unwrap()
+                .note
+                .as_deref(),
+            Some("a:1, a:2")
+        );
+        // Adding a tag next to it would change what it means: refused.
+        assert!(update(2, Some(notes(Some("a:1, a:2"), &[("trip", "x")]))).is_err());
+        // Rewritten, it takes tags.
+        assert_eq!(
+            update(2, Some(notes(Some("two values"), &[("a", "2")]))).unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn delete_is_versioned() {
+        let (_dir, vault) = unlocked_vault();
+        let (a, e) = two_accounts(&vault);
+        let id = vault
+            .add_transaction(
+                "2024-01-01".into(),
+                "x".into(),
+                "cleared".into(),
+                vec![posting(&a, "1"), posting(&e, "-1")],
+                no_notes(),
+            )
+            .unwrap();
+        let events = vault.sync_status().unwrap().pending_event_count;
+        let err = vault.delete_transaction(id.clone(), 2).unwrap_err();
+        assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+        assert_eq!(vault.sync_status().unwrap().pending_event_count, events);
+        vault.delete_transaction(id.clone(), 1).unwrap();
+        assert!(vault.get_transaction(id.clone()).unwrap().is_none());
+        assert!(matches!(
+            vault.delete_transaction(id, 2).unwrap_err(),
+            LdgrError::NotFound(_)
+        ));
+    }
+
+    #[test]
+    fn localized_amounts_and_postings_check() {
+        let de = super::FfiNumberFormat {
+            decimal_separator: ",".into(),
+            grouping_separator: Some(".".into()),
+            primary_group: 3,
+            secondary_group: 0,
+        };
+        assert_eq!(
+            super::normalize_localized_amount("1.234,50".into(), de).unwrap(),
+            "1234.50"
+        );
+        let us = || super::FfiNumberFormat {
+            decimal_separator: ".".into(),
+            grouping_separator: Some(",".into()),
+            primary_group: 3,
+            secondary_group: 0,
+        };
+        let err = super::normalize_localized_amount("12,5".into(), us()).unwrap_err();
+        assert!(
+            matches!(&err, LdgrError::InvalidInput(m) if m.contains("-1,234.56") && !m.contains("12,5"))
+        );
+        let bad = super::FfiNumberFormat {
+            decimal_separator: "..".into(),
+            ..us()
+        };
+        assert!(super::normalize_localized_amount("1".into(), bad).is_err());
+        assert_eq!(
+            super::localize_amount("-1234.50".into(), ",".into()).unwrap(),
+            "-1234,50"
+        );
+
+        let p = |amount: Option<&str>, commodity: &str| FfiNewPosting {
+            id: None,
+            account_id: "a".into(),
+            amount: amount.map(Into::into),
+            commodity: Some(commodity.into()),
+        };
+        let check = super::check_postings(vec![p(Some("86.42"), "USD"), p(None, "")]).unwrap();
+        assert!(check.balanced && check.problem.is_none());
+        assert_eq!(check.postings[1].amount.as_deref(), Some("-86.42"));
+        assert!(check.postings[1].inferred);
+        let check =
+            super::check_postings(vec![p(Some("86.42"), "USD"), p(Some("-80"), "USD")]).unwrap();
+        assert!(!check.balanced);
+        assert_eq!(check.residuals[0].amount, "6.42");
+        assert!(check.problem.is_some());
+        let check = super::check_postings(vec![p(Some("1"), "USD")]).unwrap();
+        assert!(!check.balanced);
+        assert!(super::check_postings(vec![p(Some("1,5"), "USD")]).is_err());
+    }
+
     #[test]
     fn editing_a_transaction_is_atomic_and_versioned() {
         let (_dir, vault) = unlocked_vault();
@@ -4211,6 +4643,7 @@ mod tests {
                 "old".into(),
                 "cleared".into(),
                 vec![posting(&a, "1"), posting(&e, "-1")],
+                no_notes(),
             )
             .unwrap();
         let pending = || vault.sync_status().unwrap().pending_event_count;
@@ -4227,6 +4660,7 @@ mod tests {
                 "new".into(),
                 "cleared".into(),
                 vec![posting(&a2, "2"), posting(&e2, "-2")],
+                None,
             )
             .err()
         });
@@ -4255,6 +4689,7 @@ mod tests {
                     },
                     posting(&e, "-2"),
                 ],
+                None,
             )
         };
         assert_eq!(edit(1, "new").unwrap(), 2);
@@ -4302,6 +4737,7 @@ mod tests {
                 "Shop renamed".into(),
                 t.status.clone(),
                 postings,
+                None,
             )
             .unwrap();
         let stored = with_conn(&vault, |c| {
@@ -4357,6 +4793,7 @@ mod tests {
                 "Edited".into(),
                 t.status,
                 postings,
+                None,
             )
             .unwrap();
         sync(&vault_a, &vault_b);
@@ -4377,7 +4814,7 @@ mod tests {
         let (_dir, vault) = unlocked_vault();
         let (a, e) = two_accounts(&vault);
         let add = |date: &str, postings| {
-            vault.add_transaction(date.into(), "x".into(), String::new(), postings)
+            vault.add_transaction(date.into(), "x".into(), String::new(), postings, no_notes())
         };
         let invalid = |r: Result<String, LdgrError>| matches!(r, Err(LdgrError::InvalidInput(_)));
         assert!(invalid(add(
@@ -4547,6 +4984,7 @@ mod tests {
                     "Huge".into(),
                     "cleared".into(),
                     vec![posting(&a, max), posting(&e, &format!("-{max}"))],
+                    no_notes(),
                 )
                 .unwrap();
         }
@@ -4570,6 +5008,7 @@ mod tests {
                 "x".into(),
                 "cleared".into(),
                 vec![posting(&a, "1.005"), posting(&e, "-1.005")],
+                no_notes(),
             )
             .unwrap();
         let events = || vault.sync_status().unwrap().pending_event_count;
@@ -5164,6 +5603,7 @@ mod tests {
                 "x".into(),
                 "cleared".into(),
                 vec![posting(&a, "5"), posting(&e, "-5")],
+                no_notes(),
             )
             .unwrap();
         vault
@@ -5199,6 +5639,7 @@ mod tests {
                 "x".into(),
                 "cleared".into(),
                 vec![posting(&a, "5"), posting(&e, "-5")],
+                no_notes(),
             )
             .unwrap();
         vault.archive_account(a.clone()).unwrap();
@@ -5222,6 +5663,7 @@ mod tests {
                 "y".into(),
                 "cleared".into(),
                 vec![posting(&a, "1"), posting(&e, "-1")],
+                no_notes(),
             )
             .unwrap_err();
         assert!(
@@ -5240,6 +5682,7 @@ mod tests {
                 "y".into(),
                 "cleared".into(),
                 vec![posting(&a, "1"), posting(&e, "-1")],
+                no_notes(),
             )
             .unwrap();
     }

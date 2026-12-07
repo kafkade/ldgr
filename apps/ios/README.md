@@ -159,8 +159,12 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 | `Sources/Views/HomeView.swift` | Legacy single-screen view (superseded by tab views) |
 | `Sources/Views/MainTabView.swift` | Adaptive tab bar (iPhone) / sidebar (iPad) navigation |
 | `Sources/Views/Dashboard/DashboardView.swift` | Net worth, recent transactions, quick stats |
-| `Sources/Views/Transactions/TransactionListView.swift` | Searchable/filterable transaction list |
-| `Sources/Views/Transactions/TransactionFormView.swift` | Add/correct transaction form |
+| `Sources/Views/Transactions/TransactionListView.swift` | Searchable/filterable transaction list; delete with confirmation |
+| `Sources/Views/Transactions/TransactionFormView.swift` | Add/edit sheet and the shared versioned save/delete |
+| `Sources/Views/Transactions/TransactionEditor.swift` | From → To or split postings, balance line, note and tags |
+| `Sources/Views/Transactions/TransactionDraft.swift` | Form state: locale amounts, keeps untouched postings as stored |
+| `Sources/Views/Transactions/TransactionInspector.swift` | Mac inspector editing beside the list |
+| `Sources/Views/Transactions/LedgerTextField.swift` | Text field with corrections, predictions and substitutions off (N-03) |
 | `Sources/Views/Accounts/AccountListView.swift` | Accounts grouped by type with balances |
 | `Sources/Views/Accounts/AccountRegisterView.swift` | Transaction register for a single account |
 | `Sources/Views/Investments/InvestmentsView.swift` | Portfolio holdings and allocation chart |

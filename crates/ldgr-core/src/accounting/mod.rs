@@ -10,6 +10,7 @@ pub mod quantity;
 pub mod query;
 pub mod report_document;
 pub mod reports;
+pub mod tags;
 pub mod types;
 
 pub use lots::{

@@ -1,230 +1,169 @@
 import SwiftUI
 import LdgrSwift
 
-/// Form for adding a new transaction or editing an existing one in place.
-///
-/// An edit sends the version it loaded; if the transaction changed meanwhile
-/// the vault refuses it (conflict) and nothing is written.
+/// Adding or editing a transaction in a sheet (R-05): iPhone, new
+/// transactions on the Mac, and edits from a register. An edit sends the
+/// version it loaded; if the transaction changed meanwhile the vault refuses
+/// it (conflict) and nothing is written.
 struct TransactionFormView: View {
     let client: LdgrClient
     let store: VaultDataStore
-    let editingTransaction: Transaction?
 
     init(client: LdgrClient, store: VaultDataStore, editingTransaction: Transaction?, session: UInt64? = nil) {
         self.client = client
         self.store = store
-        self.editingTransaction = editingTransaction
         self.session = session ?? client.session
+        _draft = State(initialValue: editingTransaction.map { TransactionDraft(transaction: $0, locale: .current) }
+            ?? TransactionDraft())
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     /// The session the form was presented in (fixed when it is created): saves
     /// never reach a vault unlocked later, and without one nothing is saved.
     private let session: UInt64?
 
-    @State private var date = Date()
-    /// Set once the user picks a date. Until then an edit saves the stored
-    /// civil date unchanged, so it never shifts across time zones (even for a
-    /// day the current time zone skipped).
-    @State private var dateEdited = false
-    @State private var txDescription = ""
-    @State private var status: TransactionKind = .unmarked
-    @State private var postingRows: [PostingRow] = []
+    @State private var draft: TransactionDraft
     @State private var isSaving = false
     @State private var errorMessage: String?
-
-    private var isEditing: Bool { editingTransaction != nil }
-
-    private var isValid: Bool {
-        !txDescription.trimmingCharacters(in: .whitespaces).isEmpty
-            && postingRows.count >= 2
-            && postingRows.allSatisfy { !$0.accountId.isEmpty }
-            && postingRows.allSatisfy { row in
-                row.amount.isEmpty || (try? LdgrAmount.normalize(row.amount)) != nil
-            }
-    }
+    @State private var confirmDelete = false
+    @State private var confirmDiscard = false
 
     var body: some View {
         NavigationStack {
-            Form {
-                detailsSection
-                postingsSection
-                if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
-                            .font(.caption)
-                    }
-                }
-            }
-            .navigationTitle(isEditing ? "Edit Transaction" : "New Transaction")
+            TransactionEditor(
+                draft: $draft,
+                accounts: store.activeAccounts,
+                errorMessage: errorMessage,
+                onDelete: draft.isEditing ? { confirmDelete = true } : nil
+            )
+            .disabled(isSaving)
+            .navigationTitle(draft.isEditing ? "Edit Transaction" : "New Transaction")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        if draft.hasChanges { confirmDiscard = true } else { dismiss() }
+                    }
+                    .accessibilityIdentifier("tx.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isEditing ? "Save" : "Add") {
-                        Task { await saveTransaction() }
+                    Button(draft.isEditing ? "Save" : "Add") {
+                        Task { await save() }
                     }
-                    .disabled(!isValid || isSaving)
+                    .disabled(isSaving || !draft.hasChanges)
+                    .accessibilityIdentifier("tx.save")
                 }
             }
-            .onAppear { prefillFromEditing() }
-            .interactiveDismissDisabled(isSaving)
-        }
-    }
-
-    // MARK: - Details Section
-
-    private var detailsSection: some View {
-        Section("Details") {
-            DatePicker(
-                "Date",
-                selection: Binding(get: { date }, set: { date = $0; dateEdited = true }),
-                displayedComponents: .date
-            )
-            if let old = editingTransaction, !dateEdited, CivilDate.date(from: old.date) == nil {
-                Text("Saved date: \(old.date)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            .interactiveDismissDisabled(isSaving || draft.hasChanges)
+            .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("Discard Changes", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) {}
             }
-
-            TextField("Description", text: $txDescription)
-                .textContentType(.name)
-                .autocorrectionDisabled()
-
-            Picker("Status", selection: $status) {
-                Text("Unmarked").tag(TransactionKind.unmarked)
-                Text("Pending").tag(TransactionKind.pending)
-                Text("Cleared").tag(TransactionKind.cleared)
+            .confirmationDialog("Delete this transaction?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete Transaction", role: .destructive) { Task { await delete() } }
+                    .accessibilityIdentifier("tx.delete.confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("It's removed from every account. This can't be undone.")
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 560)
+        #endif
     }
 
-    // MARK: - Postings Section
-
-    private var postingsSection: some View {
-        Section {
-            ForEach($postingRows) { $row in
-                PostingRowView(
-                    row: $row,
-                    // Archived accounts refuse new postings, so they aren't offered.
-                    accounts: store.activeAccounts
-                )
-            }
-            .onDelete { indices in
-                postingRows.remove(atOffsets: indices)
-            }
-
-            Button {
-                postingRows.append(PostingRow())
-            } label: {
-                Label("Add Posting", systemImage: "plus.circle")
-            }
-        } header: {
-            HStack {
-                Text("Postings")
-                Spacer()
-                if postingRows.count < 2 {
-                    Text("At least 2 required")
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                }
-            }
-        }
-    }
-
-    // MARK: - Save
-
-    private func saveTransaction() async {
+    private func save() async {
         isSaving = true
         defer { isSaving = false }
-        errorMessage = nil
-        guard let session else {
-            errorMessage = "The vault was locked, so this wasn't saved."
-            return
+        errorMessage = await TransactionWrites.save(draft, client: client, store: store, session: session, locale: locale)
+        if errorMessage == nil { dismiss() }
+    }
+
+    private func delete() async {
+        guard let stored = draft.storedTransaction else { return }
+        isSaving = true
+        defer { isSaving = false }
+        errorMessage = await TransactionWrites.delete(stored, client: client, store: store, session: session)
+        if errorMessage == nil { dismiss() }
+    }
+}
+
+/// Saving and deleting a draft, shared by the sheet and the Mac inspector.
+/// Each returns a message to show, or `nil` once written.
+@MainActor
+enum TransactionWrites {
+    static func save(
+        _ draft: TransactionDraft, client: LdgrClient, store: VaultDataStore,
+        session: UInt64?, locale: Locale
+    ) async -> String? {
+        guard let session else { return "The vault was locked, so this wasn't saved." }
+        let description = draft.payee.trimmingCharacters(in: .whitespaces)
+        guard !description.isEmpty else { return TransactionDraft.DraftError.payeeMissing.errorDescription }
+        guard draft.tagInput.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return "Add the tag you typed, or clear it, before saving."
         }
-
-        let dateString = CivilDate.toSave(
-            original: editingTransaction?.date, picked: date, edited: dateEdited
-        )
+        let postings: [NewPosting]
         do {
-            // Amounts go to the vault as the exact text Rust validated (N-08).
-            let postings = try postingRows.map { row in
-                NewPosting(
-                    accountId: row.accountId,
-                    amount: row.amount.isEmpty ? nil : try LdgrAmount.normalize(row.amount),
-                    commodity: row.commodity.isEmpty ? nil : row.commodity,
-                    id: row.postingId
-                )
-            }
-
-            let description = txDescription.trimmingCharacters(in: .whitespaces)
-            if let old = editingTransaction {
+            postings = try draft.postings(locale: locale)
+        } catch {
+            return error.localizedDescription
+        }
+        let date = CivilDate.toSave(original: draft.storedTransaction?.date, picked: draft.date, edited: draft.dateEdited)
+        let note = draft.note.trimmingCharacters(in: .whitespaces)
+        do {
+            if let stored = draft.storedTransaction {
                 _ = try await client.updateTransaction(
-                    id: old.id,
-                    expectedVersion: old.version,
-                    date: dateString,
-                    description: description,
-                    status: status,
-                    postings: postings,
-                    session: session
+                    id: stored.id, expectedVersion: stored.version, date: date,
+                    description: description, status: draft.status, postings: postings,
+                    note: note.isEmpty ? nil : note, tags: draft.cleanedTags, session: session
                 )
             } else {
                 _ = try await client.addTransaction(
-                    date: dateString,
-                    description: description,
-                    status: status,
-                    postings: postings,
-                    session: session
+                    date: date, description: description, status: draft.status, postings: postings,
+                    note: note.isEmpty ? nil : note, tags: draft.cleanedTags, session: session
                 )
             }
-
-            store.ledgerChanged()
-            await store.reload(client: client)
-            dismiss()
-        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
-            errorMessage = "The vault was locked, so this wasn't saved."
-        } catch LdgrClientError.conflict {
-            // Refresh so reopening the form loads the current version.
-            await store.reload(client: client)
-            errorMessage = "This transaction was changed elsewhere, so your edit wasn't saved. Close the form and open it again."
         } catch {
-            errorMessage = error.localizedDescription
+            return await message(for: error, client: client, store: store)
         }
+        store.ledgerChanged()
+        await store.reload(client: client)
+        return nil
     }
 
-    // MARK: - Prefill
-
-    private func prefillFromEditing() {
-        if postingRows.isEmpty && editingTransaction == nil {
-            // New transaction: start with 2 empty rows
-            postingRows = [PostingRow(), PostingRow()]
+    static func delete(
+        _ transaction: Transaction, client: LdgrClient, store: VaultDataStore, session: UInt64?
+    ) async -> String? {
+        guard let session else { return "The vault was locked, so nothing was deleted." }
+        do {
+            try await client.deleteTransaction(id: transaction.id, expectedVersion: transaction.version, session: session)
+        } catch {
+            return await message(for: error, client: client, store: store)
         }
-
-        guard let tx = editingTransaction else { return }
-
-        if let parsed = CivilDate.date(from: tx.date) {
-            date = parsed
-        }
-
-        txDescription = tx.description
-        status = tx.status
-
-        postingRows = tx.postings.map { p in
-            PostingRow(
-                postingId: p.id,
-                accountId: p.accountId,
-                amount: p.amount ?? "",
-                commodity: p.commodity ?? ""
-            )
-        }
+        store.ledgerChanged()
+        await store.reload(client: client)
+        return nil
     }
 
+    private static func message(for error: LdgrClientError, client: LdgrClient, store: VaultDataStore) async -> String {
+        switch error {
+        case .cancelled, .vaultLocked:
+            return "The vault was locked, so nothing was changed."
+        case .conflict:
+            // Refresh so reopening loads the current version.
+            await store.reload(client: client)
+            return "This transaction was changed elsewhere, so nothing was changed. Close it and open it again."
+        case .notFound:
+            await store.reload(client: client)
+            return "This transaction no longer exists."
+        default:
+            return error.localizedDescription
+        }
+    }
 }
 
 // MARK: - Civil Dates
@@ -264,64 +203,3 @@ enum CivilDate {
     }
 }
 
-// MARK: - Posting Row Model
-
-struct PostingRow: Identifiable {
-    let id = UUID()
-    /// The stored posting this row edits; `nil` for a new posting.
-    var postingId: String?
-    var accountId: String = ""
-    var amount: String = ""
-    var commodity: String = ""
-}
-
-// MARK: - Posting Row View
-
-private struct PostingRowView: View {
-    @Binding var row: PostingRow
-    let accounts: [Account]
-
-    var body: some View {
-        VStack(spacing: 8) {
-            // Account picker
-            Picker("Account", selection: $row.accountId) {
-                Text("Select account…").tag("")
-                ForEach(accountsByType, id: \.type) { group in
-                    Section(group.type.rawValue.capitalized) {
-                        ForEach(group.accounts) { account in
-                            Text(account.name).tag(account.id)
-                        }
-                    }
-                }
-            }
-            .pickerStyle(.menu)
-
-            HStack(spacing: 8) {
-                TextField("Amount", text: $row.amount)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .font(.body.monospacedDigit())
-                    .frame(maxWidth: .infinity)
-
-                TextField("Commodity", text: $row.commodity)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.characters)
-                    #endif
-                    .frame(width: 60)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var accountsByType: [(type: AccountKind, accounts: [Account])] {
-        let grouped = Dictionary(grouping: accounts) { $0.type }
-        let order: [AccountKind] = [.asset, .liability, .income, .expense, .equity]
-        return order.compactMap { kind in
-            guard let accts = grouped[kind], !accts.isEmpty else { return nil }
-            return (type: kind, accounts: accts.sorted { $0.name < $1.name })
-        }
-    }
-}

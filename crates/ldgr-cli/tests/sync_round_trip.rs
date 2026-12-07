@@ -166,6 +166,7 @@ async fn cli_sync_round_trips_account_and_transaction() {
                     balance_assertion_commodity: None,
                 },
             ],
+            tags: Vec::new(),
         },
         &cli_sync_context(&a).unwrap(),
     )

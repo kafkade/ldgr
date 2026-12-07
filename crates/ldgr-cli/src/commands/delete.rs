@@ -34,7 +34,7 @@ pub fn run(vault_path: &Path, id: &str, force: bool) -> Result<()> {
         }
     }
 
-    soft_delete_transaction_with_sync(&conn, id, &cli_sync_context(&conn)?)?;
+    soft_delete_transaction_with_sync(&conn, id, None, &cli_sync_context(&conn)?)?;
     eprintln!("✓ Deleted transaction: {} {}", txn.date, txn.description);
     Ok(())
 }

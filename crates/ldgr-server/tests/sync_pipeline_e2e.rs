@@ -142,6 +142,7 @@ fn seed_balanced_books(conn: &Connection, device: &str) -> (String, String, Stri
                     balance_assertion_commodity: None,
                 },
             ],
+            tags: Vec::new(),
         },
         &ctx(device, 3),
     )
@@ -416,6 +417,7 @@ fn edited_transaction_payload(
                 version: new_version,
             })
             .collect(),
+        tags: Vec::new(),
     };
     mutate(&mut p);
     p

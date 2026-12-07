@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::accounts::ListOptions;
 use super::error::StorageError;
 use super::sync::SyncContext;
+use crate::accounting::tags::{self, Tag};
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -60,6 +61,8 @@ pub struct Transaction {
     pub version: i64,
     pub deleted: bool,
     pub postings: Vec<Posting>,
+    /// Structured tags, in key order (release-alpha R-05).
+    pub tags: Vec<Tag>,
 }
 
 /// A persisted posting row.
@@ -86,6 +89,9 @@ pub struct NewTransaction {
     pub description: String,
     pub comment: Option<String>,
     pub postings: Vec<NewPosting>,
+    /// Tags to store, already validated by [`tags::normalize_tags`] (any
+    /// order; stored and read in key order).
+    pub tags: Vec<Tag>,
 }
 
 /// Input for a new posting within a transaction.
@@ -107,6 +113,8 @@ pub struct TransactionUpdate {
     pub description: String,
     pub comment: Option<String>,
     pub postings: Vec<NewPosting>,
+    /// The transaction's tags after the edit (they replace the stored ones).
+    pub tags: Vec<Tag>,
     /// Parallel to `postings`: the id of the stored posting each one edits
     /// (keeping its id, creation time and balance assertion), or `None` for a
     /// new posting. Empty means every posting is new. Only
@@ -155,6 +163,7 @@ pub fn create_transaction(
     )?;
 
     let postings = insert_postings(&db_tx, &txn_id, &input.postings, &now)?;
+    write_tags(&db_tx, &txn_id, &input.tags)?;
 
     db_tx.commit()?;
 
@@ -170,6 +179,7 @@ pub fn create_transaction(
         version: 1,
         deleted: false,
         postings,
+        tags: sorted_tags(&input.tags),
     })
 }
 
@@ -197,7 +207,12 @@ pub fn get_transaction(
     };
 
     let postings = fetch_postings(conn, &txn.id)?;
-    Ok(Some(Transaction { postings, ..txn }))
+    let tags = fetch_tags(conn, &txn.id)?;
+    Ok(Some(Transaction {
+        postings,
+        tags,
+        ..txn
+    }))
 }
 
 /// List all transactions with their postings.
@@ -218,10 +233,17 @@ pub fn list_transactions(
         .query_map([], row_to_transaction_header)?
         .collect::<Result<Vec<_>, _>>()?;
 
+    // One query for every transaction's tags, not one per transaction.
+    let mut all_tags = fetch_all_tags(conn)?;
     let mut result = Vec::with_capacity(headers.len());
     for txn in headers {
         let postings = fetch_postings(conn, &txn.id)?;
-        result.push(Transaction { postings, ..txn });
+        let tags = all_tags.remove(&txn.id).unwrap_or_default();
+        result.push(Transaction {
+            postings,
+            tags,
+            ..txn
+        });
     }
 
     Ok(result)
@@ -286,6 +308,7 @@ pub fn update_transaction(
     // Replace postings: delete old, insert new
     db_tx.execute("DELETE FROM postings WHERE transaction_id = ?1", [id])?;
     let postings = insert_postings(&db_tx, id, &update.postings, &now)?;
+    write_tags(&db_tx, id, &update.tags)?;
 
     db_tx.commit()?;
 
@@ -301,6 +324,7 @@ pub fn update_transaction(
         version: new_version,
         deleted: false,
         postings,
+        tags: sorted_tags(&update.tags),
     })
 }
 
@@ -367,6 +391,7 @@ pub fn create_transaction_with_sync_in(
     )?;
 
     let postings = insert_postings(db_tx, &txn_id, &input.postings, &now)?;
+    write_tags(db_tx, &txn_id, &input.tags)?;
 
     let payload = crate::sync::payload::to_bytes(&crate::sync::payload::TransactionPayload {
         id: txn_id.clone(),
@@ -378,6 +403,7 @@ pub fn create_transaction_with_sync_in(
         created_at: now.clone(),
         modified_at: now.clone(),
         postings: postings.iter().map(posting_to_payload).collect(),
+        tags: tags_to_payload(&input.tags),
     })
     .map_err(|e| {
         StorageError::InvalidInput(format!("failed to serialize transaction payload: {e}"))
@@ -406,6 +432,7 @@ pub fn create_transaction_with_sync_in(
         version: 1,
         deleted: false,
         postings,
+        tags: sorted_tags(&input.tags),
     })
 }
 
@@ -518,6 +545,7 @@ pub fn update_transaction_with_sync_in(
 
     db_tx.execute("DELETE FROM postings WHERE transaction_id = ?1", [id])?;
     let postings = insert_postings_retaining(db_tx, id, &update.postings, &retained, &now)?;
+    write_tags(db_tx, id, &update.tags)?;
 
     let payload = crate::sync::payload::to_bytes(&crate::sync::payload::TransactionPayload {
         id: id.to_string(),
@@ -529,6 +557,7 @@ pub fn update_transaction_with_sync_in(
         created_at: created_at.clone(),
         modified_at: now.clone(),
         postings: postings.iter().map(posting_to_payload).collect(),
+        tags: tags_to_payload(&update.tags),
     })
     .map_err(|e| {
         StorageError::InvalidInput(format!("failed to serialize transaction payload: {e}"))
@@ -557,6 +586,7 @@ pub fn update_transaction_with_sync_in(
         version: new_version,
         deleted: false,
         postings,
+        tags: sorted_tags(&update.tags),
     })
 }
 
@@ -677,18 +707,25 @@ fn resolve_stored<'a>(
 pub fn soft_delete_transaction_with_sync(
     conn: &Connection,
     id: &str,
+    expected_version: Option<i64>,
     ctx: &SyncContext,
 ) -> Result<(), StorageError> {
     let db_tx = conn.unchecked_transaction()?;
-    soft_delete_transaction_with_sync_in(&db_tx, id, ctx)?;
+    soft_delete_transaction_with_sync_in(&db_tx, id, expected_version, ctx)?;
     db_tx.commit()?;
     Ok(())
 }
 
 /// Like [`soft_delete_transaction_with_sync`], inside a transaction the caller owns and commits.
+///
+/// With `expected_version` (a versioned delete, release-alpha R-05), the
+/// transaction must still be at that version: otherwise nothing is written and
+/// the error is [`StorageError::Conflict`]. A transaction that doesn't exist
+/// or is already deleted is [`StorageError::NotFound`].
 pub fn soft_delete_transaction_with_sync_in(
     db_tx: &rusqlite::Transaction<'_>,
     id: &str,
+    expected_version: Option<i64>,
     ctx: &SyncContext,
 ) -> Result<(), StorageError> {
     // Read the current version so the delete event carries the resulting
@@ -705,22 +742,32 @@ pub fn soft_delete_transaction_with_sync_in(
             }
             other => StorageError::Database(other),
         })?;
-    let new_version = current_version + 1;
+    if expected_version.is_some_and(|expected| expected != current_version) {
+        return Err(StorageError::Conflict(format!(
+            "transaction '{id}' was modified (expected version {}, found {current_version})",
+            expected_version.unwrap_or_default()
+        )));
+    }
+    let new_version = next_version(current_version)?;
+    let version_u32 = u32::try_from(new_version)
+        .map_err(|_| StorageError::InvalidInput("transaction version overflow".into()))?;
 
-    db_tx.execute(
+    let rows = db_tx.execute(
         "UPDATE transactions SET deleted = 1, version = ?1, modified_at = ?2
-         WHERE id = ?3 AND deleted = 0",
-        rusqlite::params![new_version, now_iso8601(), id],
+         WHERE id = ?3 AND version = ?4 AND deleted = 0",
+        rusqlite::params![new_version, now_iso8601(), id, current_version],
     )?;
+    if rows != 1 {
+        return Err(StorageError::Conflict(format!(
+            "transaction '{id}' changed while it was being deleted"
+        )));
+    }
 
     let payload =
         crate::sync::payload::to_bytes(&crate::sync::payload::DeletePayload { id: id.to_string() })
             .map_err(|e| {
                 StorageError::InvalidInput(format!("failed to serialize delete payload: {e}"))
             })?;
-
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let version_u32 = new_version as u32;
 
     super::sync::record_event(
         db_tx,
@@ -797,7 +844,12 @@ pub fn list_transactions_for_account(
     let mut result = Vec::with_capacity(headers.len());
     for txn in headers {
         let postings = fetch_postings(conn, &txn.id)?;
-        result.push(Transaction { postings, ..txn });
+        let tags = fetch_tags(conn, &txn.id)?;
+        result.push(Transaction {
+            postings,
+            tags,
+            ..txn
+        });
     }
 
     Ok(result)
@@ -842,8 +894,19 @@ pub fn apply_remote_transaction(
     payload: &crate::sync::payload::TransactionPayload,
     version: i64,
 ) -> Result<bool, StorageError> {
-    // Validate the status string before touching the tables.
+    // Validate the status string and tags before touching the tables.
     let status = TransactionStatus::from_str(&payload.status)?;
+    let tags = tags::normalize_tags(
+        payload
+            .tags
+            .iter()
+            .map(|t| Tag {
+                key: t.key.clone(),
+                value: t.value.clone(),
+            })
+            .collect(),
+    )
+    .map_err(|e| StorageError::InvalidInput(format!("transaction tags: {e}")))?;
 
     if let Some(local_version) = current_transaction_version(conn, &payload.id)?
         && local_version >= version
@@ -905,6 +968,10 @@ pub fn apply_remote_transaction(
             ],
         )?;
     }
+
+    // Tags mirror the payload too; a payload without them clears them (see
+    // `TransactionPayload::tags`).
+    write_tags(conn, &payload.id, &tags)?;
 
     Ok(true)
 }
@@ -1041,6 +1108,81 @@ fn insert_postings_retaining(
     Ok(result)
 }
 
+const TAG_ENTITY: &str = "transaction";
+
+fn sorted_tags(tags: &[Tag]) -> Vec<Tag> {
+    let mut tags = tags.to_vec();
+    tags.sort();
+    tags
+}
+
+fn tags_to_payload(tags: &[Tag]) -> Vec<crate::sync::payload::TagPayload> {
+    sorted_tags(tags)
+        .into_iter()
+        .map(|t| crate::sync::payload::TagPayload {
+            key: t.key,
+            value: t.value,
+        })
+        .collect()
+}
+
+/// Replace a transaction's tags (inside the caller's SQL transaction).
+fn write_tags(conn: &Connection, transaction_id: &str, tags: &[Tag]) -> Result<(), StorageError> {
+    conn.execute(
+        "DELETE FROM tags WHERE entity_type = ?1 AND entity_id = ?2",
+        [TAG_ENTITY, transaction_id],
+    )?;
+    for tag in tags {
+        conn.execute(
+            "INSERT INTO tags (id, entity_type, entity_id, key, value) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                Uuid::now_v7().to_string(),
+                TAG_ENTITY,
+                transaction_id,
+                tag.key,
+                tag.value
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn row_to_tag(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tag> {
+    Ok(Tag {
+        key: row.get(0)?,
+        value: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+    })
+}
+
+/// A transaction's tags in key order.
+fn fetch_tags(conn: &Connection, transaction_id: &str) -> Result<Vec<Tag>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT key, value FROM tags WHERE entity_type = ?1 AND entity_id = ?2 ORDER BY key",
+    )?;
+    let tags = stmt
+        .query_map([TAG_ENTITY, transaction_id], row_to_tag)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(tags)
+}
+
+/// Every transaction's tags, by transaction id, in key order.
+fn fetch_all_tags(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<String, Vec<Tag>>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT entity_id, key, value FROM tags WHERE entity_type = ?1 ORDER BY entity_id, key",
+    )?;
+    let mut rows = stmt.query([TAG_ENTITY])?;
+    let mut all: std::collections::HashMap<String, Vec<Tag>> = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        all.entry(row.get(0)?).or_default().push(Tag {
+            key: row.get(1)?,
+            value: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        });
+    }
+    Ok(all)
+}
+
 /// Fetch all postings for a transaction, ordered by `posting_order`.
 fn fetch_postings(conn: &Connection, transaction_id: &str) -> Result<Vec<Posting>, StorageError> {
     let mut stmt = conn.prepare(
@@ -1089,6 +1231,7 @@ fn row_to_transaction_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transa
         version: row.get(8)?,
         deleted: row.get::<_, i64>(9)? != 0,
         postings: Vec::new(), // filled in by caller
+        tags: Vec::new(),     // filled in by caller
     })
 }
 
@@ -1153,6 +1296,7 @@ mod tests {
                     balance_assertion_commodity: None,
                 },
             ],
+            tags: Vec::new(),
         }
     }
 
@@ -1187,6 +1331,7 @@ mod tests {
                 description: "No postings".into(),
                 comment: None,
                 postings: vec![],
+                tags: Vec::new(),
             },
         );
         assert!(matches!(result, Err(StorageError::InvalidInput(_))));
@@ -1243,6 +1388,7 @@ mod tests {
                     balance_assertion_quantity: None,
                     balance_assertion_commodity: None,
                 }],
+                tags: Vec::new(),
             },
         )
         .unwrap();
@@ -1262,6 +1408,7 @@ mod tests {
                     balance_assertion_quantity: None,
                     balance_assertion_commodity: None,
                 }],
+                tags: Vec::new(),
             },
         )
         .unwrap();
@@ -1298,6 +1445,7 @@ mod tests {
                 }],
                 retained_posting_ids: vec![],
                 expected_version: 1,
+                tags: Vec::new(),
             },
         )
         .unwrap();
@@ -1337,6 +1485,7 @@ mod tests {
                 }],
                 retained_posting_ids: vec![],
                 expected_version: 99,
+                tags: Vec::new(),
             },
         );
         assert!(matches!(result, Err(StorageError::Conflict(_))));
@@ -1360,6 +1509,7 @@ mod tests {
                 postings: vec![],
                 retained_posting_ids: vec![],
                 expected_version: 1,
+                tags: Vec::new(),
             },
         );
         assert!(matches!(result, Err(StorageError::InvalidInput(_))));
@@ -1427,6 +1577,7 @@ mod tests {
                         balance_assertion_quantity: None,
                         balance_assertion_commodity: None,
                     }],
+                    tags: Vec::new(),
                 },
             )
             .unwrap();
@@ -1460,6 +1611,7 @@ mod tests {
                     balance_assertion_quantity: Some("1500.00".into()),
                     balance_assertion_commodity: Some("USD".into()),
                 }],
+                tags: Vec::new(),
             },
         )
         .unwrap();
@@ -1513,6 +1665,7 @@ mod tests {
                 postings,
                 retained_posting_ids,
                 expected_version: version,
+                tags: Vec::new(),
             },
             &ctx(),
         )?;
@@ -1723,5 +1876,174 @@ mod tests {
             .map(|t| t.id)
             .collect();
         assert_eq!(listed, ids);
+    }
+
+    // --- Tags and versioned delete (R-05) ---
+
+    fn tag(key: &str, value: &str) -> Tag {
+        Tag {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    fn create_synced(conn: &Connection, input: &NewTransaction) -> Transaction {
+        let db_tx = conn.unchecked_transaction().unwrap();
+        let t = create_transaction_with_sync_in(&db_tx, input, &ctx()).unwrap();
+        db_tx.commit().unwrap();
+        t
+    }
+
+    fn last_payload(conn: &Connection) -> crate::sync::payload::TransactionPayload {
+        let events = super::super::sync::pending_events(conn).unwrap();
+        crate::sync::payload::from_bytes(&events.last().unwrap().payload).unwrap()
+    }
+
+    #[test]
+    fn tags_are_stored_read_in_key_order_and_synced() {
+        let conn = setup();
+        let (checking, food) = create_test_accounts(&conn);
+        let mut input = sample_transaction(&checking, &food);
+        input.tags = vec![tag("trip", "paris"), tag("reimbursable", "")];
+        let created = create_synced(&conn, &input);
+        let expected = vec![tag("reimbursable", ""), tag("trip", "paris")];
+        assert_eq!(created.tags, expected);
+        let read = get_transaction(&conn, &created.id, &ListOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.tags, expected);
+        let listed = list_transactions(&conn, &ListOptions::default()).unwrap();
+        assert_eq!(listed[0].tags, expected);
+        let payload = last_payload(&conn);
+        assert_eq!(
+            payload
+                .tags
+                .iter()
+                .map(|t| t.key.as_str())
+                .collect::<Vec<_>>(),
+            ["reimbursable", "trip"]
+        );
+
+        // An edit replaces the tags; clearing them leaves none.
+        let db_tx = conn.unchecked_transaction().unwrap();
+        let edited = update_transaction_with_sync_in(
+            &db_tx,
+            &created.id,
+            &TransactionUpdate {
+                date: input.date.clone(),
+                status: input.status,
+                code: None,
+                description: input.description.clone(),
+                comment: None,
+                postings: input.postings.clone(),
+                tags: vec![tag("project", "alpha")],
+                retained_posting_ids: Vec::new(),
+                expected_version: 1,
+            },
+            &ctx(),
+        )
+        .unwrap();
+        db_tx.commit().unwrap();
+        assert_eq!(edited.tags, vec![tag("project", "alpha")]);
+        assert_eq!(last_payload(&conn).tags.len(), 1);
+        edit(
+            &conn,
+            &created.id,
+            2,
+            "Cleared tags",
+            vec![
+                (np(&food, Some("42.50")), None),
+                (np(&checking, None), None),
+            ],
+        )
+        .unwrap();
+        let read = get_transaction(&conn, &created.id, &ListOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.tags, Vec::new());
+        let events = super::super::sync::pending_events(&conn).unwrap();
+        let bytes = &events.last().unwrap().payload;
+        assert!(
+            !String::from_utf8_lossy(bytes).contains("\"tags\""),
+            "tag-less payloads omit the field"
+        );
+    }
+
+    #[test]
+    fn remote_apply_mirrors_tags_and_rejects_invalid_ones() {
+        let conn = setup();
+        let (checking, food) = create_test_accounts(&conn);
+        let mut input = sample_transaction(&checking, &food);
+        input.tags = vec![tag("trip", "paris")];
+        let created = create_synced(&conn, &input);
+        let mut payload = last_payload(&conn);
+
+        // Applied at a newer version, as a peer's edit would be.
+        let remote = &conn;
+        payload.tags.push(crate::sync::payload::TagPayload {
+            key: "project".into(),
+            value: "alpha".into(),
+        });
+        assert!(apply_remote_transaction(remote, &payload, 2).unwrap());
+        let read = get_transaction(remote, &created.id, &ListOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read.tags,
+            vec![tag("project", "alpha"), tag("trip", "paris")]
+        );
+
+        // A payload from an earlier build has no tags: they're cleared.
+        let legacy = serde_json::to_vec(&serde_json::json!({
+            "id": payload.id, "date": payload.date, "status": payload.status,
+            "code": payload.code, "description": payload.description,
+            "comment": payload.comment, "created_at": payload.created_at,
+            "modified_at": payload.modified_at,
+            "postings": serde_json::to_value(&payload.postings).unwrap(),
+        }))
+        .unwrap();
+        let legacy: crate::sync::payload::TransactionPayload =
+            crate::sync::payload::from_bytes(&legacy).unwrap();
+        assert_eq!(legacy.tags, Vec::new());
+        assert!(apply_remote_transaction(remote, &legacy, 3).unwrap());
+        let read = get_transaction(remote, &created.id, &ListOptions::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.tags, Vec::new());
+
+        // Invalid tags are refused before anything is written.
+        payload.tags = vec![crate::sync::payload::TagPayload {
+            key: "bad key".into(),
+            value: String::new(),
+        }];
+        assert!(apply_remote_transaction(remote, &payload, 4).is_err());
+        assert_eq!(
+            current_transaction_version(remote, &created.id).unwrap(),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn versioned_delete_refuses_a_stale_version() {
+        let conn = setup();
+        let (checking, food) = create_test_accounts(&conn);
+        let created = create_synced(&conn, &sample_transaction(&checking, &food));
+        let before = snapshot(&conn, &created.id);
+
+        let err =
+            soft_delete_transaction_with_sync(&conn, &created.id, Some(7), &ctx()).unwrap_err();
+        assert!(matches!(err, StorageError::Conflict(_)), "{err:?}");
+        let after = snapshot(&conn, &created.id);
+        assert_eq!((after.0.version, after.1), (before.0.version, before.1));
+
+        soft_delete_transaction_with_sync(&conn, &created.id, Some(1), &ctx()).unwrap();
+        assert!(
+            get_transaction(&conn, &created.id, &ListOptions::default())
+                .unwrap()
+                .is_none()
+        );
+        let err =
+            soft_delete_transaction_with_sync(&conn, &created.id, Some(2), &ctx()).unwrap_err();
+        assert!(matches!(err, StorageError::NotFound(_)), "{err:?}");
     }
 }

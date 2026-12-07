@@ -105,6 +105,7 @@ pub fn record_opening_balances_in(
         description: "Opening balances".into(),
         comment: None,
         postings,
+        tags: Vec::new(),
     };
     let ctx = next_context(db_tx)?;
     Ok(transactions::create_transaction_with_sync_in(db_tx, &input, &ctx)?.id)

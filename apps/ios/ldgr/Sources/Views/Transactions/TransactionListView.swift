@@ -1,15 +1,21 @@
 import SwiftUI
 import LdgrSwift
 
-/// Transaction list with search, filter, pull-to-refresh, swipe-to-delete, and add.
+/// Transaction list with search, filter, refresh, add, and delete with
+/// confirmation (R-05). On the Mac, selecting a transaction edits it in an
+/// inspector beside the list; on iPhone it opens the form.
 struct TransactionListView: View {
     let store: VaultDataStore
     let client: LdgrClient
+    /// The Mac inspector's state, owned by the window so an unsaved edit
+    /// survives switching sections.
+    var inspector: TransactionInspectorModel?
 
     @State private var searchText = ""
     @State private var statusFilter: TransactionKind?
     @State private var presentedForm: FormPresentation?
     @State private var errorMessage: String?
+    @State private var pendingDelete: Transaction?
 
     enum FormPresentation: Identifiable {
         case add
@@ -46,7 +52,7 @@ struct TransactionListView: View {
     }
 
     var body: some View {
-        List {
+        List(selection: selection) {
             if store.isLoading && store.transactions.isEmpty {
                 Section {
                     ProgressView("Loading…")
@@ -64,6 +70,9 @@ struct TransactionListView: View {
                 transactionSections
             }
         }
+        #if os(macOS)
+        .modifier(MacInspector(store: store, client: client, inspector: inspector))
+        #endif
         .navigationTitle("Transactions")
         .searchable(text: $searchText, prompt: "Search transactions")
         .refreshable {
@@ -74,8 +83,9 @@ struct TransactionListView: View {
                 Button {
                     presentedForm = .add
                 } label: {
-                    Image(systemName: "plus")
+                    Label("New Transaction", systemImage: "plus")
                 }
+                .accessibilityIdentifier("tx.new")
             }
             ToolbarItem(placement: .secondaryAction) {
                 filterMenu
@@ -97,11 +107,33 @@ struct TransactionListView: View {
                 )
             }
         }
-        .alert("Error", isPresented: .constant(errorMessage != nil)) {
+        .alert("Couldn't Delete", isPresented: .constant(errorMessage != nil)) {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
         }
+        .confirmationDialog(
+            "Delete this transaction?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { tx in
+            Button("Delete Transaction", role: .destructive) { deleteTransaction(tx) }
+                .accessibilityIdentifier("tx.delete.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: { tx in
+            Text("“\(tx.description)” is removed from every account. This can't be undone.")
+        }
+    }
+
+    /// The selected transaction, which the Mac inspector edits.
+    private var selection: Binding<String?> {
+        #if os(macOS)
+        if let inspector {
+            return Binding(get: { inspector.selectedId }, set: { inspector.select($0, store: store, client: client) })
+        }
+        #endif
+        return .constant(nil)
     }
 
     // MARK: - Empty States
@@ -147,12 +179,21 @@ struct TransactionListView: View {
                 ForEach(grouped[month] ?? []) { tx in
                     TransactionRow(transaction: tx, store: store)
                         .contentShape(Rectangle())
+                        #if os(iOS)
                         .onTapGesture {
                             presentedForm = .edit(tx)
                         }
+                        #endif
+                        .tag(tx.id)
+                        .accessibilityIdentifier("tx.row.\(tx.description)")
+                        .contextMenu {
+                            Button("Delete Transaction…", systemImage: "trash", role: .destructive) {
+                                pendingDelete = tx
+                            }
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                deleteTransaction(tx)
+                                pendingDelete = tx
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
@@ -195,15 +236,9 @@ struct TransactionListView: View {
     // MARK: - Actions
 
     private func deleteTransaction(_ tx: Transaction) {
-        guard let session = client.session else { return }
+        let session = client.session
         Task {
-            do {
-                try await client.deleteTransaction(id: tx.id, session: session)
-                store.ledgerChanged()
-                await store.reload(client: client)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            errorMessage = await TransactionWrites.delete(tx, client: client, store: store, session: session)
         }
     }
 
