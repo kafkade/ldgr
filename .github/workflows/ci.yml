@@ -398,7 +398,8 @@ jobs:
           for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
               "AppTests testHostUsesTemporaryVaultDirectory" \
               "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
-              "AccountsUITests testDemoAccountBalancesAndRegister"; do
+              "AccountsUITests testDemoAccountBalancesAndRegister" \
+              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete"; do
             grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
               || { echo "::error::app test $test did not pass on macOS"; exit 1; }
           done
@@ -415,7 +416,8 @@ jobs:
           for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
               "AppTests testHostUsesTemporaryVaultDirectory" \
               "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
-              "AccountsUITests testDemoAccountBalancesAndRegister"; do
+              "AccountsUITests testDemoAccountBalancesAndRegister" \
+              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete"; do
             grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
               || { echo "::error::app test $test did not pass on iOS"; exit 1; }
           done

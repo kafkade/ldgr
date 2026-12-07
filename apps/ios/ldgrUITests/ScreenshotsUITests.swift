@@ -1,0 +1,96 @@
+import XCTest
+
+/// Screenshots of the transaction screens for design review, kept as test
+/// attachments. Opt-in: run with `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export
+/// them with `xcrun xcresulttool export attachments`.
+final class ScreenshotsUITests: LdgrUITestCase {
+    private enum Look: String, CaseIterable {
+        case light, dark, large
+    }
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["LDGR_SCREENSHOTS"] == "1",
+                          "Screenshots are opt-in (LDGR_SCREENSHOTS=1)")
+    }
+
+    @MainActor
+    func testTransactionScreens() throws {
+        for look in Look.allCases {
+            try capture(look)
+        }
+    }
+
+    @MainActor
+    private func capture(_ look: Look) throws {
+        makeApp("shots", fixture: "demo")
+        app.launchEnvironment["LDGR_APPEARANCE"] = look == .dark ? "dark" : "light"
+        if look == .large {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        }
+        app.launch()
+        defer { app.terminate() }
+        try unlock(password: Self.fixturePassword)
+        try openSection("Transactions")
+        try waitFor(element("tx.row.Rent"))
+        shot("list", look)
+
+        // New transaction, From → To.
+        open(element("tx.new"))
+        try waitFor(element("tx.amount"))
+        shot("new-empty", look)
+        try type("86.42", into: "tx.amount")
+        try choose("Liabilities:Visa", in: "tx.from")
+        try choose("Expenses:Groceries", in: "tx.to")
+        try type("Trader Joe's", into: "tx.payee")
+        #if os(iOS)
+        element("tx.payee").typeText("\n")
+        try reveal(element("tx.amount"), up: true)
+        #endif
+        shot("new-fromto", look)
+
+        // Split, with one amount left to infer.
+        let split = element("tx.split")
+        try reveal(split, up: true)
+        open(split)
+        try reveal(element("tx.leg.add"))
+        open(element("tx.leg.add"))
+        try reveal(element("tx.balance"))
+        shot("new-split", look)
+        open(element("tx.cancel"))
+        let discard = dialogButton("Discard Changes")
+        if discard.waitForExistence(timeout: 5) { open(discard) }
+
+        // Editing an existing one: on the Mac in the inspector.
+        let rent = element("tx.row.Rent")
+        try waitFor(rent)
+        open(rent)
+        try reveal(element("tx.note"))
+        try type("December", into: "tx.note")
+        try type("home: flat", into: "tx.tag.add")
+        element("tx.tag.add").typeText("\n")
+        try waitFor(element("tx.tag.home"))
+        shot("edit-notes", look)
+        #if os(iOS)
+        try reveal(element("tx.amount"), up: true)
+        #endif
+        shot("edit", look)
+    }
+
+    private func shot(_ name: String, _ look: Look) {
+        #if os(iOS)
+        let platform = "iphone"
+        #else
+        let platform = "mac"
+        #endif
+        // The app's window only: a Mac screen shows other apps too.
+        #if os(iOS)
+        let image = app.screenshot()
+        #else
+        let image = app.windows.firstMatch.screenshot()
+        #endif
+        let attachment = XCTAttachment(screenshot: image)
+        attachment.name = "\(platform)-\(look.rawValue)-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

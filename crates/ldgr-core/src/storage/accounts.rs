@@ -1055,6 +1055,7 @@ mod tests {
                     balance_assertion_commodity: None,
                 },
             ],
+            tags: Vec::new(),
         };
         let tx = conn.unchecked_transaction().unwrap();
         let c = ctx(&tx);

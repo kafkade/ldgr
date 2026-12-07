@@ -15,6 +15,8 @@ struct MacRootView: View {
     @State private var syncManager = SyncManager()
     @State private var selection: Section? = .dashboard
     @State private var showNewTransaction = false
+    /// The transaction inspector's edit survives switching sections.
+    @State private var transactionInspector = TransactionInspectorModel()
     @State private var showSettings = false
     @State private var showImporter = false
     @State private var infoMessage: String?
@@ -135,7 +137,7 @@ struct MacRootView: View {
         case .dashboard:
             DashboardView(store: store, client: client, appState: appState)
         case .transactions:
-            TransactionListView(store: store, client: client)
+            TransactionListView(store: store, client: client, inspector: transactionInspector)
         case .accounts:
             AccountListView(store: store, client: client)
         case .investments:

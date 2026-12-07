@@ -37,6 +37,17 @@ class LdgrUITestCase: XCTestCase {
         app.descendants(matching: .any)[identifier].firstMatch
     }
 
+    /// A button in a dialog or sheet, by title. On a Mac with a Touch Bar
+    /// (hosted CI runners have one) the dialog's buttons are mirrored there,
+    /// and those copies can't be clicked, so only the windows are searched.
+    func dialogButton(_ title: String) -> XCUIElement {
+        #if os(macOS)
+        app.windows.buttons[title].firstMatch
+        #else
+        app.buttons[title].firstMatch
+        #endif
+    }
+
     /// Static text is exposed as `label` on iOS and as `value` on macOS.
     func text(_ text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text))
@@ -93,6 +104,13 @@ class LdgrUITestCase: XCTestCase {
         _ element: XCUIElement, up: Bool = false,
         file: StaticString = #filePath, line: UInt = #line
     ) throws {
+        scroll(to: element, up: up)
+        try waitFor(element, timeout: 5, file: file, line: line)
+    }
+
+    /// Scroll one way until `element` is on screen; whether it is.
+    @discardableResult
+    func scroll(to element: XCUIElement, up: Bool) -> Bool {
         for _ in 0..<8 where !(element.exists && element.isHittable) {
             #if os(iOS)
             if up { app.swipeDown() } else { app.swipeUp() }
@@ -100,7 +118,7 @@ class LdgrUITestCase: XCTestCase {
             app.windows.firstMatch.scroll(byDeltaX: 0, deltaY: up ? 400 : -400)
             #endif
         }
-        try waitFor(element, timeout: 5, file: file, line: line)
+        return element.exists && element.isHittable
     }
 
     func open(_ element: XCUIElement) {
@@ -127,6 +145,27 @@ class LdgrUITestCase: XCTestCase {
         }
     }
 
+    /// Pick `option` in the menu `identifier`.
+    @MainActor
+    func choose(_ option: String, in identifier: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let picker = element(identifier)
+        // The form may have scrolled past it either way.
+        if !scroll(to: picker, up: false) { scroll(to: picker, up: true) }
+        try waitFor(picker, timeout: 5, file: file, line: line)
+        #if os(iOS)
+        let item = app.buttons[option].firstMatch
+        #else
+        let item = app.menuItems[option].firstMatch
+        #endif
+        // A click while the form is still settling can leave the menu shut.
+        for _ in 0..<3 {
+            open(picker)
+            if item.waitForExistence(timeout: 5) { break }
+        }
+        try waitFor(item, timeout: 1, file: file, line: line)
+        open(item)
+    }
+
     /// Focus a field and type into it. A field under the keyboard isn't
     /// hittable yet; tapping it scrolls it into view. A screen that's still
     /// settling can drop the first tap's focus, so focus (only) is retried.
@@ -146,10 +185,25 @@ class LdgrUITestCase: XCTestCase {
         // Keys typed before the keyboard is up are lost.
         try waitFor(app.keyboards.firstMatch, file: file, line: line)
         #endif
+        let before = field.elementType == .secureTextField ? "" : shownText(field)
         field.typeText(text)
+        // A slow runner can drop keys. In a text field, type what's missing
+        // once and fail if it's still wrong.
+        if field.elementType != .secureTextField {
+            let expected = before + text
+            let typed = shownText(field)
+            if typed != expected, expected.hasPrefix(typed) {
+                field.typeText(String(expected.dropFirst(typed.count)))
+            }
+            let final = shownText(field)
+            if final != expected {
+                throw failure("Typed \"\(text)\" into \(identifier), it shows \"\(final)\"",
+                              file: file, line: line)
+            }
+            return
+        }
         // A secure field's value is one bullet per character: retype once if
         // keys were dropped, and fail with the count if they still are.
-        guard field.elementType == .secureTextField else { return }
         if typedCount(field) != text.count {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typedCount(field)))
             field.typeText(text)
@@ -159,6 +213,12 @@ class LdgrUITestCase: XCTestCase {
             throw failure("Typed \(text.count) characters into \(identifier), it has \(typed)",
                           file: file, line: line)
         }
+    }
+
+    /// A text field's text (empty while it shows its placeholder).
+    private func shownText(_ field: XCUIElement) -> String {
+        guard let value = field.value as? String, value != field.placeholderValue else { return "" }
+        return value
     }
 
     private func typedCount(_ field: XCUIElement) -> Int {
@@ -240,7 +300,12 @@ class LdgrUITestCase: XCTestCase {
         tree.name = "Accessibility tree"
         tree.lifetime = .keepAlways
         add(tree)
+        // The app's window only: a Mac screen shows other apps too.
+        #if os(iOS)
         let shot = XCTAttachment(screenshot: app.screenshot())
+        #else
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        #endif
         shot.lifetime = .keepAlways
         add(shot)
         print(app.debugDescription)

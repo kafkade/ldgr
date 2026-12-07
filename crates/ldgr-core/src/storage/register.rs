@@ -544,6 +544,7 @@ mod tests {
                         balance_assertion_commodity: None,
                     })
                     .collect(),
+                tags: Vec::new(),
             },
         )
         .unwrap()

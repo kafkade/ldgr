@@ -189,6 +189,10 @@ fn real_device_a(dir: &std::path::Path) -> (LdgrVault, String) {
                     commodity: Some("USD".to_string()),
                 },
             ],
+            ldgr_ffi::FfiTransactionNotes {
+                note: None,
+                tags: vec![],
+            },
         )
         .expect("add transaction");
 
@@ -481,8 +485,8 @@ async fn ffi_real_batch_conflict_surfaces_through_transport() {
 
     // Divergent edit to the SAME entity on both devices: each deletes T while
     // the other's delete is still in flight.
-    a.delete_transaction(txn_id.clone()).unwrap();
-    b.delete_transaction(txn_id.clone()).unwrap();
+    a.delete_transaction(txn_id.clone(), 1).unwrap();
+    b.delete_transaction(txn_id.clone(), 1).unwrap();
 
     // A composes + pushes its divergent delete; B pulls it over the transport.
     let a_del = a

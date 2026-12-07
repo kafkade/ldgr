@@ -108,6 +108,174 @@ pub fn display(q: Decimal, decimal_places: u32) -> String {
     format!("{int}.{frac:0<width$}", width = places as usize)
 }
 
+/// How the locale an amount was typed in writes numbers (release-alpha R-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocaleSeparators {
+    pub decimal: char,
+    /// `None` when the locale doesn't group digits.
+    pub grouping: Option<char>,
+    /// Digits in the group next to the decimal separator (3 in most locales).
+    pub primary_group: u8,
+    /// Digits in each group before that one; 0 means the same as
+    /// `primary_group` (2 in Indian locales: `12,34,567`).
+    pub secondary_group: u8,
+}
+
+/// Why a locale-formatted amount was rejected. Messages show the expected
+/// format with the locale's separators, never the value typed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LocalizedAmountError {
+    /// The separators can't be told apart (equal, or a digit or sign).
+    #[error("the decimal and grouping separators can't be told apart")]
+    Separators,
+    /// Characters other than digits, one decimal separator, grouping
+    /// separators in the whole-number part and a leading minus; or digit
+    /// groups that don't follow the locale's grouping, which could mean the
+    /// other separator was intended.
+    #[error("not an amount in this format: {example}")]
+    Format { example: String },
+    /// Well formed but not representable exactly.
+    #[error(transparent)]
+    Quantity(#[from] QuantityError),
+}
+
+fn is_space_separator(c: char) -> bool {
+    matches!(c, ' ' | '\u{00A0}' | '\u{202F}')
+}
+
+impl LocaleSeparators {
+    /// `-1,234.56` written with these separators.
+    pub fn example(self) -> String {
+        match self.grouping {
+            Some(g) if self.primary_group > 0 => {
+                let last = "234567890"
+                    .get(..usize::from(self.primary_group))
+                    .unwrap_or("234");
+                format!("-1{g}{last}{}56", self.decimal)
+            }
+            _ => format!("-1234{}56", self.decimal),
+        }
+    }
+
+    fn secondary(self) -> usize {
+        usize::from(if self.secondary_group == 0 {
+            self.primary_group
+        } else {
+            self.secondary_group
+        })
+    }
+
+    fn is_grouping(self, c: char) -> bool {
+        match self.grouping {
+            // A space-like separator accepts all of them; typing a narrow
+            // no-break space is impractical.
+            Some(g) if is_space_separator(g) => is_space_separator(c),
+            // Swiss grouping is `’`; the ASCII apostrophe is what keyboards type.
+            Some('\u{2019}') => c == '\u{2019}' || c == '\'',
+            Some(g) => c == g,
+            None => false,
+        }
+    }
+}
+
+/// Parse an amount typed in a locale's format into canonical text (see
+/// [`normalize`]): `1.234,56` with `,` as the decimal separator gives
+/// `1234.56`. Strict, so a misread is never stored: only ASCII digits (other
+/// scripts' digits are rejected), at most one decimal separator, a leading `-`
+/// or `−`, and grouping separators only in the whole-number part, in the
+/// locale's group sizes (`1,234,567`, or `12,34,567` in Indian locales).
+/// Grouping is optional (`1234` is fine); `12,5` with `,` for grouping is
+/// rejected rather than read as 125.
+///
+/// # Errors
+///
+/// [`LocalizedAmountError`] for ambiguous separators, a malformed amount or one
+/// that can't be stored exactly.
+pub fn normalize_localized(
+    text: &str,
+    separators: LocaleSeparators,
+) -> Result<String, LocalizedAmountError> {
+    let LocaleSeparators {
+        decimal,
+        grouping,
+        primary_group,
+        ..
+    } = separators;
+    let bad_separator = |c: char| {
+        c.is_ascii_digit()
+            || c == '-'
+            || c == '\u{2212}'
+            || c.is_whitespace() && c != ' ' && !is_space_separator(c)
+    };
+    if bad_separator(decimal)
+        || is_space_separator(decimal)
+        || grouping.is_some_and(|g| {
+            g == decimal
+                || bad_separator(g)
+                || separators.is_grouping(decimal)
+                || primary_group == 0
+        })
+    {
+        return Err(LocalizedAmountError::Separators);
+    }
+    let format = || LocalizedAmountError::Format {
+        example: separators.example(),
+    };
+
+    let trimmed = text.trim_matches(|c: char| c.is_whitespace());
+    let (negative, unsigned) = match trimmed.strip_prefix(['-', '\u{2212}']) {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
+    let (int, frac) = match unsigned.split_once(decimal) {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (unsigned, None),
+    };
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if frac.is_some_and(|f| !all_digits(f)) {
+        return Err(format());
+    }
+
+    let groups: Vec<&str> = int.split(|c| separators.is_grouping(c)).collect();
+    if !groups.iter().all(|g| all_digits(g)) {
+        return Err(format());
+    }
+    if let [first, middle @ .., last] = groups.as_slice() {
+        // Every group left of the last is a secondary group, the leading one
+        // possibly short (`1,23,456`, `12,345`, never `123,456`, in Indian
+        // locales).
+        let (primary, secondary) = (usize::from(primary_group), separators.secondary());
+        if last.len() != primary
+            || middle.iter().any(|g| g.len() != secondary)
+            || first.len() > secondary
+        {
+            return Err(format());
+        }
+    }
+
+    let mut canonical = String::with_capacity(trimmed.len());
+    if negative {
+        canonical.push('-');
+    }
+    canonical.extend(groups);
+    if let Some(frac) = frac {
+        canonical.push('.');
+        canonical.push_str(frac);
+    }
+    Ok(normalize(&canonical)?)
+}
+
+/// Canonical amount text written with a locale's decimal separator, for
+/// editing (no grouping, so it parses back unchanged).
+///
+/// # Errors
+///
+/// As [`parse_exact`], if `canonical` isn't canonical amount text.
+pub fn localize(canonical: &str, decimal: char) -> Result<String, QuantityError> {
+    let text = normalize(canonical)?;
+    Ok(text.replacen('.', &decimal.to_string(), 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +395,120 @@ mod tests {
             "7922816251426433759354395033.00"
         );
         assert_eq!(display(d("1"), 40), format!("1.{}", "0".repeat(28)));
+    }
+
+    fn locale(
+        decimal: char,
+        grouping: Option<char>,
+        primary: u8,
+        secondary: u8,
+    ) -> LocaleSeparators {
+        LocaleSeparators {
+            decimal,
+            grouping,
+            primary_group: primary,
+            secondary_group: secondary,
+        }
+    }
+
+    #[test]
+    fn localized_amounts_follow_the_locale() {
+        let us = locale('.', Some(','), 3, 0);
+        let de = locale(',', Some('.'), 3, 0);
+        let fr = locale(',', Some('\u{202F}'), 3, 0);
+        let ch = locale('.', Some('\u{2019}'), 3, 0);
+        let india = locale('.', Some(','), 3, 2);
+        let arabic = locale('\u{066B}', Some('\u{066C}'), 3, 0);
+        for (sep, text, canonical) in [
+            (us, "1,234.56", "1234.56"),
+            (us, "1234.56", "1234.56"),
+            (us, "-1,234,567", "-1234567"),
+            (us, " \u{2212}12.50 ", "-12.50"),
+            (us, "0.125", "0.125"),
+            (de, "1.234,56", "1234.56"),
+            (de, "12,50", "12.50"),
+            (de, "1234", "1234"),
+            (fr, "1 234,5", "1234.5"),
+            (fr, "1\u{00A0}234\u{202F}567,25", "1234567.25"),
+            (ch, "1'234.50", "1234.50"),
+            (ch, "1\u{2019}234.50", "1234.50"),
+            (india, "12,34,567.89", "1234567.89"),
+            (india, "1,234", "1234"),
+            (india, "12,345", "12345"),
+            (arabic, "1\u{066C}234\u{066B}5", "1234.5"),
+        ] {
+            assert_eq!(normalize_localized(text, sep).unwrap(), canonical, "{text}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_foreign_amounts_are_rejected() {
+        let us = locale('.', Some(','), 3, 0);
+        let de = locale(',', Some('.'), 3, 0);
+        let india = locale('.', Some(','), 3, 2);
+        for (sep, text) in [
+            (us, "12,5"),       // a decimal comma typed in a US locale
+            (us, "1,23,456"),   // Indian grouping in a US locale
+            (india, "123,456"), // US grouping in an Indian locale
+            (us, "1,2345"),
+            (us, "1,234,56"),
+            (us, ",5"),
+            (us, "12."),
+            (us, "1.2.3"),
+            (us, "1,234.5,6"),
+            (us, "+12"),
+            (us, "1e3"),
+            (us, "١٢٣"),   // other scripts' digits
+            (us, "1 234"), // spaces aren't this locale's grouping
+            (us, "--1"),
+            (us, ""),
+            (de, "12.50"), // a decimal point typed in a German locale
+            (de, "1.234.5"),
+            (india, "123,45,678"),
+            (india, "1,2,345"),
+        ] {
+            let err = normalize_localized(text, sep).unwrap_err();
+            assert!(
+                matches!(err, LocalizedAmountError::Format { .. }),
+                "{text}: {err:?}"
+            );
+        }
+        let err = normalize_localized("12,5", us).unwrap_err().to_string();
+        assert_eq!(err, "not an amount in this format: -1,234.56");
+        assert_eq!(locale(',', None, 3, 0).example(), "-1234,56");
+    }
+
+    #[test]
+    fn unusable_separators_are_rejected() {
+        for sep in [
+            locale('.', Some('.'), 3, 0),
+            locale('1', Some(','), 3, 0),
+            locale('.', Some('-'), 3, 0),
+            locale(' ', None, 3, 0),
+            locale('.', Some(','), 0, 0),
+        ] {
+            assert_eq!(
+                normalize_localized("1", sep),
+                Err(LocalizedAmountError::Separators)
+            );
+        }
+    }
+
+    #[test]
+    fn localized_amounts_stay_exact() {
+        let us = locale('.', Some(','), 3, 0);
+        assert_eq!(
+            normalize_localized("0.1234567890123456789012345678", us).unwrap(),
+            "0.1234567890123456789012345678"
+        );
+        assert!(matches!(
+            normalize_localized(&format!("0.{}", "1".repeat(29)), us),
+            Err(LocalizedAmountError::Quantity(
+                QuantityError::TooManyDecimalPlaces
+            ))
+        ));
+        assert_eq!(localize("-1234.50", ',').unwrap(), "-1234,50");
+        assert_eq!(localize("7", ',').unwrap(), "7");
+        assert!(localize("1,5", '.').is_err());
     }
 }

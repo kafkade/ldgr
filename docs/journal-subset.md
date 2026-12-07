@@ -93,6 +93,14 @@ single-commodity assertions are supported.
 - **Tags**: `key:value` pairs inside comments. The key is everything before the
   first colon; the value is everything after (trimmed). Multiple tags are
   separated by commas.
+- **Transaction note and tags on import**: a transaction comment becomes a
+  note plus structured tags when that loses nothing: every tag name is letters,
+  digits, `_` and `-` (at most 64 characters, values at most 256, at most 32
+  tags, no repeated name), the remaining text is a valid note (at most 1,000
+  characters, no `;` or line breaks, no part that reads as a tag), and no
+  comma-separated part is empty. Tag order and the spacing around commas and
+  colons are normalized. Any other comment is kept exactly as written, as the
+  note, with no tags. Posting comments are not imported.
 
 ### Account Declarations
 

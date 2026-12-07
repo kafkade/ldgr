@@ -286,6 +286,86 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertEqual(pending, eventIds.count, "nothing was acknowledged")
     }
 
+    /// R-05: notes and tags round trip, edits keep or replace them, and a
+    /// delete only removes the version that was read.
+    func testNotesTagsAndVersionedDelete() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cash = try await client.addAccount(name: "Assets:Cash", type: .asset)
+        let food = try await client.addAccount(name: "Expenses:Food", type: .expense)
+        let postings = [NewPosting(accountId: food, amount: "4.50"), NewPosting(accountId: cash)]
+        let id = try await client.addTransaction(
+            date: "2024-01-01", description: "Shop", postings: postings,
+            note: "weekly shop", tags: [TransactionTag(key: "trip", value: "paris"), TransactionTag(key: "receipt")]
+        )
+        let read = { () async throws -> Transaction in
+            let found = try await client.transaction(id: id)
+            return try XCTUnwrap(found)
+        }
+        var t = try await read()
+        XCTAssertEqual(t.note, "weekly shop")
+        XCTAssertEqual(t.tags, [TransactionTag(key: "receipt"), TransactionTag(key: "trip", value: "paris")])
+
+        // The plain edit keeps the note and tags.
+        _ = try await client.updateTransaction(
+            id: id, expectedVersion: 1, date: "2024-01-01", description: "Shop 2", postings: postings
+        )
+        t = try await read()
+        XCTAssertEqual(t.tags.count, 2)
+        XCTAssertEqual(t.note, "weekly shop")
+        // The notes edit replaces them.
+        _ = try await client.updateTransaction(
+            id: id, expectedVersion: 2, date: "2024-01-01", description: "Shop 2", postings: postings,
+            note: nil, tags: [TransactionTag(key: "project", value: "alpha")]
+        )
+        t = try await read()
+        XCTAssertNil(t.note)
+        XCTAssertEqual(t.tags, [TransactionTag(key: "project", value: "alpha")])
+
+        do {
+            try await client.deleteTransaction(id: id, expectedVersion: 2)
+            XCTFail("a stale delete must not remove the transaction")
+        } catch {
+            guard case .conflict = error else { return XCTFail("\(error)") }
+        }
+        try await client.deleteTransaction(id: id, expectedVersion: 3)
+        let gone = try await client.transaction(id: id)
+        XCTAssertNil(gone)
+    }
+
+    /// R-05: amounts typed in the user's locale are parsed exactly in Rust;
+    /// anything ambiguous is rejected, never guessed.
+    func testLocalizedAmountsAndPostingsCheck() throws {
+        let cases: [(String, String, String)] = [
+            ("en_US", "1,234.56", "1234.56"),
+            ("de_DE", "1.234,56", "1234.56"),
+            ("de_DE", "12,50", "12.50"),
+            ("fr_FR", "1\u{202F}234,5", "1234.5"),
+            ("en_IN", "12,34,567.89", "1234567.89"),
+        ]
+        for (id, text, canonical) in cases {
+            XCTAssertEqual(try LdgrAmount.normalize(text, locale: Locale(identifier: id)), canonical, id)
+        }
+        for (id, text) in [("en_US", "12,5"), ("de_DE", "12.50"), ("en_US", "1,23,456")] {
+            XCTAssertThrowsError(try LdgrAmount.normalize(text, locale: Locale(identifier: id)), "\(id) \(text)")
+        }
+        XCTAssertEqual(LdgrAmount.localized("-1234.50", locale: Locale(identifier: "de_DE")), "-1234,50")
+
+        let check = try LdgrPostings.check([
+            NewPosting(accountId: "a", amount: "86.42", commodity: "USD"),
+            NewPosting(accountId: "b"),
+        ])
+        XCTAssertTrue(check.balanced)
+        XCTAssertEqual(check.postings[1], .init(amount: "-86.42", commodity: "USD", inferred: true))
+        let off = try LdgrPostings.check([
+            NewPosting(accountId: "a", amount: "86.42", commodity: "USD"),
+            NewPosting(accountId: "b", amount: "-80", commodity: "USD"),
+        ])
+        XCTAssertFalse(off.balanced)
+        XCTAssertEqual(off.residuals, [CommodityAmount(amount: "6.42", commodity: "USD")])
+        XCTAssertNotNil(off.problem)
+    }
+
     func testUpdateTransactionEditsInPlace() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }

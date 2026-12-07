@@ -37,6 +37,9 @@ struct LdgrApp: App {
                 }
             }
             .animation(.easeInOut(duration: 0.15), value: showPrivacyOverlay)
+            #if DEBUG
+            .preferredColorScheme(UITestHooks.colorScheme)
+            #endif
             .task {
                 await startOnce()
             }

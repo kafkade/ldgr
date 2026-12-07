@@ -5,6 +5,15 @@ namespace ldgr {
     [Throws=LdgrError]
     string format_amount(string amount, u32 decimal_places);
 
+    [Throws=LdgrError]
+    string normalize_localized_amount(string amount, FfiNumberFormat format);
+
+    [Throws=LdgrError]
+    string localize_amount(string amount, string decimal_separator);
+
+    [Throws=LdgrError]
+    FfiPostingsCheck check_postings(sequence<FfiNewPosting> postings);
+
     FfiPassphraseCheck check_passphrase(string password, string vault_name);
 };
 
@@ -81,6 +90,36 @@ dictionary FfiPosting {
     string? commodity;
 };
 
+dictionary FfiNumberFormat {
+    string decimal_separator;
+    string? grouping_separator;
+    u8 primary_group;
+    u8 secondary_group;
+};
+
+dictionary FfiTag {
+    string key;
+    string value;
+};
+
+dictionary FfiTransactionNotes {
+    string? note;
+    sequence<FfiTag> tags;
+};
+
+dictionary FfiCheckedPosting {
+    string? amount;
+    string commodity;
+    boolean inferred;
+};
+
+dictionary FfiPostingsCheck {
+    boolean balanced;
+    sequence<FfiCheckedPosting> postings;
+    sequence<FfiAmount> residuals;
+    string? problem;
+};
+
 dictionary FfiTransaction {
     string id;
     u64 version;
@@ -88,6 +127,8 @@ dictionary FfiTransaction {
     string description;
     string status;
     sequence<FfiPosting> postings;
+    string? note;
+    sequence<FfiTag> tags;
 };
 
 dictionary FfiAmount {
@@ -308,10 +349,10 @@ interface LdgrVault {
     string add_opening_balances(string date, sequence<FfiOpeningBalance> balances, string? equity_account);
 
     [Throws=LdgrError]
-    string add_transaction(string date, string description, string status, sequence<FfiNewPosting> postings);
+    string add_transaction(string date, string description, string status, sequence<FfiNewPosting> postings, FfiTransactionNotes notes);
 
     [Throws=LdgrError]
-    u64 update_transaction(string id, u64 expected_version, string date, string description, string status, sequence<FfiNewPosting> postings);
+    u64 update_transaction(string id, u64 expected_version, string date, string description, string status, sequence<FfiNewPosting> postings, FfiTransactionNotes? notes);
 
     [Throws=LdgrError]
     FfiTransaction? get_transaction(string id);
@@ -326,7 +367,7 @@ interface LdgrVault {
     FfiImportSummary import_journal(string source);
 
     [Throws=LdgrError]
-    void delete_transaction(string id);
+    void delete_transaction(string id, u64 expected_version);
 
     [Throws=LdgrError]
     sequence<FfiBalanceEntry> balance(string? account_filter, string? begin_date, string? end_date);

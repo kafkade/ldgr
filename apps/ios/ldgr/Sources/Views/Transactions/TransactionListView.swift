@@ -1,15 +1,21 @@
 import SwiftUI
 import LdgrSwift
 
-/// Transaction list with search, filter, pull-to-refresh, swipe-to-delete, and add.
+/// Transaction list with search, filter, refresh, add, and delete with
+/// confirmation (R-05). On the Mac, selecting a transaction edits it in an
+/// inspector beside the list; on iPhone it opens the form.
 struct TransactionListView: View {
     let store: VaultDataStore
     let client: LdgrClient
+    /// The Mac inspector's state, owned by the window so an unsaved edit
+    /// survives switching sections.
+    var inspector: TransactionInspectorModel?
 
     @State private var searchText = ""
     @State private var statusFilter: TransactionKind?
     @State private var presentedForm: FormPresentation?
     @State private var errorMessage: String?
+    @State private var pendingDelete: Transaction?
 
     enum FormPresentation: Identifiable {
         case add
@@ -46,7 +52,7 @@ struct TransactionListView: View {
     }
 
     var body: some View {
-        List {
+        List(selection: selection) {
             if store.isLoading && store.transactions.isEmpty {
                 Section {
                     ProgressView("Loading…")
@@ -64,6 +70,11 @@ struct TransactionListView: View {
                 transactionSections
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color("LedgerGround"))
+        #if os(macOS)
+        .modifier(MacInspector(store: store, client: client, inspector: inspector))
+        #endif
         .navigationTitle("Transactions")
         .searchable(text: $searchText, prompt: "Search transactions")
         .refreshable {
@@ -74,8 +85,9 @@ struct TransactionListView: View {
                 Button {
                     presentedForm = .add
                 } label: {
-                    Image(systemName: "plus")
+                    Label("New Transaction", systemImage: "plus")
                 }
+                .accessibilityIdentifier("tx.new")
             }
             ToolbarItem(placement: .secondaryAction) {
                 filterMenu
@@ -97,11 +109,33 @@ struct TransactionListView: View {
                 )
             }
         }
-        .alert("Error", isPresented: .constant(errorMessage != nil)) {
+        .alert("Couldn't Delete", isPresented: .constant(errorMessage != nil)) {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
         }
+        .confirmationDialog(
+            "Delete this transaction?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { tx in
+            Button("Delete Transaction", role: .destructive) { deleteTransaction(tx) }
+                .accessibilityIdentifier("tx.delete.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: { tx in
+            Text("“\(tx.description)” is removed from every account. This can't be undone.")
+        }
+    }
+
+    /// The selected transaction, which the Mac inspector edits.
+    private var selection: Binding<String?> {
+        #if os(macOS)
+        if let inspector {
+            return Binding(get: { inspector.selectedId }, set: { inspector.select($0, store: store, client: client) })
+        }
+        #endif
+        return .constant(nil)
     }
 
     // MARK: - Empty States
@@ -145,14 +179,23 @@ struct TransactionListView: View {
         return ForEach(sortedKeys, id: \.self) { month in
             Section(formatMonthHeader(month)) {
                 ForEach(grouped[month] ?? []) { tx in
-                    TransactionRow(transaction: tx, store: store)
+                    TransactionListRow(transaction: tx, store: store)
                         .contentShape(Rectangle())
+                        #if os(iOS)
                         .onTapGesture {
                             presentedForm = .edit(tx)
                         }
+                        #endif
+                        .tag(tx.id)
+                        .accessibilityIdentifier("tx.row.\(tx.description)")
+                        .contextMenu {
+                            Button("Delete Transaction…", systemImage: "trash", role: .destructive) {
+                                pendingDelete = tx
+                            }
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                deleteTransaction(tx)
+                                pendingDelete = tx
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
@@ -195,15 +238,9 @@ struct TransactionListView: View {
     // MARK: - Actions
 
     private func deleteTransaction(_ tx: Transaction) {
-        guard let session = client.session else { return }
+        let session = client.session
         Task {
-            do {
-                try await client.deleteTransaction(id: tx.id, session: session)
-                store.ledgerChanged()
-                await store.reload(client: client)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            errorMessage = await TransactionWrites.delete(tx, client: client, store: store, session: session)
         }
     }
 
@@ -229,3 +266,113 @@ struct TransactionListView: View {
         return yearMonth
     }
 }
+
+/// A transaction in the list: payee, then the date and where the money went
+/// ("Dec 5 · Groceries ← Visa"), and the amount moved.
+struct TransactionListRow: View {
+    let transaction: Transaction
+    let store: VaultDataStore
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // At accessibility sizes the amount goes under the text rather than
+        // squeezing it.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(transaction.description)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    if transaction.status == .pending {
+                        Text("Pending")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color("LedgerMuted"))
+                    }
+                }
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(Color("LedgerMuted"))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            }
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            if let amount = summary.amount {
+                Text(amount)
+                    .font(.body.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Color("LedgerInk"))
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let date = CivilDate.date(from: transaction.date) {
+            parts.append(date.formatted(.dateTime.month(.abbreviated).day()))
+        } else {
+            parts.append(transaction.date)
+        }
+        parts.append(summary.route)
+        return parts.joined(separator: " · ")
+    }
+
+    /// Where it went and how much: for two postings, "To ← From" and the
+    /// amount moved; otherwise the number of postings.
+    private var summary: (route: String, amount: String?) {
+        Self.summary(
+            transaction.postings, precisions: store.displayPrecisions,
+            name: { store.account(byId: $0)?.name ?? $0 },
+            kind: { store.account(byId: $0)?.type }
+        )
+    }
+
+    /// The route and the amount moved, signed by direction: `+` when money
+    /// comes into your assets and liabilities from income, expenses or
+    /// equity, `−` when it leaves them, unsigned between two of your own
+    /// accounts.
+    static func summary(
+        _ postings: [Posting], precisions: DisplayPrecisions,
+        name: (String) -> String, kind: (String) -> AccountKind?
+    ) -> (route: String, amount: String?) {
+        func leaf(_ accountId: String) -> String {
+            let full = name(accountId)
+            return full.split(separator: ":").last.map(String.init) ?? full
+        }
+        guard postings.count == 2 else {
+            return ("\(postings.count) postings", nil)
+        }
+        let neutral = (postings.map { leaf($0.accountId) }.joined(separator: " · "), nil as String?)
+        // One transfer: two accounts whose amounts Rust resolves to a nonzero
+        // amount and its opposite in one commodity (as the form's From → To).
+        guard postings[0].accountId != postings[1].accountId,
+              let check = try? LdgrPostings.check(postings.map {
+                  NewPosting(accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity)
+              }),
+              check.balanced,
+              let first = check.postings[0].amount, let second = check.postings[1].amount,
+              check.postings[0].commodity == check.postings[1].commodity,
+              first.contains(where: { $0.isNumber && $0 != "0" })
+        else { return neutral }
+        let to = first.hasPrefix("-") ? 1 : 0
+        let from = 1 - to
+        let route = "\(leaf(postings[to].accountId)) \u{2190} \(leaf(postings[from].accountId))"
+        let magnitude = to == 0 ? first : second
+        let commodity = check.postings[0].commodity
+        let ownAccount: Set<AccountKind> = [.asset, .liability]
+        let fromOwn = kind(postings[from].accountId).map(ownAccount.contains) ?? false
+        let toOwn = kind(postings[to].accountId).map(ownAccount.contains) ?? false
+        let sign = switch (fromOwn, toOwn) {
+        case (false, true): "+"
+        case (true, false): "\u{2212}"
+        default: ""
+        }
+        let shown = sign + precisions.number(magnitude, commodity: commodity)
+        return (route, commodity.isEmpty ? shown : "\(shown) \(commodity)")
+    }
+
+}
+

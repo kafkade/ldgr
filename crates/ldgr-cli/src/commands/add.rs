@@ -56,6 +56,7 @@ pub fn run_noninteractive(
             description: description.to_string(),
             comment: None,
             postings,
+            tags: Vec::new(),
         },
         &cli_sync_context(&conn)?,
     )?;
@@ -154,6 +155,7 @@ pub fn run_interactive(vault_path: &Path) -> Result<()> {
             description: description.clone(),
             comment: None,
             postings,
+            tags: Vec::new(),
         },
         &cli_sync_context(&conn)?,
     )?;

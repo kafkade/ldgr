@@ -124,6 +124,7 @@ pub fn run(vault_path: &Path, csv_path: &str, profile_name: Option<&str>) -> Res
                         balance_assertion_commodity: None,
                     },
                 ],
+                tags: Vec::new(),
             },
             &cli_sync_context(&conn)?,
         )?;

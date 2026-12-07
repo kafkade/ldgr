@@ -159,6 +159,22 @@ public struct Transaction: Sendable, Identifiable {
     public let description: String
     public let status: TransactionKind
     public let postings: [Posting]
+    /// The note, if any.
+    public let note: String?
+    /// Tags in key order.
+    public let tags: [TransactionTag]
+}
+
+/// A transaction tag (R-05): a name of letters, digits, `_` and `-`, and a
+/// value that may be empty. Rust checks both when the transaction is written.
+public struct TransactionTag: Sendable, Hashable {
+    public var key: String
+    public var value: String
+
+    public init(key: String, value: String = "") {
+        self.key = key
+        self.value = value
+    }
 }
 
 /// A posting within a transaction.
@@ -505,6 +521,78 @@ public enum LdgrAmount {
     /// stored amount is unchanged. `nil` if `amount` isn't exact decimal text.
     public static func display(_ amount: String, decimalPlaces: UInt32) -> String? {
         try? formatAmount(amount: amount, decimalPlaces: decimalPlaces)
+    }
+
+    /// Normalize an amount typed in `locale`'s format (`1.234,56` in German)
+    /// to the canonical exact text the vault stores. Parsed in Rust, strictly:
+    /// anything that could be misread (`12,5` in English) is rejected, with
+    /// the expected format in the message, never guessed or rounded.
+    public static func normalize(_ text: String, locale: Locale) throws(LdgrClientError) -> String {
+        try bridged { try normalizeLocalizedAmount(amount: text, format: numberFormat(locale)) }
+    }
+
+    /// Canonical amount text written with `locale`'s decimal separator, for
+    /// editing (no grouping). `nil` if `amount` isn't canonical amount text.
+    public static func localized(_ amount: String, locale: Locale) -> String? {
+        try? localizeAmount(amount: amount, decimalSeparator: numberFormat(locale).decimalSeparator)
+    }
+
+    /// How `locale` writes numbers, from the platform's number formatter.
+    static func numberFormat(_ locale: Locale) -> FfiNumberFormat {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        let grouping = formatter.usesGroupingSeparator ? formatter.groupingSeparator : nil
+        return FfiNumberFormat(
+            decimalSeparator: formatter.decimalSeparator ?? ".",
+            groupingSeparator: grouping.flatMap { $0.isEmpty ? nil : $0 },
+            primaryGroup: UInt8(clamping: formatter.groupingSize),
+            secondaryGroup: UInt8(clamping: formatter.secondaryGroupingSize)
+        )
+    }
+}
+
+/// Whether postings balance, checked by the same Rust rules a save uses
+/// (R-05): see ``LdgrPostings/check(_:)``.
+public struct PostingsCheck: Sendable, Equatable {
+    public struct Resolved: Sendable, Equatable {
+        /// Exact amount text; `nil` when it can't be resolved.
+        public let amount: String?
+        public let commodity: String
+        /// The amount was left out and is inferred from the others.
+        public let inferred: Bool
+
+        public init(amount: String?, commodity: String, inferred: Bool) {
+            self.amount = amount
+            self.commodity = commodity
+            self.inferred = inferred
+        }
+    }
+
+    /// The postings can be saved as they are.
+    public let balanced: Bool
+    /// One per posting, in order.
+    public let postings: [Resolved]
+    /// Per commodity, how far the postings are from balancing.
+    public let residuals: [CommodityAmount]
+    /// Why they can't be saved, in words (never with amounts).
+    public let problem: String?
+}
+
+/// Checks on postings that need no vault.
+public enum LdgrPostings {
+    /// Resolve and total postings the way a save does. Amounts must be
+    /// canonical text (see ``LdgrAmount/normalize(_:locale:)``).
+    public static func check(_ postings: [NewPosting]) throws(LdgrClientError) -> PostingsCheck {
+        let ffi = try bridged { try checkPostings(postings: LdgrClient.ffiPostings(postings)) }
+        return PostingsCheck(
+            balanced: ffi.balanced,
+            postings: ffi.postings.map {
+                .init(amount: $0.amount, commodity: $0.commodity, inferred: $0.inferred)
+            },
+            residuals: ffi.residuals.map { CommodityAmount(amount: $0.amount, commodity: $0.commodity) },
+            problem: ffi.problem
+        )
     }
 }
 
@@ -987,6 +1075,8 @@ public actor LdgrClient {
         description: String,
         status: TransactionKind = .unmarked,
         postings: [NewPosting],
+        note: String? = nil,
+        tags: [TransactionTag] = [],
         session: UInt64? = nil
     ) async throws(LdgrClientError) -> String {
         try await submit(session: session) {
@@ -994,14 +1084,16 @@ public actor LdgrClient {
                 date: date,
                 description: description,
                 status: status.rawValue,
-                postings: Self.ffiPostings(postings)
+                postings: Self.ffiPostings(postings),
+                notes: Self.ffiNotes(note: note, tags: tags)
             )
         }
     }
 
-    /// Edit transaction `id` in place: it keeps its id, and its version moves
-    /// on from `expectedVersion` (the ``Transaction/version`` you read).
-    /// Returns the new version.
+    /// Edit transaction `id` in place: it keeps its id, note and tags, and its
+    /// version moves on from `expectedVersion` (the ``Transaction/version``
+    /// you read). Returns the new version. To change the note or tags, use
+    /// ``updateTransaction(id:expectedVersion:date:description:status:postings:note:tags:session:)``.
     ///
     /// - Throws: ``LdgrClientError/conflict(_:)`` when the transaction changed
     ///   since it was read (nothing is written; reload and retry),
@@ -1022,9 +1114,44 @@ public actor LdgrClient {
                 date: date,
                 description: description,
                 status: status.rawValue,
-                postings: Self.ffiPostings(postings)
+                postings: Self.ffiPostings(postings),
+                notes: nil
             )
         }
+    }
+
+    /// Edit transaction `id` in place, replacing its note and tags (an empty
+    /// note and no tags clear them). Otherwise as
+    /// ``updateTransaction(id:expectedVersion:date:description:status:postings:session:)``.
+    ///
+    /// - Throws: ``LdgrClientError/invalidInput(_:)`` for a tag that isn't
+    ///   valid or a note with a part that would read as a tag in hledger.
+    public nonisolated func updateTransaction(
+        id: String,
+        expectedVersion: UInt64,
+        date: String,
+        description: String,
+        status: TransactionKind = .unmarked,
+        postings: [NewPosting],
+        note: String?,
+        tags: [TransactionTag],
+        session: UInt64? = nil
+    ) async throws(LdgrClientError) -> UInt64 {
+        try await submit(session: session) {
+            try $0.updateTransaction(
+                id: id,
+                expectedVersion: expectedVersion,
+                date: date,
+                description: description,
+                status: status.rawValue,
+                postings: Self.ffiPostings(postings),
+                notes: Self.ffiNotes(note: note, tags: tags)
+            )
+        }
+    }
+
+    static func ffiNotes(note: String?, tags: [TransactionTag]) -> FfiTransactionNotes {
+        FfiTransactionNotes(note: note, tags: tags.map { FfiTag(key: $0.key, value: $0.value) })
     }
 
     /// One transaction, or `nil` if it doesn't exist or was deleted.
@@ -1078,9 +1205,18 @@ public actor LdgrClient {
         try await submit(Self.transactions)
     }
 
-    /// Soft-delete a transaction.
-    public nonisolated func deleteTransaction(id: String, session: UInt64? = nil) async throws(LdgrClientError) {
-        try await submit(session: session) { try $0.deleteTransaction(id: id) }
+    /// Delete transaction `id` if it's still at `expectedVersion` (the
+    /// ``Transaction/version`` you read).
+    ///
+    /// - Throws: ``LdgrClientError/conflict(_:)`` when it changed since it was
+    ///   read (nothing is deleted), ``LdgrClientError/notFound(_:)`` when it's
+    ///   already gone.
+    public nonisolated func deleteTransaction(
+        id: String, expectedVersion: UInt64, session: UInt64? = nil
+    ) async throws(LdgrClientError) {
+        try await submit(session: session) {
+            try $0.deleteTransaction(id: id, expectedVersion: expectedVersion)
+        }
     }
 
     /// Compute account balances. Totals are exact; a total that can't be
@@ -1119,7 +1255,7 @@ public actor LdgrClient {
         }
     }
 
-    private static func ffiPostings(_ postings: [NewPosting]) -> [FfiNewPosting] {
+    static func ffiPostings(_ postings: [NewPosting]) -> [FfiNewPosting] {
         postings.map {
             FfiNewPosting(id: $0.id, accountId: $0.accountId, amount: $0.amount, commodity: $0.commodity)
         }
@@ -1150,7 +1286,9 @@ public actor LdgrClient {
             status: TransactionKind(rawValue: ffi.status) ?? .unmarked,
             postings: ffi.postings.map { p in
                 Posting(id: p.id, accountId: p.accountId, amount: p.amount, commodity: p.commodity)
-            }
+            },
+            note: ffi.note,
+            tags: ffi.tags.map { TransactionTag(key: $0.key, value: $0.value) }
         )
     }
 

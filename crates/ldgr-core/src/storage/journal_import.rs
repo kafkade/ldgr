@@ -85,13 +85,25 @@ pub fn import_journal_in(
             });
         }
 
+        // The comment becomes a note and structured tags when nothing is lost
+        // (release-alpha R-05); otherwise it's kept whole as the note.
+        let (comment, tags) = match txn
+            .comment
+            .as_deref()
+            .map(crate::accounting::tags::split_comment)
+        {
+            Some(Some((note, tags))) => (note, tags),
+            Some(None) => (txn.comment.clone(), Vec::new()),
+            None => (None, Vec::new()),
+        };
         let input = NewTransaction {
             date: txn.date.clone(),
             status: to_storage_status(txn.status),
             code: txn.code.clone(),
             description: txn.description.clone(),
-            comment: txn.comment.clone(),
+            comment,
             postings,
+            tags,
         };
         let ctx = next_context(conn)?;
         transactions::create_transaction_with_sync_in(conn, &input, &ctx)?;
@@ -273,5 +285,69 @@ mod tests {
         let summary = import_journal(&conn, &journal).unwrap();
         assert_eq!(summary.accounts_created, 1);
         assert_eq!(summary.transactions_imported, 0);
+    }
+
+    #[test]
+    fn comments_become_a_note_and_tags_only_when_nothing_is_lost() {
+        use crate::accounting::tags::Tag;
+        use crate::storage::accounts::ListOptions;
+        use crate::storage::transactions;
+
+        let conn = test_conn();
+        let journal = parse_journal(
+            "2024-01-01 Shop  ; weekly shop, trip: paris, reimbursable:\n    Expenses:Food    $4.50\n    Assets:Checking\n\n\
+             2024-01-02 Lossy  ; a:1, a:2\n    Expenses:Food    $1.00\n    Assets:Checking\n",
+        )
+        .unwrap();
+        import_journal(&conn, &journal).unwrap();
+        let txns = transactions::list_transactions(&conn, &ListOptions::default()).unwrap();
+        let shop = txns.iter().find(|t| t.description == "Shop").unwrap();
+        assert_eq!(shop.comment.as_deref(), Some("weekly shop"));
+        assert_eq!(
+            shop.tags,
+            vec![
+                Tag {
+                    key: "reimbursable".into(),
+                    value: String::new()
+                },
+                Tag {
+                    key: "trip".into(),
+                    value: "paris".into()
+                },
+            ]
+        );
+        // A repeated key can't be stored as tags without losing one: the
+        // comment is kept whole.
+        let lossy = txns.iter().find(|t| t.description == "Lossy").unwrap();
+        assert_eq!(lossy.comment.as_deref(), Some("a:1, a:2"));
+        assert_eq!(lossy.tags, Vec::new());
+    }
+
+    #[test]
+    fn a_composed_comment_renders_and_reimports_to_the_same_note_and_tags() {
+        use crate::accounting::tags::{Tag, compose_comment, split_comment};
+        use crate::export::hledger::to_hledger;
+
+        let tags = vec![
+            Tag {
+                key: "project".into(),
+                value: "alpha".into(),
+            },
+            Tag {
+                key: "trip".into(),
+                value: "paris".into(),
+            },
+        ];
+        let mut journal =
+            parse_journal("2024-01-01 Shop\n    Expenses:Food    $4.50\n    Assets:Checking\n")
+                .unwrap();
+        journal.transactions[0].comment = compose_comment(Some("milk, eggs"), &tags);
+        let rendered = to_hledger(&journal.transactions);
+        let reparsed = parse_journal(&rendered).unwrap();
+        let comment = reparsed.transactions[0].comment.as_deref().unwrap();
+        assert_eq!(
+            split_comment(comment),
+            Some((Some("milk, eggs".into()), tags))
+        );
     }
 }

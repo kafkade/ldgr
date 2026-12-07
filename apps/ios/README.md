@@ -96,6 +96,7 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | ---- | ------ |
 | `LDGR_DATA_DIR=<name>` | The vault lives in `<name>` inside the app's temporary directory; only a bare folder name is accepted. |
 | `LDGR_FIXTURE=demo` | On first launch, creates that vault with the fixture password and imports the demo journal (`UITestHooks.demoJournal`, expected balances in its comment), then leaves it locked. |
+| `LDGR_APPEARANCE=light\|dark` | Forces the colour scheme, for screenshots. |
 
 `LdgrUITestCase.makeApp` sets both, turns device unlock off and pins auto-lock so a run
 never depends on earlier ones. Its helpers hide the platform differences (tap or click, tab
@@ -106,8 +107,24 @@ named `screen.element` (`setup.password`, `recovery.key`, `unlock.submit`,
 `sidebar.accounts`, `account.Assets:Bank:Checking`, `register.balance`).
 
 Covered so far: vault creation with the recovery key typed back, relaunch and password
-unlock (J1), and the demo ledger's account balances and a register (J2, J4). Biometrics,
+unlock (J1), the demo ledger's account balances and a register (J2, J4), and adding a
+transaction From → To, a note and tag, the Mac inspector's unsaved-change prompt and a
+confirmed delete (J3). Biometrics,
 Keychain custody and CloudKit need provisioned builds (#385) and stay out of these tests.
+
+#### Screenshots for design review
+
+`ScreenshotsUITests` captures the transaction screens in light, dark and large text
+(Dynamic Type applies on iOS only) as test attachments. It is skipped unless asked for:
+
+```sh
+TEST_RUNNER_LDGR_SCREENSHOTS=1 xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+  -destination "id=$SIM_UDID" -only-testing:ldgrUITests/ScreenshotsUITests \
+  -resultBundlePath /tmp/shots.xcresult CODE_SIGNING_ALLOWED=NO
+xcrun xcresulttool export attachments --path /tmp/shots.xcresult --output-path /tmp/shots
+```
+
+On the Mac, screenshots (these and the failure ones) capture the app's window only.
 
 ### App icon and accent colour
 
@@ -159,8 +176,12 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 | `Sources/Views/HomeView.swift` | Legacy single-screen view (superseded by tab views) |
 | `Sources/Views/MainTabView.swift` | Adaptive tab bar (iPhone) / sidebar (iPad) navigation |
 | `Sources/Views/Dashboard/DashboardView.swift` | Net worth, recent transactions, quick stats |
-| `Sources/Views/Transactions/TransactionListView.swift` | Searchable/filterable transaction list |
-| `Sources/Views/Transactions/TransactionFormView.swift` | Add/correct transaction form |
+| `Sources/Views/Transactions/TransactionListView.swift` | Searchable/filterable transaction list; delete with confirmation |
+| `Sources/Views/Transactions/TransactionFormView.swift` | Add/edit sheet and the shared versioned save/delete |
+| `Sources/Views/Transactions/TransactionEditor.swift` | From → To or split postings, balance line, note and tags |
+| `Sources/Views/Transactions/TransactionDraft.swift` | Form state: locale amounts, keeps untouched postings as stored |
+| `Sources/Views/Transactions/TransactionInspector.swift` | Mac inspector editing beside the list |
+| `Sources/Views/Transactions/LedgerTextField.swift` | Text field with corrections, predictions and substitutions off (N-03) |
 | `Sources/Views/Accounts/AccountListView.swift` | Accounts grouped by type with balances |
 | `Sources/Views/Accounts/AccountRegisterView.swift` | Transaction register for a single account |
 | `Sources/Views/Investments/InvestmentsView.swift` | Portfolio holdings and allocation chart |

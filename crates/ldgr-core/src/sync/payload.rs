@@ -63,6 +63,20 @@ pub struct TransactionPayload {
     pub created_at: String,
     pub modified_at: String,
     pub postings: Vec<PostingPayload>,
+    /// The transaction's tags in key order (release-alpha R-05). Omitted when
+    /// empty, so a tag-less payload is byte-for-byte what earlier builds wrote,
+    /// and a payload without the field reads as no tags. An earlier build that
+    /// edits a tagged transaction drops its tags, so sync with tags needs every
+    /// peer on a tags-aware build (the ADR-013 schema gate, #376).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagPayload>,
+}
+
+/// One transaction tag in a [`TransactionPayload`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagPayload {
+    pub key: String,
+    pub value: String,
 }
 
 /// Full state of a goal definition, carried by `Create`/`Update` goal events.
@@ -209,6 +223,7 @@ mod tests {
                 created_at: "2024-01-15T00:00:00Z".into(),
                 version: 1,
             }],
+            tags: Vec::new(),
         };
         let bytes = to_bytes(&p).unwrap();
         let restored: TransactionPayload = from_bytes(&bytes).unwrap();

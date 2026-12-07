@@ -1,0 +1,206 @@
+import XCTest
+import LdgrSwift
+@testable import ldgr
+
+/// R-05: the transaction form's draft and writes.
+final class TransactionDraftTests: XCTestCase {
+    private let us = Locale(identifier: "en_US")
+    private let de = Locale(identifier: "de_DE")
+
+    @MainActor
+    private func vault(_ journal: String) async throws -> (LdgrClient, URL, [Transaction]) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let client = try LdgrClient(path: directory.path)
+        _ = try await client.createVault(password: AppTests.password, name: "Drafts")
+        _ = try await client.importJournal(source: journal)
+        return (client, directory, try await client.listTransactions())
+    }
+
+    private static let journal = """
+    2024-03-01 Groceries
+        Expenses:Food  12.50 USD
+        Assets:Bank:Checking
+
+    2024-03-02 Dinner split
+        Expenses:Food  30 USD
+        Liabilities:Card  -20 USD
+        Assets:Bank:Checking
+
+    2024-03-03 Exchange
+        Assets:Bank:Checking  100 EUR
+        Assets:Bank:Savings  -110 USD
+
+    2024-03-04 Reclass
+        Expenses:Food  5 USD
+        Expenses:Food  -5 USD
+
+    2024-03-05 Savings
+        Assets:Bank:Savings  50 USD
+        Assets:Bank:Checking
+
+    """
+
+    /// Two postings of one commodity open as From → To; anything else as
+    /// postings. An untouched simple draft sends its postings as stored, so
+    /// an inferred amount stays inferred.
+    @MainActor
+    func testClassifiesAndKeepsUntouchedPostings() async throws {
+        let (client, directory, txs) = try await vault(Self.journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let groceries = try XCTUnwrap(txs.first { $0.description == "Groceries" })
+
+        let draft = TransactionDraft(transaction: groceries, locale: us)
+        XCTAssertEqual(draft.mode, .simple)
+        XCTAssertEqual(draft.amountText, "12.50")
+        XCTAssertEqual(draft.commodity, "USD")
+        XCTAssertEqual(draft.legs[draft.toIndex].accountId, groceries.postings[0].accountId)
+        XCTAssertFalse(draft.hasChanges)
+        let postings = try draft.postings(locale: us)
+        XCTAssertEqual(postings.map(\.amount), groceries.postings.map(\.amount))
+        XCTAssertNil(postings[1].amount)
+        XCTAssertEqual(postings.map(\.id), groceries.postings.map(\.id))
+
+        // A pending tag is an unsaved change.
+        var typing = draft
+        typing.tagInput = "trip"
+        XCTAssertTrue(typing.hasChanges)
+
+        for name in ["Dinner split", "Exchange", "Reclass"] {
+            let tx = try XCTUnwrap(txs.first { $0.description == name })
+            XCTAssertEqual(TransactionDraft(transaction: tx, locale: us).mode, .split, name)
+        }
+
+        // Both postings to one account: a note-only edit keeps them as stored.
+        let reclass = try XCTUnwrap(txs.first { $0.description == "Reclass" })
+        var note = TransactionDraft(transaction: reclass, locale: us)
+        note.note = "moved"
+        XCTAssertEqual(try note.postings(locale: us).map(\.amount), reclass.postings.map(\.amount))
+    }
+
+    /// The list shows "To ← From" and one amount only for a transfer of one
+    /// amount in one commodity; anything else names the accounts.
+    @MainActor
+    func testListRowSummary() async throws {
+        let (client, directory, txs) = try await vault(Self.journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let accounts = try await client.listAccounts()
+        let name = { (id: String) in accounts.first { $0.id == id }?.name ?? id }
+        func summary(_ description: String) throws -> (route: String, amount: String?) {
+            let tx = try XCTUnwrap(txs.first { $0.description == description })
+            return TransactionListRow.summary(
+                tx.postings, precisions: DisplayPrecisions(), name: name,
+                kind: { id in accounts.first { $0.id == id }?.type }
+            )
+        }
+        let groceries = try summary("Groceries")
+        XCTAssertEqual(groceries.route, "Food \u{2190} Checking")
+        // Spending leaves your accounts.
+        XCTAssertEqual(groceries.amount, "\u{2212}12.50 USD")
+        // Between two of your own accounts: no sign.
+        let savings = try summary("Savings")
+        XCTAssertEqual(savings.route, "Savings \u{2190} Checking")
+        XCTAssertEqual(savings.amount, "50 USD")
+        let exchange = try summary("Exchange")
+        XCTAssertEqual(exchange.route, "Checking · Savings")
+        XCTAssertNil(exchange.amount)
+        XCTAssertEqual(try summary("Dinner split").route, "3 postings")
+        // Both postings to one account isn't a transfer.
+        let reclass = try summary("Reclass")
+        XCTAssertEqual(reclass.route, "Food · Food")
+        XCTAssertNil(reclass.amount)
+    }
+
+    /// An edited amount is parsed in the user's locale and written to both
+    /// legs explicitly, To positive and From negative.
+    @MainActor
+    func testEditedAmountIsLocalizedAndExplicit() async throws {
+        let (client, directory, txs) = try await vault(Self.journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let groceries = try XCTUnwrap(txs.first { $0.description == "Groceries" })
+
+        var draft = TransactionDraft(transaction: groceries, locale: de)
+        XCTAssertEqual(draft.amountText, "12,50")
+        draft.amountText = "1.234,5"
+        draft.amountEdited = true
+        XCTAssertTrue(draft.hasChanges)
+        let postings = try draft.postings(locale: de)
+        XCTAssertEqual(postings[draft.toIndex].amount, "1234.5")
+        XCTAssertEqual(postings[draft.fromIndex].amount, "-1234.5")
+        XCTAssertEqual(postings.map(\.commodity), ["USD", "USD"])
+
+        draft.amountText = "12,5"
+        XCTAssertThrowsError(try draft.postings(locale: us)) { error in
+            guard case .amount = error as? TransactionDraft.DraftError else {
+                return XCTFail("unexpected \(error)")
+            }
+        }
+    }
+
+    /// New drafts check accounts and the amount's sign; splitting carries the
+    /// entry over as opposite legs.
+    func testNewDraftValidationAndSplit() throws {
+        var draft = TransactionDraft()
+        XCTAssertFalse(draft.hasChanges)
+        XCTAssertThrowsError(try draft.postings(locale: us)) {
+            XCTAssertEqual($0 as? TransactionDraft.DraftError, .accountMissing)
+        }
+        draft.legs[0].accountId = "a"
+        draft.legs[1].accountId = "a"
+        XCTAssertThrowsError(try draft.postings(locale: us)) {
+            XCTAssertEqual($0 as? TransactionDraft.DraftError, .sameAccount)
+        }
+        draft.legs[1].accountId = "b"
+        XCTAssertThrowsError(try draft.postings(locale: us)) {
+            XCTAssertEqual($0 as? TransactionDraft.DraftError, .amountMissing)
+        }
+        for text in ["-5", "0", "0.00"] {
+            draft.amountText = text
+            XCTAssertThrowsError(try draft.postings(locale: us), text) {
+                XCTAssertEqual($0 as? TransactionDraft.DraftError, .amountNotPositive)
+            }
+        }
+
+        draft.amountText = "42"
+        draft.commodity = "EUR"
+        draft.split(locale: us)
+        XCTAssertEqual(draft.mode, .split)
+        XCTAssertEqual(draft.legs[draft.toIndex].amountText, "42")
+        XCTAssertEqual(draft.legs[draft.fromIndex].amountText, "\u{2212}42")
+        XCTAssertEqual(try draft.postings(locale: us).map(\.amount), ["42", "-42"])
+    }
+
+    /// Saving writes the note and tags; a delete against an old version is
+    /// refused, and one against the current version removes it.
+    @MainActor
+    func testSaveAndVersionedDelete() async throws {
+        let (client, directory, txs) = try await vault(Self.journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let store = VaultDataStore()
+        await store.reload(client: client)
+        let groceries = try XCTUnwrap(txs.first { $0.description == "Groceries" })
+
+        var draft = TransactionDraft(transaction: groceries, locale: us)
+        draft.note = "weekly shop"
+        // A tag typed but not added stops the save rather than being dropped.
+        draft.tagInput = "trip: lisbon"
+        let refused = await TransactionWrites.save(draft, client: client, store: store, session: client.session, locale: us)
+        XCTAssertNotNil(refused)
+        XCTAssertNil(store.transactions.first { $0.id == groceries.id }?.note)
+        draft.tagInput = ""
+        draft.tags = [TransactionTag(key: "trip", value: "lisbon")]
+        let saved = await TransactionWrites.save(draft, client: client, store: store, session: client.session, locale: us)
+        XCTAssertNil(saved)
+        let updated = try XCTUnwrap(store.transactions.first { $0.id == groceries.id })
+        XCTAssertEqual(updated.note, "weekly shop")
+        XCTAssertEqual(updated.tags, [TransactionTag(key: "trip", value: "lisbon")])
+        XCTAssertEqual(updated.postings.map(\.amount), groceries.postings.map(\.amount))
+
+        let stale = await TransactionWrites.delete(groceries, client: client, store: store, session: client.session)
+        XCTAssertNotNil(stale)
+        XCTAssertNotNil(store.transactions.first { $0.id == groceries.id })
+
+        let deleted = await TransactionWrites.delete(updated, client: client, store: store, session: client.session)
+        XCTAssertNil(deleted)
+        XCTAssertNil(store.transactions.first { $0.id == groceries.id })
+    }
+}

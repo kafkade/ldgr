@@ -708,6 +708,7 @@ mod tests {
                     balance_assertion_commodity: None,
                 },
             ],
+            tags: Vec::new(),
         };
 
         let txn = create_transaction_with_sync(&conn, &input, &ctx).unwrap();
@@ -778,6 +779,7 @@ mod tests {
                         balance_assertion_commodity: None,
                     },
                 ],
+                tags: Vec::new(),
             },
         )
         .unwrap();
@@ -787,7 +789,7 @@ mod tests {
             lamport_clock: 4,
         };
 
-        soft_delete_transaction_with_sync(&conn, &txn.id, &ctx).unwrap();
+        soft_delete_transaction_with_sync(&conn, &txn.id, None, &ctx).unwrap();
 
         let events = pending_events(&conn).unwrap();
         assert_eq!(events.len(), 1);
@@ -854,6 +856,7 @@ mod tests {
                         balance_assertion_commodity: None,
                     },
                 ],
+                tags: Vec::new(),
             },
             &SyncContext {
                 device_id: "dev-test".into(),
@@ -880,6 +883,7 @@ mod tests {
                 }],
                 retained_posting_ids: vec![],
                 expected_version: txn.version,
+                tags: Vec::new(),
             },
             &SyncContext {
                 device_id: "dev-test".into(),
@@ -973,6 +977,7 @@ mod tests {
                         balance_assertion_commodity: None,
                     },
                 ],
+                tags: Vec::new(),
             },
             &SyncContext {
                 device_id: "dev-test".into(),
@@ -1000,6 +1005,7 @@ mod tests {
                 }],
                 retained_posting_ids: vec![],
                 expected_version: txn.version + 99,
+                tags: Vec::new(),
             },
             &SyncContext {
                 device_id: "dev-test".into(),
