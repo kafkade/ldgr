@@ -59,7 +59,7 @@ rust_decimal = { version = "1", features = ["serde-with-str"] }
 # unkeyed opens are behaviorally unaffected either way.
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 uuid = { version = "1", features = ["v7", "serde"] }
 zxcvbn = { version = "=3.1.2", default-features = false }
 unicode-normalization = "0.1.26"
