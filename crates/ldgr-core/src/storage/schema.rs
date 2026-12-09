@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use super::error::StorageError;
 
 /// Current schema version (incremented with each migration).
-pub const CURRENT_VERSION: u32 = 8;
+pub const CURRENT_VERSION: u32 = 9;
 
 /// Initialize the database schema, running any pending migrations.
 ///
@@ -84,6 +84,7 @@ fn run_migration(conn: &Connection, version: u32) -> Result<(), StorageError> {
         6 => migrate_v6(conn),
         7 => migrate_v7(conn),
         8 => migrate_v8(conn),
+        9 => migrate_v9(conn),
         _ => Err(StorageError::Database(rusqlite::Error::QueryReturnedNoRows)),
     }
 }
@@ -387,6 +388,43 @@ fn migrate_v8(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Migration v9: statement imports (R-07, R-08). Saved CSV column mappings
+/// (`import_profiles`, the mapping as JSON) and payee → account rules
+/// (`import_rules`), both versioned, soft-deleted, synced vault entities.
+/// Account references are soft (no foreign key), as for goals.
+fn migrate_v9(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(
+        "
+        CREATE TABLE import_profiles (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            account_id TEXT,
+            commodity TEXT,
+            mapping TEXT NOT NULL,
+            header TEXT,
+            created_at TEXT NOT NULL,
+            modified_at TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            deleted INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE import_rules (
+            id TEXT PRIMARY KEY,
+            pattern TEXT NOT NULL,
+            match_type TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            modified_at TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1,
+            deleted INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX idx_transactions_code ON transactions(code) WHERE code IS NOT NULL;
+        ",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +465,8 @@ mod tests {
             "budgets",
             "commodities",
             "goals",
+            "import_profiles",
+            "import_rules",
             "postings",
             "prices",
             "schema_version",

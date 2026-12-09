@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use comfy_table::{Table, presets::UTF8_FULL_CONDENSED};
 use uuid::Uuid;
 
-use ldgr_core::import::rules::{ImportRule, MatchType, test_rules};
+use ldgr_core::import::rules::{ImportRule, MatchType, find_rule};
 
 use crate::session;
 
@@ -26,17 +26,13 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
 
     let mut table = Table::new();
     table.load_style(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Priority", "Pattern", "Match", "Account"]);
+    table.set_header(vec!["Pattern", "Match", "Account"]);
 
-    let mut sorted = rules;
-    sorted.sort_by_key(|r| std::cmp::Reverse(r.priority));
-
-    for rule in &sorted {
+    for rule in &rules {
         table.add_row(vec![
-            &rule.priority.to_string(),
             &rule.pattern,
             match_type_str(rule.match_type),
-            &rule.target_account,
+            &rule.account_id,
         ]);
     }
     println!("{table}");
@@ -44,13 +40,7 @@ pub fn run_list(vault_path: &Path) -> Result<()> {
 }
 
 /// Add a new rule.
-pub fn run_add(
-    vault_path: &Path,
-    pattern: &str,
-    account: &str,
-    match_type: &str,
-    priority: i64,
-) -> Result<()> {
+pub fn run_add(vault_path: &Path, pattern: &str, account: &str, match_type: &str) -> Result<()> {
     let vault_dir = session::resolve_vault_dir(Some(vault_path));
     let mut rules = load_rules(&vault_dir)?;
 
@@ -58,17 +48,16 @@ pub fn run_add(
 
     let rule = ImportRule {
         id: Uuid::now_v7().to_string(),
-        priority,
         pattern: pattern.to_string(),
         match_type: mt,
-        target_account: account.to_string(),
+        account_id: account.to_string(),
     };
 
     eprintln!(
         "✓ Rule added: '{}' ({}) → {}",
         rule.pattern,
         match_type_str(rule.match_type),
-        rule.target_account
+        rule.account_id
     );
 
     rules.push(rule);
@@ -98,13 +87,13 @@ pub fn run_test(vault_path: &Path, description: &str) -> Result<()> {
     let vault_dir = session::resolve_vault_dir(Some(vault_path));
     let rules = load_rules(&vault_dir)?;
 
-    match test_rules(description, &rules) {
+    match find_rule(description, &rules) {
         Some(rule) => {
             eprintln!(
                 "Match: '{}' ({}) → {}",
                 rule.pattern,
                 match_type_str(rule.match_type),
-                rule.target_account
+                rule.account_id
             );
         }
         None => {

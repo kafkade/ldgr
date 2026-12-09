@@ -14,6 +14,10 @@ pub enum EntityType {
     Goal,
     /// A commodity definition (display precision and name; R-11).
     Commodity,
+    /// A saved CSV column mapping for statement imports (R-07).
+    ImportProfile,
+    /// A payee → account import rule (R-08).
+    ImportRule,
 }
 
 impl EntityType {
@@ -25,6 +29,8 @@ impl EntityType {
             Self::Budget => "budget",
             Self::Goal => "goal",
             Self::Commodity => "commodity",
+            Self::ImportProfile => "import_profile",
+            Self::ImportRule => "import_rule",
         }
     }
 
@@ -38,6 +44,8 @@ impl EntityType {
             "budget" => Some(Self::Budget),
             "goal" => Some(Self::Goal),
             "commodity" => Some(Self::Commodity),
+            "import_profile" => Some(Self::ImportProfile),
+            "import_rule" => Some(Self::ImportRule),
             _ => None,
         }
     }

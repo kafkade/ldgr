@@ -28,7 +28,7 @@ use crate::crypto::{CryptoError, VaultKey};
 use crate::storage::budgets;
 use crate::storage::error::StorageError;
 use crate::storage::sync as sync_store;
-use crate::storage::{accounts, commodities, prices, transactions};
+use crate::storage::{accounts, commodities, import_profiles, import_rules, prices, transactions};
 
 #[cfg(feature = "goals")]
 use crate::storage::goals;
@@ -508,11 +508,50 @@ fn apply_remote_payload(
                 Ok(prices::apply_remote_price_delete(conn, &p.id, version)?)
             }
         },
+        EntityType::ImportProfile | EntityType::ImportRule => {
+            apply_import_payload(conn, entity_type, operation, payload, version)
+        }
         // Any entity whose feature is disabled at compile time — fail closed so
         // we never silently drop financial data. Unreachable when every entity
         // feature is enabled (e.g. `--features full`), reachable otherwise.
         #[allow(unreachable_patterns)]
         other => Err(PipelineError::UnsupportedEntity(other.as_str().to_string())),
+    }
+}
+
+/// [`apply_remote_payload`] for statement-import entities (R-07, R-08).
+fn apply_import_payload(
+    conn: &Connection,
+    entity_type: EntityType,
+    operation: Operation,
+    payload: &[u8],
+    version: i64,
+) -> Result<bool, PipelineError> {
+    match (entity_type, operation) {
+        (EntityType::ImportProfile, Operation::Create | Operation::Update) => {
+            let p: super::payload::ImportProfilePayload = payload::from_bytes(payload)
+                .map_err(|e| PipelineError::Format(format!("import profile payload: {e}")))?;
+            Ok(import_profiles::apply_remote_profile(conn, &p, version)?)
+        }
+        (EntityType::ImportRule, Operation::Create | Operation::Update) => {
+            let p: super::payload::ImportRulePayload = payload::from_bytes(payload)
+                .map_err(|e| PipelineError::Format(format!("import rule payload: {e}")))?;
+            Ok(import_rules::apply_remote_rule(conn, &p, version)?)
+        }
+        (_, Operation::Delete) => {
+            let p: DeletePayload = payload::from_bytes(payload)
+                .map_err(|e| PipelineError::Format(format!("delete payload: {e}")))?;
+            if entity_type == EntityType::ImportProfile {
+                Ok(import_profiles::apply_remote_profile_delete(
+                    conn, &p.id, version,
+                )?)
+            } else {
+                Ok(import_rules::apply_remote_rule_delete(
+                    conn, &p.id, version,
+                )?)
+            }
+        }
+        (other, _) => Err(PipelineError::UnsupportedEntity(other.as_str().to_string())),
     }
 }
 
@@ -531,6 +570,8 @@ fn current_entity_version(
         EntityType::Budget => budgets::current_budget_version(conn, id)?,
         EntityType::Price => prices::current_price_version(conn, id)?,
         EntityType::Commodity => commodities::current_commodity_version(conn, id)?,
+        EntityType::ImportProfile => import_profiles::current_profile_version(conn, id)?,
+        EntityType::ImportRule => import_rules::current_rule_version(conn, id)?,
         #[allow(unreachable_patterns)]
         other => return Err(PipelineError::UnsupportedEntity(other.as_str().to_string())),
     };

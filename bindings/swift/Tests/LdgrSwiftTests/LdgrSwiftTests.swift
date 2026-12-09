@@ -550,6 +550,61 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertFalse("\(prices) \(commodities)".contains("1.09") || "\(commodities)".contains("USD"))
     }
 
+    func testStatementImportWithRulesAndProfiles() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let checking = try await client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
+        let groceries = try await client.addAccount(name: "Expenses:Groceries", type: .expense)
+        let csv = Data("Date,Description,Amount\n2024-01-15,WHOLE FOODS,-42.50\n2024-01-16,PAYROLL,2500.00\n".utf8)
+        XCTAssertEqual(LdgrImport.kind(of: csv), .csv)
+        XCTAssertTrue(LdgrImport.dateFormats.contains { $0.format == "%d/%m/%Y" })
+
+        let inspection = try await client.inspectCSV(csv)
+        let mapping = try XCTUnwrap(inspection.suggested)
+        XCTAssertEqual(mapping.amount, .single(column: 2))
+        let ruleId = try await client.addImportRule(pattern: "whole foods", matchType: .contains, account: groceries)
+        let source = StatementSource(data: csv, kind: .csv, mapping: mapping, accountId: checking, commodity: "USD")
+        let preview = try await client.previewStatement(source)
+        XCTAssertEqual(preview.rows.map(\.status), [.new, .new])
+        XCTAssertEqual(preview.rows[0].ruleId, ruleId)
+        XCTAssertEqual(preview.rows[1].suggestedAccountName, "Income:Unknown")
+        XCTAssertFalse("\(preview) \(preview.rows[0]) \(source)".contains("WHOLE"))
+
+        let result = try await client.commitStatement(source, decisions: preview.rows.map { ImportDecision(row: $0) })
+        XCTAssertEqual(result, ImportResult(imported: 2, skipped: 0, accountsCreated: 1))
+        let again = try await client.previewStatement(source)
+        XCTAssertEqual(again.rows.map(\.status), [.duplicate, .duplicate])
+        do {
+            _ = try await client.commitStatement(source, decisions: preview.rows.map { ImportDecision(row: $0) })
+            XCTFail("a stale preview must be refused")
+        } catch {
+            guard case .conflict = error else { return XCTFail("\(error)") }
+        }
+
+        let profileId = try await client.addImportProfile(
+            name: "Bank", accountId: checking, commodity: "USD", mapping: mapping, header: again.header
+        )
+        let matched = try await client.inspectCSV(csv)
+        XCTAssertEqual(matched.profileId, profileId)
+        var flipped = mapping
+        flipped.flipSign = true
+        _ = try await client.updateImportProfile(
+            id: profileId, expectedVersion: 1, name: "Bank", accountId: checking, commodity: "USD",
+            mapping: flipped, header: again.header
+        )
+        let profiles = try await client.importProfiles()
+        XCTAssertEqual(profiles.map(\.mapping.flipSign), [true])
+        try await client.deleteImportProfile(id: profileId)
+        _ = try await client.updateImportRule(
+            id: ruleId, expectedVersion: 1, pattern: "WHOLE", matchType: .startsWith, account: "Expenses:Groceries"
+        )
+        let rules = try await client.importRules()
+        XCTAssertEqual(rules.map(\.matchType), [.startsWith])
+        try await client.deleteImportRule(id: ruleId)
+        let none = try await client.importRules()
+        XCTAssertTrue(none.isEmpty)
+    }
+
     func testRegisterPagesWithRunningBalances() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }

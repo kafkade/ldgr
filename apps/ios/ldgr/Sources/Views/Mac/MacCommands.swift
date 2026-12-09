@@ -14,6 +14,8 @@ import SwiftUI
 struct LdgrWindowActions {
     /// Present the new-transaction form.
     var newTransaction: () -> Void
+    /// Pick a bank statement to import (R-07).
+    var importStatement: () -> Void
     /// Present the journal import picker.
     var importJournal: () -> Void
     /// Lock the vault (closes the client, returns to the unlock screen).
@@ -36,8 +38,8 @@ extension FocusedValues {
     }
 }
 
-/// macOS menu commands: a customized **File** menu (New Transaction, Import,
-/// New Window) plus a dedicated **Vault** menu (Sync Now, Lock Vault).
+/// macOS menu commands: a customized **File** menu (New Transaction, Import
+/// Statement, Import hledger Journal, New Window) plus a dedicated **Vault** menu (Sync Now, Lock Vault).
 struct LdgrCommands: Commands {
     @FocusedValue(\.ldgrWindowActions) private var actions
     @Environment(\.openWindow) private var openWindow
@@ -50,8 +52,12 @@ struct LdgrCommands: Commands {
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(actions == nil)
 
-            Button("Import…") { actions?.importJournal() }
+            Button("Import Statement…") { actions?.importStatement() }
                 .keyboardShortcut("i", modifiers: .command)
+                .disabled(actions == nil)
+
+            Button("Import hledger Journal…") { actions?.importJournal() }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(actions == nil)
 
             Divider()
@@ -60,7 +66,8 @@ struct LdgrCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
         }
 
-        CommandMenu("Vault") {            Button("Sync Now") { actions?.sync() }
+        CommandMenu("Vault") {
+            Button("Sync Now") { actions?.sync() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(actions?.canSync != true)
 

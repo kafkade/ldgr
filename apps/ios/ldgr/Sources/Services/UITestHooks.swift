@@ -13,6 +13,8 @@ import SwiftUI
 ///   `fixturePassword` and import `demoJournal`, then leave it locked, so a
 ///   test starts on the unlock screen with known data.
 /// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
+/// - `LDGR_IMPORT_FIXTURE=csv`: "Import Statement…" opens `importStatementCSV`
+///   instead of the system file picker.
 enum UITestHooks {
     static let dataDirectoryKey = "LDGR_DATA_DIR"
     static let fixtureKey = "LDGR_FIXTURE"
@@ -37,6 +39,25 @@ enum UITestHooks {
         }
         return FileManager.default.temporaryDirectory.appendingPathComponent(name)
     }
+
+    /// The statement a UI test imports instead of picking a file.
+    static var importFixture: (name: String, data: Data)? {
+        guard let fixture = environment["LDGR_IMPORT_FIXTURE"] else { return nil }
+        guard fixture == "csv" else { preconditionFailure("Unknown LDGR_IMPORT_FIXTURE: \(fixture)") }
+        return ("checking-december.csv", Data(importStatementCSV.utf8))
+    }
+
+    /// A checking statement over the demo ledger: Payroll is already there
+    /// (a duplicate), "RENT PAYMENT" matches Rent's amount two days later
+    /// (uncertain), and two rows are new.
+    static let importStatementCSV = """
+        Date,Description,Amount
+        12/01/2026,Payroll Acme Co,3412.00
+        12/03/2026,RENT PAYMENT,-1950.00
+        12/06/2026,Corner Cafe,-4.50
+        12/07/2026,Whole Foods Market,-62.18
+
+        """
 
     /// Create and fill the fixture vault on first launch; later launches (the
     /// same `LDGR_DATA_DIR`) find it and change nothing.

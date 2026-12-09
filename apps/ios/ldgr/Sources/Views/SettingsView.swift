@@ -5,6 +5,7 @@ import LdgrSwift
 struct SettingsView: View {
     @Bindable var appState: AppState
     let client: LdgrClient
+    let store: VaultDataStore
     let syncManager: SyncManager
 
     @Environment(\.dismiss) private var dismiss
@@ -47,6 +48,24 @@ struct SettingsView: View {
                     Text("Security")
                 } footer: {
                     Text("Locking closes the vault and clears what's on screen. The master password always works.")
+                }
+
+                Section {
+                    NavigationLink {
+                        ImportRulesView(store: store, client: client)
+                    } label: {
+                        Label("Payee Rules", systemImage: "arrow.triangle.branch")
+                    }
+                    .accessibilityIdentifier("settings.rules")
+                    NavigationLink {
+                        ImportProfilesView(store: store, client: client)
+                    } label: {
+                        Label("CSV Profiles", systemImage: "tablecells")
+                    }
+                } header: {
+                    Text("Statement Import")
+                } footer: {
+                    Text("Rules suggest an account for a payee when you import a statement.")
                 }
 
                 Section {

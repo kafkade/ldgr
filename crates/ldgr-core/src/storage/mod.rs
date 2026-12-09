@@ -9,6 +9,8 @@
 pub mod account_tree;
 #[cfg(feature = "sqlite")]
 pub mod accounts;
+#[cfg(feature = "sqlite")]
+pub mod bank_import;
 #[cfg(all(feature = "sqlite", feature = "budget"))]
 pub mod budgets;
 #[cfg(feature = "sqlite")]
@@ -17,6 +19,10 @@ pub mod commodities;
 pub mod error;
 #[cfg(all(feature = "sqlite", feature = "goals"))]
 pub mod goals;
+#[cfg(feature = "sqlite")]
+pub mod import_profiles;
+#[cfg(feature = "sqlite")]
+pub mod import_rules;
 #[cfg(feature = "sqlite")]
 pub mod journal_import;
 #[cfg(feature = "sqlite")]

@@ -164,6 +164,33 @@ pub struct CommodityPayload {
     pub modified_at: String,
 }
 
+/// Payload for an import profile (`Create`/`Update`; R-07): a named CSV
+/// column mapping, optionally tied to an account and commodity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProfilePayload {
+    pub id: String,
+    pub name: String,
+    pub account_id: Option<String>,
+    pub commodity: Option<String>,
+    pub mapping: crate::import::CsvMapping,
+    /// The CSV heading row the profile was made from, to recognize the bank.
+    pub header: Option<Vec<String>>,
+    pub created_at: String,
+    pub modified_at: String,
+}
+
+/// Payload for an import rule (`Create`/`Update`; R-08).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRulePayload {
+    pub id: String,
+    pub pattern: String,
+    /// `contains`, `starts_with` or `exact`.
+    pub match_type: String,
+    pub account_id: String,
+    pub created_at: String,
+    pub modified_at: String,
+}
+
 /// Payload for a `Delete` event — only the entity id is needed for a soft delete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletePayload {

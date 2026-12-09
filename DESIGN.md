@@ -26,6 +26,8 @@ colors:
   ledger-muted-dark: "#9AA1AC"
   ledger-chip: "#E3ECF6"
   ledger-chip-dark: "#1E3A5C"
+  lock-ground: "#163B66"
+  lock-field: "#0F2A4A"
 typography:
   amount-display:
     fontFamily: "SF Pro, -apple-system, system-ui"
@@ -110,6 +112,17 @@ components:
   button-prominent-dark:
     backgroundColor: "{colors.accent-fill-dark}"
     textColor: "{colors.label-on-fill}"
+  lock-screen:
+    backgroundColor: "{colors.lock-ground}"
+    textColor: "{colors.ledger-paper}"
+  button-paper:
+    backgroundColor: "{colors.ledger-paper}"
+    textColor: "{colors.lock-ground}"
+    rounded: "{rounded.full}"
+  manifest-board:
+    backgroundColor: "{colors.ledger-board}"
+    textColor: "{colors.ledger-paper}"
+    rounded: "{rounded.card}"
   button-prominent-unlock:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.on-accent}"

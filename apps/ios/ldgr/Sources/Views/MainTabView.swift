@@ -44,7 +44,7 @@ struct MainTabView: View {
         }
         .environment(\.displayPrecisions, store.displayPrecisions)
         .sheet(isPresented: $showSettings) {
-            SettingsView(appState: appState, client: client, syncManager: syncManager)
+            SettingsView(appState: appState, client: client, store: store, syncManager: syncManager)
         }
         .task {
             await store.reload(client: client)

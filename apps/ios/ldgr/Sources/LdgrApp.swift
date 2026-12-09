@@ -78,6 +78,7 @@ struct LdgrApp: App {
     private func startOnce() async {
         guard client == nil else { return }
         LegacyCleanup.run()
+        ImportStaging.purge()
         do {
             let newClient = try LdgrClient(path: appState.vaultPath)
             #if DEBUG

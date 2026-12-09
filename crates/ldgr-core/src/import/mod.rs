@@ -1,16 +1,23 @@
-//! Import pipeline: CSV/OFX parsing, column mapping, deduplication, and auto-categorization.
+//! Statement import: CSV and OFX/QFX reading, column mappings, duplicate
+//! matching and payee rules (release-alpha R-07, R-08).
 //!
-//! This module is pure computation — no I/O. Callers provide raw text
-//! and receive structured import candidates.
+//! Pure computation, no I/O: callers pass the file's bytes and get statement
+//! rows back. Writing to the vault is `storage::bank_import`.
 
+pub mod amount;
 pub mod csv;
-pub mod dedup;
+pub mod matching;
 pub mod ofx;
 pub mod profile;
 pub mod rules;
+pub mod text;
 
+pub use amount::{DecimalSeparator, parse_bank_amount};
 pub use csv::parse_csv;
-pub use dedup::{DedupResult, ExistingTransaction, check_duplicate, deduplicate};
-pub use ofx::parse_ofx;
-pub use profile::CsvProfile;
-pub use rules::{ImportRule, MatchType, apply_rules};
+pub use matching::{ExistingPosting, MatchStatus, match_rows};
+pub use ofx::read_ofx_statement;
+pub use profile::{
+    AmountColumns, CsvMapping, Statement, StatementRow, read_csv_statement, suggest_mapping,
+};
+pub use rules::{ImportRule, MatchType, find_rule};
+pub use text::decode_text;
