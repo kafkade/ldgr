@@ -28,6 +28,8 @@ final class TransactionDraftTests: XCTestCase {
 
     2024-03-03 Exchange
         Assets:Bank:Checking  100 EUR
+        Equity:Conversion  -100 EUR
+        Equity:Conversion  110 USD
         Assets:Bank:Savings  -110 USD
 
     2024-03-04 Reclass
@@ -100,9 +102,17 @@ final class TransactionDraftTests: XCTestCase {
         let savings = try summary("Savings")
         XCTAssertEqual(savings.route, "Savings \u{2190} Checking")
         XCTAssertEqual(savings.amount, "50 USD")
-        let exchange = try summary("Exchange")
+        // Two postings in two commodities (a legacy row; imports now refuse
+        // it): the Exchange without its conversion legs.
+        let exchangeTx = try XCTUnwrap(txs.first { $0.description == "Exchange" })
+        let exchange = TransactionListRow.summary(
+            exchangeTx.postings.filter { name($0.accountId) != "Equity:Conversion" },
+            precisions: DisplayPrecisions(), name: name,
+            kind: { id in accounts.first { $0.id == id }?.type }
+        )
         XCTAssertEqual(exchange.route, "Checking · Savings")
         XCTAssertNil(exchange.amount)
+        XCTAssertEqual(try summary("Exchange").route, "4 postings")
         XCTAssertEqual(try summary("Dinner split").route, "3 postings")
         // Both postings to one account isn't a transfer.
         let reclass = try summary("Reclass")

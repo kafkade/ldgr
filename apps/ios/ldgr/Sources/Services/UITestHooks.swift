@@ -14,7 +14,8 @@ import SwiftUI
 ///   test starts on the unlock screen with known data.
 /// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
 /// - `LDGR_IMPORT_FIXTURE=csv`: "Import Statement…" opens `importStatementCSV`
-///   instead of the system file picker.
+///   instead of the system file picker; `journal` and `journal-bad` make
+///   "Import hledger Journal…" open `importJournal` or `importJournalBad`.
 enum UITestHooks {
     static let dataDirectoryKey = "LDGR_DATA_DIR"
     static let fixtureKey = "LDGR_FIXTURE"
@@ -40,12 +41,59 @@ enum UITestHooks {
         return FileManager.default.temporaryDirectory.appendingPathComponent(name)
     }
 
+    private static var importFixtureName: String? {
+        guard let fixture = environment["LDGR_IMPORT_FIXTURE"] else { return nil }
+        guard ["csv", "journal", "journal-bad"].contains(fixture) else {
+            preconditionFailure("Unknown LDGR_IMPORT_FIXTURE: \(fixture)")
+        }
+        return fixture
+    }
+
     /// The statement a UI test imports instead of picking a file.
     static var importFixture: (name: String, data: Data)? {
-        guard let fixture = environment["LDGR_IMPORT_FIXTURE"] else { return nil }
-        guard fixture == "csv" else { preconditionFailure("Unknown LDGR_IMPORT_FIXTURE: \(fixture)") }
+        guard importFixtureName == "csv" else { return nil }
         return ("checking-december.csv", Data(importStatementCSV.utf8))
     }
+
+    /// The journal a UI test imports instead of picking a file.
+    static var journalFixture: (name: String, data: Data)? {
+        switch importFixtureName {
+        case "journal": ("december.journal", Data(importJournal.utf8))
+        case "journal-bad": ("broken.journal", Data(importJournalBad.utf8))
+        default: nil
+        }
+    }
+
+    /// A journal over the demo ledger: a new account, a price, a payment on
+    /// the Visa card, and a transfer that names Checking in lowercase and
+    /// asserts its balance (4820.15 − 500.00).
+    static let importJournal = """
+        P 2026-12-01 EUR 1.08 USD
+
+        account Expenses:Dining
+
+        2026-12-08 * Corner Bistro
+            Expenses:Dining                   28.40 USD
+            Liabilities:Visa
+
+        2026-12-09 * Transfer to savings
+            Assets:Bank:Savings              500.00 USD
+            assets:bank:checking  = 4320.15 USD
+
+        """
+
+    /// Two problems: an unbalanced transaction (line 1) and a balance
+    /// assertion Checking doesn't meet (line 7).
+    static let importJournalBad = """
+        2026-12-10 * Hardware store
+            Expenses:Housing                  40.00 USD
+            Assets:Bank:Checking             -45.00 USD
+
+        2026-12-11 * Groceries
+            Expenses:Groceries                10.00 USD
+            Assets:Bank:Checking  = 100.00 USD
+
+        """
 
     /// A checking statement over the demo ledger: Payroll is already there
     /// (a duplicate), "RENT PAYMENT" matches Rent's amount two days later

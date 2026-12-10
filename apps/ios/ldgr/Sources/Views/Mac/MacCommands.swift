@@ -16,7 +16,7 @@ struct LdgrWindowActions {
     var newTransaction: () -> Void
     /// Pick a bank statement to import (R-07).
     var importStatement: () -> Void
-    /// Present the journal import picker.
+    /// Pick an hledger journal to preview and import (R-09).
     var importJournal: () -> Void
     /// Lock the vault (closes the client, returns to the unlock screen).
     var lock: () -> Void

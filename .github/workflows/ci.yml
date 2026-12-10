@@ -351,7 +351,9 @@ jobs:
               "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
               "AccountsUITests testDemoAccountBalancesAndRegister" \
               "TransactionsUITests testAddFromToEditNoteAndTagThenDelete" \
-              "ImportUITests testImportAStatementDecideAndReimport"; do
+              "ImportUITests testImportAStatementDecideAndReimport" \
+              "JournalImportUITests testPreviewAndImportAJournal" \
+              "JournalImportUITests testAJournalWithProblemsImportsNothing"; do
             grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
               || { echo "::error::app test $test did not pass on macOS"; exit 1; }
           done
@@ -507,7 +509,9 @@ jobs:
               "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
               "AccountsUITests testDemoAccountBalancesAndRegister" \
               "TransactionsUITests testAddFromToEditNoteAndTagThenDelete" \
-              "ImportUITests testImportAStatementDecideAndReimport"; do
+              "ImportUITests testImportAStatementDecideAndReimport" \
+              "JournalImportUITests testPreviewAndImportAJournal" \
+              "JournalImportUITests testAJournalWithProblemsImportsNothing"; do
             grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
               || { echo "::error::app test $test did not pass on iOS"; exit 1; }
           done

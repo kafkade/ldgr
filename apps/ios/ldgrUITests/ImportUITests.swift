@@ -60,6 +60,9 @@ final class ImportUITests: LdgrUITestCase {
 
     @MainActor
     private func startImport() throws {
+        let menu = element("tx.import")
+        try waitFor(menu)
+        open(menu)
         let start = element("tx.importStatement")
         try waitFor(start)
         open(start)

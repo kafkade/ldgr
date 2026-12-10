@@ -17,6 +17,7 @@ struct TransactionListView: View {
     @State private var errorMessage: String?
     @State private var pendingDelete: Transaction?
     @State private var importingStatement = false
+    @State private var importingJournal = false
 
     enum FormPresentation: Identifiable {
         case add
@@ -84,16 +85,22 @@ struct TransactionListView: View {
                 .accessibilityIdentifier("tx.new")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button("Import Statement…", systemImage: "square.and.arrow.down") {
-                    importingStatement = true
+                Menu {
+                    Button("Bank Statement…") { importingStatement = true }
+                        .accessibilityIdentifier("tx.importStatement")
+                    Button("hledger Journal…") { importingJournal = true }
+                        .accessibilityIdentifier("tx.importJournal")
+                } label: {
+                    Label("Import", systemImage: "square.and.arrow.down")
                 }
-                .accessibilityIdentifier("tx.importStatement")
+                .accessibilityIdentifier("tx.import")
             }
             ToolbarItem(placement: .secondaryAction) {
                 filterMenu
             }
         }
         .statementImporter(isPresented: $importingStatement, client: client, store: store)
+        .journalImporter(isPresented: $importingJournal, client: client, store: store)
         .sheet(item: $presentedForm) { form in
             switch form {
             case .add:

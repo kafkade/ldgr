@@ -367,6 +367,51 @@ dictionary FfiImportRule {
     string account_id;
 };
 
+dictionary FfiAssertionFailure {
+    u32 line;
+    string account;
+    string commodity;
+    string expected;
+    string actual;
+};
+
+dictionary FfiJournalAccount {
+    string name;
+    string account_type;
+    u32 line;
+    sequence<string> spellings;
+};
+
+dictionary FfiJournalCommodity {
+    string symbol;
+    u32 precision;
+    boolean kept;
+};
+
+dictionary FfiJournalPreview {
+    sequence<FfiRowError> issues;
+    sequence<FfiAssertionFailure> assertion_failures;
+    sequence<FfiJournalAccount> new_accounts;
+    sequence<FfiJournalAccount> matched_accounts;
+    sequence<FfiJournalCommodity> commodities;
+    u32 prices_added;
+    u32 prices_existing;
+    u32 transactions;
+    string? first_date;
+    string? last_date;
+    u32 assertions_checked;
+    u32 likely_duplicates;
+    boolean importable;
+    string fingerprint;
+};
+
+dictionary FfiJournalResult {
+    u32 accounts_created;
+    u32 transactions_imported;
+    u32 commodities_defined;
+    u32 prices_added;
+};
+
 interface LdgrVault {
     [Throws=LdgrError]
     constructor(string path);
@@ -485,6 +530,12 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     FfiImportSummary import_journal(string source);
+
+    [Throws=LdgrError]
+    FfiJournalPreview preview_journal(bytes data);
+
+    [Throws=LdgrError]
+    FfiJournalResult commit_journal(bytes data, string fingerprint);
 
     [Throws=LdgrError]
     void delete_transaction(string id, u64 expected_version);

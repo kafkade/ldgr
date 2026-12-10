@@ -550,6 +550,46 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertFalse("\(prices) \(commodities)".contains("1.09") || "\(commodities)".contains("USD"))
     }
 
+    func testJournalPreviewCommitAndConflict() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = Data("""
+            commodity USD
+
+            2024-01-01 Opening
+                assets:checking  100.00 USD
+                Equity:Opening
+
+            2024-01-02 Groceries
+                Expenses:Food  42.50 USD
+                Assets:Checking  = 57.50 USD
+
+            """.utf8)
+        let preview = try await client.previewJournal(journal)
+        XCTAssertTrue(preview.importable)
+        XCTAssertEqual(preview.transactions, 2)
+        XCTAssertEqual(preview.newAccounts.count, 3)
+        XCTAssertEqual(preview.assertionsChecked, 1)
+        XCTAssertEqual(preview.commodities, [JournalCommodity(symbol: "USD", precision: 2, kept: false)])
+        XCTAssertFalse("\(preview) \(preview.newAccounts)".contains("checking"))
+
+        let result = try await client.commitJournal(journal, fingerprint: preview.fingerprint)
+        XCTAssertEqual(result.transactionsImported, 2)
+        do {
+            _ = try await client.commitJournal(journal, fingerprint: preview.fingerprint)
+            XCTFail("a stale preview must be refused")
+        } catch {
+            guard case .conflict = error else { return XCTFail("\(error)") }
+        }
+
+        let failing = Data("2024-02-01 Secret\n    Assets:Checking  -1 USD = 98765.43 USD\n    Expenses:Food\n".utf8)
+        let bad = try await client.previewJournal(failing)
+        XCTAssertFalse(bad.importable)
+        XCTAssertEqual(bad.issues.map(\.line), [2])
+        XCTAssertEqual(bad.assertionFailures.map(\.actual), ["56.50"])
+        XCTAssertFalse("\(bad) \(bad.assertionFailures)".contains("98765"))
+    }
+
     func testStatementImportWithRulesAndProfiles() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }

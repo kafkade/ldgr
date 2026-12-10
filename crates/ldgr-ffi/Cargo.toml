@@ -24,6 +24,8 @@ ldgr-core = { path = "../ldgr-core", features = ["full", "passphrase"] }
 uniffi.workspace = true
 async-trait = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
+rand.workspace = true
+sha2.workspace = true
 uuid.workspace = true
 rust_decimal.workspace = true
 thiserror.workspace = true

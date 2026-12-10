@@ -45,6 +45,9 @@ pub struct Posting {
     pub status: Status,
     pub comment: Option<String>,
     pub tags: HashMap<String, String>,
+    /// 1-based line number in the source journal (0 when not parsed).
+    #[serde(default)]
+    pub source_line: usize,
 }
 
 /// A monetary amount with quantity and optional commodity.
@@ -65,6 +68,9 @@ pub struct AccountDeclaration {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommodityDeclaration {
     pub symbol: String,
+    /// Display precision from a sample amount (`commodity 1,000.00 USD` → 2).
+    #[serde(default)]
+    pub precision: Option<u32>,
     pub source_line: usize,
 }
 

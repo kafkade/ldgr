@@ -14,8 +14,11 @@ use super::types::{
     Transaction,
 };
 
-/// A parse error with source location and context.
-#[derive(Debug, Clone)]
+/// A parse error with its line. `message` is fixed text that never repeats
+/// the input (release-alpha N-12); `Display` and `Debug` show only the line
+/// and message. The offending text is kept for tools that show the user their
+/// own file (the dormant CLI's `validate`), via [`ParseError::source_line`].
+#[derive(Clone)]
 pub struct ParseError {
     /// 1-based line number.
     pub line: usize,
@@ -24,13 +27,26 @@ pub struct ParseError {
     pub source_line: String,
 }
 
+impl ParseError {
+    /// The source text of the offending line (financial plaintext: show it
+    /// only to the user, never log it).
+    pub fn source_line(&self) -> &str {
+        &self.source_line
+    }
+}
+
+impl std::fmt::Debug for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParseError")
+            .field("line", &self.line)
+            .field("message", &self.message)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "line {}: {}", self.line, self.message)?;
-        if !self.source_line.is_empty() {
-            write!(f, "\n  | {}", self.source_line)?;
-        }
-        Ok(())
+        write!(f, "line {}: {}", self.line, self.message)
     }
 }
 
@@ -132,13 +148,25 @@ pub fn parse_journal(input: &str) -> Result<Journal, Vec<ParseError>> {
             continue;
         }
 
-        // Account declaration
         if let Some(rest) = line.strip_prefix("account ") {
-            let name = rest.trim();
-            if name.is_empty() {
+            let (name, comment) = rest
+                .split_once(';')
+                .map_or((rest, None), |(name, comment)| (name, Some(comment)));
+            let comment_separated = comment.is_none() || name.ends_with("  ");
+            let name = name.trim();
+            let message = if name.is_empty() {
+                Some("account declaration missing name")
+            } else if !comment_separated {
+                Some("separate an account declaration's comment with at least two spaces")
+            } else if comment.is_some_and(has_account_type_tag) {
+                Some(ACCOUNT_TYPE_TAG_ERROR)
+            } else {
+                None
+            };
+            if let Some(message) = message {
                 errors.push(ParseError {
                     line: line_num,
-                    message: "account declaration missing name".into(),
+                    message: message.into(),
                     source_line: line.to_string(),
                 });
             } else {
@@ -148,25 +176,30 @@ pub fn parse_journal(input: &str) -> Result<Journal, Vec<ParseError>> {
                 });
             }
             i += 1;
+            skip_sub_directives(&lines, &mut i, "account", &mut errors);
             continue;
         }
 
-        // Commodity declaration
+        // Commodity declaration: a symbol, or a sample amount that sets the
+        // display precision (`commodity 1,000.00 USD`, `commodity $1000.00`)
         if let Some(rest) = line.strip_prefix("commodity ") {
-            let symbol = rest.trim();
-            if symbol.is_empty() {
-                errors.push(ParseError {
+            let (text, _) = split_at_comment(rest);
+            match parse_commodity_directive(text.trim()) {
+                Ok((symbol, precision)) => {
+                    journal.commodity_declarations.push(CommodityDeclaration {
+                        symbol,
+                        precision,
+                        source_line: line_num,
+                    });
+                }
+                Err(message) => errors.push(ParseError {
                     line: line_num,
-                    message: "commodity declaration missing symbol".into(),
+                    message,
                     source_line: line.to_string(),
-                });
-            } else {
-                journal.commodity_declarations.push(CommodityDeclaration {
-                    symbol: symbol.to_string(),
-                    source_line: line_num,
-                });
+                }),
             }
             i += 1;
+            skip_sub_directives(&lines, &mut i, "commodity", &mut errors);
             continue;
         }
 
@@ -220,6 +253,54 @@ fn is_indented(line: &str) -> bool {
     first == b' ' || first == b'\t'
 }
 
+const ACCOUNT_TYPE_TAG_ERROR: &str =
+    "account type tags aren't supported; the account root sets the type";
+
+fn has_account_type_tag(comment: &str) -> bool {
+    comment.split(',').any(|part| {
+        part.split_once(':').is_some_and(|(prefix, _)| {
+            prefix
+                .rsplit(char::is_whitespace)
+                .next()
+                .is_some_and(|key| key.eq_ignore_ascii_case("type"))
+        })
+    })
+}
+
+/// Reject unsupported sub-directives and account type tags on comment lines.
+fn skip_sub_directives(
+    lines: &[&str],
+    i: &mut usize,
+    directive: &str,
+    errors: &mut Vec<ParseError>,
+) {
+    while *i < lines.len() && is_indented(lines[*i]) {
+        let line = lines[*i];
+        let message = if !line.trim().is_empty() && !is_comment_line(line) {
+            Some(format!(
+                "{directive} sub-directives (format, note, type…) are not supported"
+            ))
+        } else if directive == "account"
+            && line
+                .trim_start()
+                .strip_prefix(';')
+                .is_some_and(has_account_type_tag)
+        {
+            Some(ACCOUNT_TYPE_TAG_ERROR.to_string())
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            errors.push(ParseError {
+                line: *i + 1,
+                message,
+                source_line: line.to_string(),
+            });
+        }
+        *i += 1;
+    }
+}
+
 fn check_unsupported(line: &str) -> Option<String> {
     for (keyword, msg) in UNSUPPORTED_DIRECTIVES {
         if line.starts_with(keyword) {
@@ -254,6 +335,16 @@ fn parse_transaction(lines: &[&str], i: &mut usize) -> Result<Transaction, Vec<P
         }
     };
 
+    if let Some(comment) = &header.comment
+        && has_date_override(comment)
+    {
+        errors.push(ParseError {
+            line: header_line_num,
+            message: DATE_OVERRIDE.into(),
+            source_line: header_line.to_string(),
+        });
+    }
+
     // Extract tags from transaction comment
     let tags = header
         .comment
@@ -277,14 +368,24 @@ fn parse_transaction(lines: &[&str], i: &mut usize) -> Result<Transaction, Vec<P
 
         let pline_num = *i + 1;
 
-        // Skip comment-only posting lines
+        // Comment-only lines are skipped, but may not carry a date override
         if is_comment_line(pline) {
+            if has_date_override(pline.trim_start().trim_start_matches([';', '#'])) {
+                errors.push(ParseError {
+                    line: pline_num,
+                    message: DATE_OVERRIDE.into(),
+                    source_line: pline.to_string(),
+                });
+            }
             *i += 1;
             continue;
         }
 
         match parse_posting(pline.trim()) {
-            Ok(posting) => postings.push(posting),
+            Ok(mut posting) => {
+                posting.source_line = pline_num;
+                postings.push(posting);
+            }
             Err(msg) => errors.push(ParseError {
                 line: pline_num,
                 message: msg,
@@ -333,6 +434,12 @@ fn parse_txn_header(line: &str) -> Result<TxnHeader, String> {
 
     // Date
     let date = take_date(&mut rest)?;
+    if rest.starts_with('=') {
+        return Err("secondary dates (`DATE=DATE`) are not supported".into());
+    }
+    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+        return Err("expected a space after the date".into());
+    }
     skip_spaces(&mut rest);
 
     // Status (optional)
@@ -364,12 +471,21 @@ fn parse_txn_header(line: &str) -> Result<TxnHeader, String> {
 fn parse_posting(line: &str) -> Result<Posting, String> {
     // Split at inline comment
     let (content, comment) = split_at_comment(line);
+    if comment.as_deref().is_some_and(has_date_override) {
+        return Err(DATE_OVERRIDE.into());
+    }
     let tags = comment.as_deref().map(extract_tags).unwrap_or_default();
 
-    // Check for posting-level status
+    // Posting-level status would be dropped on import: refuse it.
     let mut rest = content.trim();
     let status = take_status(&mut rest);
+    if status != Status::Unmarked {
+        return Err("posting status (`*` or `!` before the account) is not supported".into());
+    }
     rest = rest.trim_start();
+    if rest.starts_with(['(', '[']) {
+        return Err("virtual postings (`(account)`, `[account]`) are not supported".into());
+    }
 
     // Find the account name: everything up to 2+ spaces or end of content
     let (account, remainder) = split_account_amount(rest);
@@ -378,8 +494,17 @@ fn parse_posting(line: &str) -> Result<Posting, String> {
     if account.is_empty() {
         return Err("posting missing account name".into());
     }
+    if account.contains(" = ") || account.ends_with(" =") {
+        return Err("put two spaces between the account name and the balance assertion".into());
+    }
 
     let remainder = remainder.trim();
+    if remainder.contains(['{', '}', '@']) {
+        return Err("cost and lot notation (`@`, `@@`, `{…}`) are not supported".into());
+    }
+    if remainder.contains("==") || remainder.contains("=*") {
+        return Err("total and inclusive balance assertions (`==`, `=*`) are not supported".into());
+    }
 
     if remainder.is_empty() {
         // Amount-less posting
@@ -390,6 +515,7 @@ fn parse_posting(line: &str) -> Result<Posting, String> {
             status,
             comment,
             tags,
+            source_line: 0,
         });
     }
 
@@ -421,6 +547,7 @@ fn parse_posting(line: &str) -> Result<Posting, String> {
         status,
         comment,
         tags,
+        source_line: 0,
     })
 }
 
@@ -442,6 +569,14 @@ fn parse_price_directive(text: &str, line_num: usize) -> Result<PriceDirective, 
         source_line: format!("P {text}"),
     })?;
     skip_spaces(&mut rest);
+
+    if let Err(msg) = check_symbol(&commodity) {
+        return Err(ParseError {
+            line: line_num,
+            message: format!("invalid price directive: {msg}"),
+            source_line: format!("P {text}"),
+        });
+    }
 
     // Price amount
     let price = parse_amount(rest.trim()).map_err(|msg| ParseError {
@@ -474,6 +609,10 @@ fn parse_amount(s: &str) -> Result<Amount, String> {
         (false, s)
     };
 
+    if s.contains(['(', ')', '{', '}', '@']) {
+        return Err("cost, lot and expression amounts are not supported".into());
+    }
+
     if let Some(&sym) = PREFIX_SYMBOLS.iter().find(|&&sym| rest.starts_with(sym)) {
         let after_sym = rest[sym.len_utf8()..].trim_start();
         let quantity = parse_decimal(after_sym)?;
@@ -503,21 +642,25 @@ fn parse_amount(s: &str) -> Result<Amount, String> {
             // is an error rather than being taken as the commodity.
             if quantity::looks_like_quantity(parts[0]) {
                 // `42.50 USD` — postfix
+                let quantity = parse_decimal(parts[0])?;
+                check_symbol(parts[1])?;
                 Ok(Amount {
-                    quantity: parse_decimal(parts[0])?,
+                    quantity,
                     commodity: parts[1].to_string(),
                 })
             } else if quantity::looks_like_quantity(parts[1]) {
                 // `USD 42.50` — prefix word commodity
+                let quantity = parse_decimal(parts[1])?;
+                check_symbol(parts[0])?;
                 Ok(Amount {
-                    quantity: parse_decimal(parts[1])?,
+                    quantity,
                     commodity: parts[0].to_string(),
                 })
             } else {
-                Err(format!("cannot parse amount: {s}"))
+                Err("cannot parse the amount".into())
             }
         }
-        _ => Err(format!("cannot parse amount: {s}")),
+        _ => Err("cannot parse the amount (one number and at most one commodity)".into()),
     }
 }
 
@@ -528,43 +671,30 @@ fn parse_decimal(s: &str) -> Result<Decimal, String> {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-/// Consume a date (YYYY-MM-DD or YYYY/MM/DD) from the front of `rest`.
+/// Consume a date (YYYY-MM-DD or YYYY/MM/DD) from the front of `rest`: a real
+/// civil date, read without slicing inside a multi-byte character.
 fn take_date(rest: &mut &str) -> Result<String, String> {
-    // Date is at least 10 chars: YYYY-MM-DD
-    if rest.len() < 10 {
-        return Err("expected date in YYYY-MM-DD format".into());
-    }
-
-    let date_str = &rest[..10];
-    // Validate format
+    let Some(date_str) = rest.get(..10) else {
+        return Err("expected a date in YYYY-MM-DD format".into());
+    };
     let bytes = date_str.as_bytes();
     let sep = bytes[4];
     if sep != b'-' && sep != b'/' {
-        return Err(format!("invalid date separator in '{date_str}'"));
+        return Err("invalid date separator (use YYYY-MM-DD or YYYY/MM/DD)".into());
     }
     if bytes[7] != sep {
-        return Err(format!("inconsistent date separators in '{date_str}'"));
+        return Err("inconsistent date separators".into());
     }
-
-    // Validate digits
-    for &pos in &[0, 1, 2, 3, 5, 6, 8, 9] {
-        if !bytes[pos].is_ascii_digit() {
-            return Err(format!("invalid date '{date_str}'"));
-        }
+    if [0, 1, 2, 3, 5, 6, 8, 9]
+        .iter()
+        .any(|&pos| !bytes[pos].is_ascii_digit())
+    {
+        return Err("invalid date (use YYYY-MM-DD)".into());
     }
-
-    // Normalize to YYYY-MM-DD
     let normalized = date_str.replace('/', "-");
-
-    // Basic range validation
-    let month = &normalized[5..7];
-    let day = &normalized[8..10];
-    let m: u32 = month.parse().unwrap_or(0);
-    let d: u32 = day.parse().unwrap_or(0);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return Err(format!("invalid date '{date_str}'"));
+    if chrono::NaiveDate::parse_from_str(&normalized, "%Y-%m-%d").is_err() {
+        return Err("not a real calendar date".into());
     }
-
     *rest = &rest[10..];
     Ok(normalized)
 }
@@ -604,6 +734,97 @@ fn take_word(rest: &mut &str) -> Option<String> {
     let word = trimmed[..end].to_string();
     *rest = &trimmed[end..];
     Some(word)
+}
+
+/// The message for posting and secondary dates in comments.
+const DATE_OVERRIDE: &str =
+    "posting and secondary dates (`date:`, `date2:`, `[DATE]` in comments) are not supported";
+
+/// Whether a comment sets a posting or secondary date: a `date:` / `date2:`
+/// tag, or a bracketed date like `[2024-01-02]` or `[=2024-01-02]`.
+fn has_date_override(comment: &str) -> bool {
+    let lower = comment.to_ascii_lowercase();
+    let tag = super::tags::segments(comment).into_iter().any(|seg| {
+        matches!(seg, super::tags::Segment::Tag { key, .. }
+            if key.eq_ignore_ascii_case("date") || key.eq_ignore_ascii_case("date2"))
+    });
+    // `[2024-01-02]`, `[2024/01/02=2024/01/05]`, `[=2024-01-05]`: a bracket,
+    // an optional `=`, then four digits and a date separator.
+    let bracketed = lower.match_indices('[').any(|(i, _)| {
+        let b = lower[i + 1..].trim_start_matches('=').as_bytes();
+        b.len() >= 5 && b[..4].iter().all(u8::is_ascii_digit) && matches!(b[4], b'-' | b'/')
+    });
+    tag || bracketed
+}
+
+/// A commodity symbol the journal may use: 1 to 32 characters, no
+/// whitespace, control characters or any of `;"@=*,(){}[]`, and not shaped
+/// like a number. Matches the vault's commodity rules plus brackets.
+fn check_symbol(symbol: &str) -> Result<(), String> {
+    let len = symbol.chars().count();
+    if len == 0 || len > 32 {
+        return Err("a commodity symbol must be 1 to 32 characters".into());
+    }
+    if symbol
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || ";\"@=*,(){}[]".contains(c))
+    {
+        return Err(
+            "a commodity symbol can't contain spaces or any of ; \" @ = * , ( ) { } [ ]".into(),
+        );
+    }
+    if symbol
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit() || "-+.".contains(c))
+    {
+        return Err("a commodity symbol can't start with a digit, '-', '+' or '.'".into());
+    }
+    Ok(())
+}
+
+/// A `commodity` directive's argument: a symbol (`USD`), or a sample amount
+/// (`1,000.00 USD`, `$1000.00`, `EUR 1000`) whose decimals set the display
+/// precision. Grouping commas are allowed only here, in groups of three; the
+/// decimal point is `.`.
+fn parse_commodity_directive(text: &str) -> Result<(String, Option<u32>), String> {
+    if text.is_empty() {
+        return Err("commodity declaration missing symbol".into());
+    }
+    let number_like = |t: &str| {
+        let t = t.trim_start_matches('-');
+        t.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+    };
+    let (symbol, number) = if let Some(&sym) = PREFIX_SYMBOLS
+        .iter()
+        .find(|&&sym| text.trim_start_matches('-').starts_with(sym))
+    {
+        let rest = text.trim_start_matches('-')[sym.len_utf8()..].trim();
+        (sym.to_string(), (!rest.is_empty()).then_some(rest))
+    } else {
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        match parts.as_slice() {
+            [sym] => ((*sym).to_string(), None),
+            [a, b] if number_like(a) => ((*b).to_string(), Some(*a)),
+            [a, b] if number_like(b) => ((*a).to_string(), Some(*b)),
+            _ => return Err("expected `commodity SYMBOL` or `commodity 1,000.00 SYMBOL`".into()),
+        }
+    };
+    check_symbol(&symbol)?;
+    let Some(number) = number else {
+        return Ok((symbol, None));
+    };
+    crate::import::parse_bank_amount(number, crate::import::DecimalSeparator::Point)
+        .ok()
+        .flatten()
+        .ok_or("the sample amount isn't a number like 1,000.00")?;
+    let places = number.split_once('.').map_or(0, |(_, f)| {
+        f.chars().take_while(char::is_ascii_digit).count()
+    });
+    let places = u32::try_from(places)
+        .unwrap_or(u32::MAX)
+        .min(quantity::MAX_DISPLAY_PLACES);
+    Ok((symbol, Some(places)))
 }
 
 fn skip_spaces(rest: &mut &str) {
@@ -662,6 +883,173 @@ fn extract_tags(comment: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- Strict subset (R-09) ---
+
+    fn first_error(input: &str) -> (usize, String) {
+        let errors = parse_journal(input).unwrap_err();
+        (errors[0].line, errors[0].message.clone())
+    }
+
+    #[test]
+    fn unsupported_syntax_is_a_line_error_never_dropped() {
+        let cases = [
+            (
+                "2024-01-15=2024-01-20 x\n    Assets:A  1 USD\n    Equity:B\n",
+                1,
+                "secondary dates",
+            ),
+            (
+                "2024-01-15 x\n    * Assets:A  1 USD\n    Equity:B\n",
+                2,
+                "posting status",
+            ),
+            (
+                "2024-01-15 x\n    (Assets:A)  1 USD\n    Equity:B\n",
+                2,
+                "virtual postings",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  10 AAPL @ 5 USD\n    Equity:B\n",
+                2,
+                "cost and lot",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  10 {5}\n    Equity:B\n",
+                2,
+                "cost and lot",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  10 =\n    Equity:B\n",
+                2,
+                "commodity symbol",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  1 USD == 1 USD\n    Equity:B\n",
+                2,
+                "total and inclusive",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  1 USD  ; date:2024-01-20\n    Equity:B\n",
+                2,
+                "posting and secondary dates",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  1 USD  ; [2024/01/20]\n    Equity:B\n",
+                2,
+                "posting and secondary dates",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A  1 USD\n    ; date2: 2024-01-20\n    Equity:B\n",
+                3,
+                "posting and secondary dates",
+            ),
+            (
+                "2024-01-15 x  ; [=2024-01-20]\n    Assets:A  1 USD\n    Equity:B\n",
+                1,
+                "posting and secondary dates",
+            ),
+            (
+                "2024-02-30 x\n    Assets:A  1 USD\n    Equity:B\n",
+                1,
+                "calendar date",
+            ),
+            (
+                "2024-01-15 x\n    Assets:A = 5 USD\n    Equity:B\n",
+                2,
+                "two spaces",
+            ),
+            ("commodity USD\n    format 1.00 USD\n", 2, "sub-directives"),
+            ("account Assets:A\n    type: A\n", 2, "sub-directives"),
+            (
+                "; account declarations\naccount Assets:Loan  ; note type: L\n",
+                2,
+                "account type tags aren't supported",
+            ),
+            (
+                "account Assets:Loan\n    ; type: L\n",
+                2,
+                "account type tags aren't supported",
+            ),
+            (
+                "account Assets:Loan;Cash\n",
+                1,
+                "separate an account declaration's comment",
+            ),
+            (
+                "account Assets:Loan ; note\n",
+                1,
+                "separate an account declaration's comment",
+            ),
+            ("P 2024-01-01 E{R 1 USD\n", 1, "commodity symbol"),
+        ];
+        for (input, line, needle) in cases {
+            let (l, m) = first_error(input);
+            assert_eq!(l, line, "{input}");
+            assert!(m.contains(needle), "{input}: {m}");
+        }
+        // A bracket that isn't a date is just a comment.
+        assert!(
+            parse_journal("2024-01-15 x  ; ref [123]\n    Assets:A  1 USD\n    Equity:B\n").is_ok()
+        );
+    }
+
+    #[test]
+    fn a_multibyte_character_at_the_tenth_byte_is_an_error_not_a_panic() {
+        let (line, _) = first_error("2024-01-1é x\n    Assets:A  1 USD\n    Equity:B\n");
+        assert_eq!(line, 1);
+    }
+
+    #[test]
+    fn errors_never_repeat_the_source_text() {
+        let errors =
+            parse_journal("2024-13-45 Secret Payee\n    Assets:A  98765 USD\n").unwrap_err();
+        let shown = format!("{} {:?}", errors[0], errors[0]);
+        assert!(
+            !shown.contains("Secret") && !shown.contains("98765") && !shown.contains("2024-13")
+        );
+        assert!(errors[0].source_line().contains("Secret"));
+    }
+
+    #[test]
+    fn commodity_directives_take_a_symbol_or_a_sample_amount() {
+        let journal = parse_journal(
+            "commodity USD\ncommodity 1,000.00 EUR\ncommodity $1000.000\ncommodity GBP 1000\ncommodity BTC  ; note\n",
+        )
+        .unwrap();
+        let got: Vec<(String, Option<u32>)> = journal
+            .commodity_declarations
+            .iter()
+            .map(|c| (c.symbol.clone(), c.precision))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("USD".into(), None),
+                ("EUR".into(), Some(2)),
+                ("$".into(), Some(3)),
+                ("GBP".into(), Some(0)),
+                ("BTC".into(), None),
+            ]
+        );
+        assert!(parse_journal("commodity 1,00,0.00 EUR\n").is_err());
+        assert!(parse_journal("commodity 1.000,00 EUR\n").is_err());
+        let journal = parse_journal("account Assets:Bank  ; main account\n").unwrap();
+        assert_eq!(journal.account_declarations[0].name, "Assets:Bank");
+    }
+
+    #[test]
+    fn postings_carry_their_line() {
+        let journal =
+            parse_journal("\n2024-01-15 x\n    Assets:A  1 USD\n    ; note\n    Equity:B\n")
+                .unwrap();
+        let lines: Vec<usize> = journal.transactions[0]
+            .postings
+            .iter()
+            .map(|p| p.source_line)
+            .collect();
+        assert_eq!(lines, vec![3, 5]);
+    }
 
     // --- Exact amounts (N-08) ---
 

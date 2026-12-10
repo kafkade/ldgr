@@ -176,15 +176,7 @@ class LdgrUITestCase: XCTestCase {
     ) throws {
         let field = element(identifier)
         try waitFor(field, toBe: "enabled", file: file, line: line) { $0.isEnabled }
-        for _ in 0..<3 {
-            open(field)
-            if poll(timeout: 3, { self.hasFocus(field) }) { break }
-        }
-        try waitFor(field, toBe: "focused", timeout: 5, file: file, line: line) { self.hasFocus($0) }
-        #if os(iOS)
-        // Keys typed before the keyboard is up are lost.
-        try waitFor(app.keyboards.firstMatch, file: file, line: line)
-        #endif
+        try focusForTyping(field, file: file, line: line)
         let before = field.elementType == .secureTextField ? "" : shownText(field)
         field.typeText(text)
         // A slow runner can drop keys. In a text field, type what's missing
@@ -193,6 +185,7 @@ class LdgrUITestCase: XCTestCase {
             let expected = before + text
             let typed = shownText(field)
             if typed != expected, expected.hasPrefix(typed) {
+                try focusForTyping(field, file: file, line: line)
                 field.typeText(String(expected.dropFirst(typed.count)))
             }
             let final = shownText(field)
@@ -205,7 +198,12 @@ class LdgrUITestCase: XCTestCase {
         // A secure field's value is one bullet per character: retype once if
         // keys were dropped, and fail with the count if they still are.
         if typedCount(field) != text.count {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typedCount(field)))
+            try focusForTyping(field, file: file, line: line)
+            let count = typedCount(field)
+            if count > 0 {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count))
+                try focusForTyping(field, file: file, line: line)
+            }
             field.typeText(text)
         }
         let typed = typedCount(field)
@@ -213,6 +211,23 @@ class LdgrUITestCase: XCTestCase {
             throw failure("Typed \(text.count) characters into \(identifier), it has \(typed)",
                           file: file, line: line)
         }
+    }
+
+    @MainActor
+    private func focusForTyping(_ field: XCUIElement, file: StaticString, line: UInt) throws {
+        func ready() -> Bool {
+            #if os(iOS)
+            // Check focus after the keyboard appears: its transition can steal the first tap.
+            guard app.keyboards.firstMatch.exists else { return false }
+            #endif
+            return hasFocus(field)
+        }
+        for _ in 0..<3 {
+            if ready() { return }
+            open(field)
+            if poll(timeout: 3, ready) { return }
+        }
+        try waitFor(field, toBe: "ready for typing", timeout: 5, file: file, line: line) { _ in ready() }
     }
 
     /// A text field's text (empty while it shows its placeholder).

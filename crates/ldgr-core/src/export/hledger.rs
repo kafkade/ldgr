@@ -34,7 +34,10 @@ pub fn to_hledger(transactions: &[Transaction]) -> String {
                 let _ = write!(out, "{}{}", " ".repeat(pad), fmt_amt(amt));
             }
             if let Some(a) = &posting.balance_assertion {
-                let _ = write!(out, " = {}", fmt_amt(a));
+                // Without an amount, the assertion needs the two-space separator
+                // after the account name, or it reads as part of the name.
+                let sep = if posting.amount.is_some() { " " } else { "  " };
+                let _ = write!(out, "{sep}= {}", fmt_amt(a));
             }
             if let Some(c) = &posting.comment {
                 let _ = write!(out, "  ; {c}");
@@ -78,6 +81,7 @@ mod tests {
                     status: Status::Unmarked,
                     comment: None,
                     tags: HashMap::new(),
+                    source_line: 0,
                 },
                 Posting {
                     account: "Assets:Checking".into(),
@@ -89,6 +93,7 @@ mod tests {
                     status: Status::Unmarked,
                     comment: None,
                     tags: HashMap::new(),
+                    source_line: 0,
                 },
             ],
             tags: HashMap::new(),
@@ -109,5 +114,25 @@ mod tests {
         let out = to_hledger(&[sample()]);
         let parsed = crate::accounting::parser::parse_journal(&out).unwrap();
         assert_eq!(parsed.transactions.len(), 1);
+    }
+
+    #[test]
+    fn an_elided_posting_with_an_assertion_round_trips() {
+        let source = "2024-01-15 x\n    Expenses:A  5 USD\n    Assets:B  = 95 USD\n";
+        let journal = crate::accounting::parser::parse_journal(source).unwrap();
+        let reparsed =
+            crate::accounting::parser::parse_journal(&to_hledger(&journal.transactions)).unwrap();
+        let posting = &reparsed.transactions[0].postings[1];
+        assert_eq!(posting.account, "Assets:B");
+        assert!(posting.amount.is_none());
+        assert_eq!(
+            posting
+                .balance_assertion
+                .as_ref()
+                .unwrap()
+                .quantity
+                .to_string(),
+            "95"
+        );
     }
 }

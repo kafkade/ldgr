@@ -48,6 +48,7 @@ fn to_accounting_posting(p: &store::Posting) -> acct::Posting {
         status: acct::Status::Unmarked,
         comment: None,
         tags: std::collections::HashMap::new(),
+        source_line: 0,
     }
 }
 
