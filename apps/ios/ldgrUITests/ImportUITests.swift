@@ -37,6 +37,9 @@ final class ImportUITests: LdgrUITestCase {
         let done = dialogButton("Done")
         try waitFor(done)
         open(done)
+        // Done closes the import, not only the alert.
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 15), "the import sheet stayed open after Done")
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "the result alert came back")
         try reveal(element("tx.row.Corner Cafe"))
         XCTAssertTrue(element("tx.row.Whole Foods Market").exists)
 

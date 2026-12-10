@@ -90,6 +90,7 @@ struct StatementImportView: View {
     let store: VaultDataStore
 
     @State private var model: StatementImportModel
+    @State private var showResult = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayPrecisions) private var precisions
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -122,6 +123,9 @@ struct StatementImportView: View {
         #endif
         .privacySensitive()
         .task { await model.start(client: client) }
+        .onChange(of: showResult) { _, shown in
+            if !shown, model.result != nil { dismiss() }
+        }
         .alert("Import", isPresented: Binding(
             get: { model.errorMessage != nil && model.result == nil },
             set: { if !$0 { model.errorMessage = nil } }
@@ -130,8 +134,11 @@ struct StatementImportView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .alert("Imported", isPresented: Binding(get: { model.result != nil }, set: { _ in })) {
-            Button("Done") { dismiss() }
+        // The sheet closes once the alert has: dismissing it from the alert's
+        // own button can close only the alert on the Mac, and a binding that
+        // ignores the alert's dismissal brought it back over the old sheet.
+        .alert("Imported", isPresented: $showResult) {
+            Button("Done") {}
                 .accessibilityIdentifier("import.done")
         } message: {
             Text(resultMessage)
@@ -705,6 +712,7 @@ struct StatementImportView: View {
     private func commit() async {
         await model.commit(client: client, accountCommodity: account?.commodity)
         if model.result != nil {
+            showResult = true
             store.ledgerChanged()
             await store.reload(client: client)
         }
