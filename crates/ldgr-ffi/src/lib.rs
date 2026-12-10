@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ldgr_core::accounting::balancing;
-use ldgr_core::accounting::parser::{ParseError, parse_journal};
 use ldgr_core::accounting::quantity;
 use ldgr_core::accounting::reports;
 use ldgr_core::accounting::tags::{self as tag_rules, Tag};
@@ -32,7 +31,6 @@ use ldgr_core::storage::account_tree;
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
 use ldgr_core::storage::commodities;
 use ldgr_core::storage::error::StorageError;
-use ldgr_core::storage::journal_import;
 use ldgr_core::storage::opening_balances;
 use ldgr_core::storage::prices;
 use ldgr_core::storage::register;
@@ -47,6 +45,7 @@ use zeroize::Zeroizing;
 uniffi::include_scaffolding!("ldgr");
 
 mod bank_import;
+mod journal_import;
 mod migrate;
 #[cfg(feature = "server-sync")]
 mod sync;
@@ -54,6 +53,7 @@ mod sync;
 pub use sync::*;
 
 pub use bank_import::*;
+pub use journal_import::*;
 
 // ── Error Type ─────────────────────────────────────────────────────────────────
 
@@ -427,6 +427,10 @@ enum VaultState {
         conn: Connection,
         /// Generation this session was unlocked under.
         session: u64,
+        /// Random identity of this session, unique across handles and unlocks
+        /// (generations restart at zero on a new handle). Binds previews to
+        /// the session they were made in.
+        nonce: [u8; 16],
         /// Shared lease on the vault directory, released after `conn` closes
         /// (fields drop in order), so a reset can't delete an open store.
         _lease: OpenLease,
@@ -689,6 +693,7 @@ struct Session<'a> {
     vault: &'a UnlockedVault,
     conn: &'a Connection,
     generation: u64,
+    nonce: &'a [u8; 16],
 }
 
 impl Session<'_> {
@@ -1091,6 +1096,7 @@ impl LdgrVault {
                 vault,
                 conn,
                 session,
+                nonce,
                 ..
             } = &*state
             else {
@@ -1104,6 +1110,7 @@ impl LdgrVault {
                 vault,
                 conn,
                 generation: *session,
+                nonce,
             };
             f(&s).map_err(|e| {
                 if s.check().is_ok() {
@@ -1166,6 +1173,12 @@ impl LdgrVault {
                     vault,
                     conn,
                     session: generation,
+                    nonce: {
+                        use rand::Rng as _;
+                        let mut nonce = [0u8; 16];
+                        rand::rng().fill_bytes(&mut nonce);
+                        nonce
+                    },
                     _lease: lease,
                 },
             )
@@ -2277,27 +2290,6 @@ impl LdgrVault {
         })
     }
 
-    /// Import an hledger-journal document into the vault.
-    ///
-    /// Parses `source` as the supported hledger journal subset, then creates any
-    /// referenced accounts (inferring type from the top-level name segment) and
-    /// inserts each transaction, all in one SQL transaction: on any error —
-    /// including a lock requested mid-import (`Cancelled`) — nothing is written,
-    /// so retrying is safe. Unsupported syntax produces an
-    /// [`LdgrError::InvalidInput`] listing the offending line numbers.
-    pub fn import_journal(&self, source: String) -> Result<FfiImportSummary, LdgrError> {
-        self.guarded(|| {
-            let journal = parse_journal(&source).map_err(format_parse_errors)?;
-            self.write(|tx, _| {
-                let summary = journal_import::import_journal_in(tx, &journal)?;
-                Ok(FfiImportSummary {
-                    accounts_created: summary.accounts_created,
-                    transactions_imported: summary.transactions_imported,
-                })
-            })
-        })
-    }
-
     /// Delete transaction `id` (a soft delete recorded for sync), if it's
     /// still at `expected_version`, the version last read (R-05); otherwise
     /// nothing is written and the error is `Conflict`. A transaction that no
@@ -2684,18 +2676,6 @@ fn session_key_bytes(key: Vec<u8>) -> Result<[u8; 32], LdgrError> {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-/// Collect journal [`ParseError`]s into a single `InvalidInput` error whose
-/// message lists each offending line number, preserving the parser's context.
-fn format_parse_errors(errors: Vec<ParseError>) -> LdgrError {
-    use std::fmt::Write as _;
-
-    let mut msg = format!("journal has {} error(s):", errors.len());
-    for err in &errors {
-        let _ = write!(msg, "\n  {err}");
-    }
-    LdgrError::InvalidInput(msg)
-}
-
 /// Build a [`SyncContext`] for the next local mutation: the vault's device id
 /// plus a freshly-ticked Lamport clock. Used by the `_with_sync` storage
 /// variants so every write atomically records an outbox event for sync.
@@ -3072,6 +3052,7 @@ fn to_accounting_posting(p: &transactions::Posting) -> Result<acct::Posting, Ldg
         status: acct::Status::Unmarked,
         comment: None,
         tags: std::collections::HashMap::new(),
+        source_line: 0,
     })
 }
 
@@ -4717,7 +4698,7 @@ mod tests {
         let (dir, vault) = unlocked_vault();
         vault
             .import_journal(
-                "2024-01-01 * (42) Shop ; note\n    Assets:Cash  -5 USD = 95 USD\n    Expenses:Food\n"
+                "2024-01-01 * (42) Shop ; note\n    Assets:Cash  -5 USD = -5 USD\n    Expenses:Food\n"
                     .into(),
             )
             .unwrap();
@@ -4751,7 +4732,7 @@ mod tests {
         assert_eq!(stored.code.as_deref(), Some("42"));
         assert_eq!(stored.comment.as_deref(), Some("note"));
         let asserted = &stored.postings[0];
-        assert_eq!(asserted.balance_assertion_quantity.as_deref(), Some("95"));
+        assert_eq!(asserted.balance_assertion_quantity.as_deref(), Some("-5"));
 
         drop(dir);
     }

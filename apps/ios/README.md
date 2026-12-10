@@ -97,7 +97,8 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | `LDGR_DATA_DIR=<name>` | The vault lives in `<name>` inside the app's temporary directory; only a bare folder name is accepted. |
 | `LDGR_FIXTURE=demo` | On first launch, creates that vault with the fixture password and imports the demo journal (`UITestHooks.demoJournal`, expected balances in its comment), then leaves it locked. |
 | `LDGR_APPEARANCE=light\|dark` | Forces the colour scheme, for screenshots. |
-| `LDGR_IMPORT_FIXTURE=csv` | "Import Statement…" opens `UITestHooks.importStatementCSV` instead of the system file picker. |
+| `LDGR_IMPORT_FIXTURE=csv` | Bank statement import opens `UITestHooks.importStatementCSV` instead of the system file picker. |
+| `LDGR_IMPORT_FIXTURE=journal\|journal-bad` | Journal import opens a valid or invalid `UITestHooks` journal instead of the system file picker. |
 
 `LdgrUITestCase.makeApp` sets both, turns device unlock off and pins auto-lock so a run
 never depends on earlier ones. Its helpers hide the platform differences (tap or click, tab

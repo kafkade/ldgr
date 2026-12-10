@@ -28,6 +28,9 @@ pub fn run(file: &str) -> Result<()> {
             eprintln!();
             for err in &errors {
                 eprintln!("  {err}");
+                if !err.source_line().is_empty() {
+                    eprintln!("    {}", err.source_line());
+                }
                 eprintln!();
             }
             std::process::exit(1);

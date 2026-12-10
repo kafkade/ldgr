@@ -200,6 +200,7 @@ mod tests {
                 status: Status::Unmarked,
                 comment: None,
                 tags: HashMap::new(),
+                source_line: 0,
             }],
         }
     }

@@ -346,6 +346,37 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(again.rows.map(\.status), [.duplicate, .new])
     }
 
+    /// R-09: a commit after the ledger changed re-previews; problems block it.
+    @MainActor
+    func testJournalImportModelRepreviewsAfterAConflict() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let client = try LdgrClient(path: directory.path)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        _ = try await client.createVault(password: Self.password, name: "Ledger")
+        let journal = Data("2024-01-01 Opening\n    Assets:Cash  10 USD\n    Equity:Opening\n".utf8)
+        let session = try XCTUnwrap(client.session)
+
+        let model = JournalImportModel(picked: PickedStatement(fileName: "a.journal", data: journal, session: session))
+        await model.runPreview(client: client)
+        XCTAssertEqual(model.readiness, "Ready to import 1")
+        XCTAssertEqual(model.preview?.newAccounts.count, 2)
+        // The ledger changes after the preview: the commit is refused and
+        // the preview refreshed.
+        _ = try await client.addAccount(name: "Assets:Cash", type: .asset)
+        await model.commit(client: client)
+        XCTAssertNil(model.result)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.preview?.newAccounts.count, 1)
+        await model.commit(client: client)
+        XCTAssertEqual(model.result?.transactionsImported, 1)
+
+        let bad = Data("2024-01-02 x\n    Assets:Cash  1 USD\n    Equity:Opening  1 USD\n".utf8)
+        let blocked = JournalImportModel(picked: PickedStatement(fileName: "b.journal", data: bad, session: session))
+        await blocked.runPreview(client: client)
+        XCTAssertEqual(blocked.readiness, "1 problem · nothing will be imported")
+        XCTAssertFalse(blocked.canCommit)
+    }
+
     // MARK: - Vault lifecycle (#363)
 
     /// R-03: only an empty folder means "no vault"; anything else the app

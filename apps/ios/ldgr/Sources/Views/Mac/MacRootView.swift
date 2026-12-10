@@ -1,6 +1,5 @@
 #if os(macOS)
 import SwiftUI
-import UniformTypeIdentifiers
 import LdgrSwift
 
 /// Native macOS navigation shell: a `NavigationSplitView` sidebar + detail
@@ -18,9 +17,8 @@ struct MacRootView: View {
     /// The transaction inspector's edit survives switching sections.
     @State private var transactionInspector = TransactionInspectorModel()
     @State private var showSettings = false
-    @State private var showImporter = false
+    @State private var importingJournal = false
     @State private var importingStatement = false
-    @State private var infoMessage: String?
 
     /// Sidebar sections. Mirrors the iOS tabs so the view models and content
     /// views are shared verbatim.
@@ -66,18 +64,8 @@ struct MacRootView: View {
         .sheet(isPresented: $showSettings) {
             SettingsView(appState: appState, client: client, store: store, syncManager: syncManager)
         }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: MacRootView.journalContentTypes,
-            allowsMultipleSelection: false,
-            onCompletion: handleImportResult
-        )
         .statementImporter(isPresented: $importingStatement, client: client, store: store)
-        .alert("ldgr", isPresented: infoAlertBinding) {
-            Button("OK") { infoMessage = nil }
-        } message: {
-            Text(infoMessage ?? "")
-        }
+        .journalImporter(isPresented: $importingJournal, client: client, store: store)
         // Expose this window's actions to the macOS menu bar while it is key.
         .focusedSceneValue(\.ldgrWindowActions, windowActions)
     }
@@ -175,7 +163,7 @@ struct MacRootView: View {
         LdgrWindowActions(
             newTransaction: { showNewTransaction = true },
             importStatement: { importingStatement = true },
-            importJournal: { showImporter = true },
+            importJournal: { importingJournal = true },
             lock: { lockVault() },
             sync: { Task { await syncManager.sync(client: client) } },
             canSync: !syncManager.isSyncing && syncManager.isServerConfigured
@@ -184,71 +172,6 @@ struct MacRootView: View {
 
     private func lockVault() {
         appState.lock(client: client)
-    }
-
-    // MARK: - Import
-
-    /// Content types offered by the import picker. hledger journals are plain
-    /// text; `.journal`/`.ledger` extensions are matched loosely.
-    private static let journalContentTypes: [UTType] = {
-        var types: [UTType] = [.plainText, .text, .data]
-        if let journal = UTType(filenameExtension: "journal") { types.insert(journal, at: 0) }
-        if let ledger = UTType(filenameExtension: "ledger") { types.insert(ledger, at: 0) }
-        return types
-    }()
-
-    private func handleImportResult(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            // Bound to the session open now: a relock meanwhile cancels it.
-            guard let url = urls.first, let session = client.session else { return }
-            Task { await importJournal(from: url, session: session) }
-        case .failure(let error):
-            infoMessage = error.localizedDescription
-        }
-    }
-
-    /// Read the selected journal file and apply it to the vault, then refresh
-    /// the shared store so the imported data appears immediately.
-    private func importJournal(from url: URL, session: UInt64) async {
-        let needsScope = url.startAccessingSecurityScopedResource()
-        defer {
-            if needsScope { url.stopAccessingSecurityScopedResource() }
-        }
-
-        let source: String
-        do {
-            source = try String(contentsOf: url, encoding: .utf8)
-        } catch {
-            infoMessage = "Couldn't read \(url.lastPathComponent): \(error.localizedDescription)"
-            return
-        }
-
-        do {
-            let summary = try await client.importJournal(source: source, session: session)
-            store.ledgerChanged()
-            await store.reload(client: client)
-            await syncManager.refreshStatus(client: client)
-            let txnLabel = summary.transactionsImported == 1 ? "transaction" : "transactions"
-            let acctLabel = summary.accountsCreated == 1 ? "account" : "accounts"
-            infoMessage = """
-            Imported \(url.lastPathComponent).
-
-            \(summary.transactionsImported) \(txnLabel), \
-            \(summary.accountsCreated) new \(acctLabel).
-            """
-        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
-            // Locked meanwhile: nothing was imported.
-        } catch {
-            infoMessage = error.localizedDescription
-        }
-    }
-
-    private var infoAlertBinding: Binding<Bool> {
-        Binding(
-            get: { infoMessage != nil },
-            set: { if !$0 { infoMessage = nil } }
-        )
     }
 }
 #endif

@@ -41,11 +41,21 @@ account name and an optional amount.
     Assets:Checking
 ```
 
-- **Account names**: colon-separated hierarchy (e.g., `Assets:Checking:Chase`).
-  May contain letters, digits, spaces, hyphens, underscores, and colons.
+- **Account names**: colon-separated hierarchy (e.g., `Assets:Checking:Chase`)
+  starting with one of the five roots — `Assets`, `Liabilities`, `Income`,
+  `Expenses`, `Equity` — which sets the account's type. The root may be written
+  in any capitalization (`assets:checking`); the import stores it as
+  `Assets:checking` and the preview says so. Any other root is an error with
+  its line number. Names follow the app's account name rules (no empty
+  segments, no `;`, no two consecutive spaces).
+- **Existing accounts**: a name equal to an existing account's ignoring case
+  posts to that account. Posting to an archived account is an error; restore
+  the account first.
 - **Amount-less postings**: at most one posting per transaction may omit the
   amount. ldgr infers the balancing amount.
 - **Amount separation**: at least 2 spaces between account name and amount.
+- **Balance**: every transaction must balance exactly in each commodity;
+  an unbalanced transaction is an error with its line number.
 
 ### Amounts
 
@@ -76,7 +86,17 @@ A posting may include a balance assertion after the amount, introduced by `=`:
 ```
 
 The assertion states the expected account balance *after* this posting. Only
-single-commodity assertions are supported.
+single-commodity assertions are supported. With an inferred amount, put two
+spaces between the account name and `=` (`Assets:Checking  = 1457.50 USD`).
+This checks the balance; it does not assign the balance or infer a second
+posting's amount.
+
+Assertions are checked before anything is written, against the account alone
+(not its sub-accounts) in the asserted commodity: the vault's postings dated on
+or before the transaction's date, then the journal's transactions in date
+order (file order within a day), each posting counted before its own assertion.
+A failed assertion stops the import; the preview shows the line, the expected
+balance and the balance the account would have.
 
 ### Comments and Tags
 
@@ -100,7 +120,8 @@ single-commodity assertions are supported.
   characters, no `;` or line breaks, no part that reads as a tag), and no
   comma-separated part is empty. Tag order and the spacing around commas and
   colons are normalized. Any other comment is kept exactly as written, as the
-  note, with no tags. Posting comments are not imported.
+  note, with no tags. Posting comments and separate indented comment lines
+  are not imported.
 
 ### Account Declarations
 
@@ -109,16 +130,22 @@ account Assets:Checking
 account Expenses:Food:Groceries
 ```
 
-Declares an account name. Used for validation and auto-completion.
+Declares an account name: the import creates it even if no transaction uses
+it. The root sets the account type; `type:` tags and indented sub-directives
+under `account` are errors. Separate an inline comment with at least two
+spaces before `;`, as in hledger.
 
 ### Commodity Declarations
 
 ```journal
 commodity USD
-commodity EUR
+commodity 1,000.000 BTC
 ```
 
-Declares a commodity symbol.
+Defines a commodity. Its display precision comes from the sample amount if
+there is one (`1,000.000 BTC` → 3 decimals), else the most decimals the
+journal uses for that symbol, else 2. A commodity already defined in the vault
+keeps its definition. Indented sub-directives (`format`, `note`) are an error.
 
 ### Price Directives
 
@@ -128,6 +155,22 @@ P 2024-01-15 EUR 1.08 USD
 ```
 
 Records a market price: on `DATE`, one unit of `COMMODITY` is worth `AMOUNT`.
+A price the vault already has for the same pair and date is skipped; a
+different value for that pair and date is an error.
+
+### Preview and import
+
+The app previews an import before writing anything: the transactions, new
+accounts (and existing accounts the journal spells differently), commodities,
+prices, the date range and the number of balance assertions checked — or every
+problem, by line. Problem messages never repeat the file's amounts, names or
+text. Transactions that match ones already in the vault (same date,
+description and postings) are counted as a warning; importing them anyway adds
+them again.
+
+The import is all or nothing, in one write. It goes ahead only if the file and
+the ledger are unchanged since the preview and the vault hasn't been locked in
+between; otherwise the app previews again.
 
 ## Unsupported Features
 
@@ -141,7 +184,13 @@ journal containing these features produces a clear error with the line number.
 | Periodic transactions | `~ monthly` | Use ldgr's budgeting module instead |
 | Multi-commodity balance assertions | `= 100 USD, 0.5 BTC` | Use single-commodity assertions |
 | Lot/cost notation | `10 AAPL {185.50 USD}` | Use ldgr's native lot tracking |
-| Total cost notation | `10 AAPL @@ 1855 USD` | Use ldgr's native lot tracking |
+| Unit and total cost notation | `10 AAPL @ 185.50 USD`, `@@ 1855 USD` | Post the converted amount and record a `P` price |
+| Sub-account-inclusive or exact assertions | `=*`, `==` | Use `=` |
+| Secondary dates | `2024-01-15=2024-01-17` | Remove the second date |
+| Posting dates | `; date:2024-01-17`, `; [2024-01-17]` | Split into separate transactions |
+| Posting status | `* Assets:Checking` (on an indented posting line) | Mark the transaction instead |
+| Virtual postings | `(Assets:Budget)`, `[Assets:Budget]` | Use real postings |
+| Directive sub-lines | indented lines under `account` or `commodity` | Remove them |
 | Valuation expressions | `V`, `--value` | Use ldgr's market data module |
 | Inline math | `($10 + $20)` | Pre-compute amounts |
 | Timedot format | `.journal.timedot` | Convert to standard journal format |
@@ -161,6 +210,8 @@ journal containing these features produces a clear error with the line number.
 | Auto-balance | Tolerant of floating-point rounding | Exact `Decimal` arithmetic; no tolerance |
 | Date separators | `-` or `/` accepted | Same |
 | Multiple amount-less postings | Allowed with virtual postings | Error: at most one per transaction |
+| Account roots | Any top-level name | One of the five roots, any capitalization; normalized on import |
+| Account names | Case-sensitive | Case-insensitive: `assets:cash` is `Assets:Cash` |
 
 ## Grammar (Informal BNF)
 
@@ -171,8 +222,8 @@ blank       = NEWLINE
 comment     = [ INDENT ] (";" | "#") TEXT NEWLINE
 
 directive   = account_decl | commodity_decl | price_dir | unsupported_dir
-account_decl   = "account" SPACE account_name NEWLINE
-commodity_decl = "commodity" SPACE symbol NEWLINE
+account_decl   = "account" SPACE account_name [ SEP ";" TEXT ] NEWLINE
+commodity_decl = "commodity" SPACE ( symbol | amount ) NEWLINE
 price_dir      = "P" SPACE date SPACE symbol SPACE amount NEWLINE
 unsupported_dir = ("include" | "=" | "~" | "payee" | "tag" | ...) TEXT NEWLINE → ERROR
 
@@ -201,6 +252,12 @@ INDENT      = SPACE SPACE { SPACE } | TAB  (2+ spaces or tab)
 ## Migration Guide
 
 ### Importing from hledger
+
+In the app: **Transactions → Import → hledger Journal…** (on the Mac, also
+**File → Import hledger Journal…**, ⇧⌘I). Pick the file, read the preview, then
+import.
+
+With the CLI (development builds):
 
 ```sh
 # Validate before import

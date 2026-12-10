@@ -242,6 +242,9 @@ The ledger store's encryption does not cover every local record:
   sync as sealed events like other vault data. Imported transactions keep the
   bank's transaction id (OFX `FITID` or a CSV id column) as their hledger code,
   inside the vault.
+- Journal import (R-09) uses the same in-memory reading and picker-copy
+  cleanup. Assertion values appear only in the import preview, not in errors
+  or logs. Committed data is stored in the encrypted vault.
 - Native SQLCipher memory locking is not enabled; key material, decrypted pages
   and web/WASM plaintext buffers remain process-memory/swap concerns.
 

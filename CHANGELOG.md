@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Account register screen in the iPhone and Mac app: one account's transactions (optionally with its sub-accounts) newest first, with the running balance per commodity after each one. Search by payee, description or amount, filter by status and date range, and page through long histories (more load as you scroll on iPhone; Load More on the Mac, where the register is a table). Running balances always reflect the full history, whatever the filters. Selecting a transaction opens its current version for editing
 - Commodities and prices in the iPhone and Mac app (Accounts › Commodities & Prices): every currency, stock or other commodity your amounts use is listed. Define one to set how many decimal places its amounts show; amounts are rounded on screen only and stored exactly as entered. Enter, edit and delete manual prices (1 unit of a commodity in another, on a date), one per pair and day. Commodity definitions and prices are vault data and sync with the rest of the ledger
 - Settings in the iPhone and Mac app to lock the vault after a period without use (1, 5 or 15 minutes), in addition to locking when you leave the app
+- Preview an hledger journal before importing on iPhone or Mac (R-09): see the transactions, new accounts, commodities and prices it would add, plus warnings for transactions that look already imported. Unbalanced transactions, failed balance assertions and unsupported syntax are reported by line and block the entire import.
 
 ### Changed
 
@@ -131,6 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Journal import is all or nothing: if any entry fails, or the vault is locked during the import, nothing is imported, so the import can simply be retried
 - New account names in the iPhone and Mac app must start with the root that matches their type (`Assets`, `Liabilities`, `Equity`, `Income` or `Expenses`), can't contain empty parts, double spaces, tabs or `;` (so they export cleanly to hledger), and can't match another account's name ignoring case
 - The unlock screen in the iPhone and Mac app is redesigned: a navy screen with the ldgr mark and wordmark, a dark password field and a paper Unlock button, the same in light and dark appearance, and it scrolls instead of cutting text off at large text sizes
+- The Transactions toolbar now offers **Bank Statement…** and **hledger Journal…** under **Import**. On the Mac, the existing File menu shortcuts still work.
 
 ### Removed
 
