@@ -234,8 +234,9 @@ that is skipped fails `CI`. Dormant jobs are named `Dormant: …` and are not in
 Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
 
 Hosted macOS runners are capacity-constrained: a job never picked up by a runner is cancelled after
-~15 minutes and fails `CI`. Keep macOS jobs to one per run (the Swift job also runs the macOS Rust
-tests). `.github/workflows/ci-retry.yml` (not a required check) reruns the failed jobs of the latest
+~15 minutes and fails `CI`. Apple checks run as two parallel macOS jobs, `Apple (macOS)` (which
+also runs the macOS Rust tests) and `Apple (iOS)`, as in kafkade/toku; don't add more. Each uploads
+its `.xcresult` when it fails. `.github/workflows/ci-retry.yml` (not a required check) reruns the failed jobs of the latest
 CI run for a branch, up to twice, only when a job was cancelled because no runner acquired it.
 
 ## PR Title Format

@@ -286,6 +286,66 @@ final class AppTests: XCTestCase {
         XCTAssertTrue(model.commodities.isEmpty && !model.hasLoaded)
     }
 
+    // MARK: - Statement import (#368, #369)
+
+    /// N-03: picker copies (`Documents/Inbox`, `tmp/*-Inbox`) are removed,
+    /// and nothing else is.
+    func testImportStagingPurgesOnlyPickerCopies() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let documents = root.appendingPathComponent("Documents")
+        let temporary = root.appendingPathComponent("tmp")
+        let kept = [documents.appendingPathComponent("vault/vault.ldgr"), temporary.appendingPathComponent("ldgr-uitest/x")]
+        let removed = [
+            documents.appendingPathComponent("Inbox/statement.csv"),
+            temporary.appendingPathComponent("com.kafkade.ldgr-Inbox/statement.ofx"),
+        ]
+        for file in kept + removed {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: file)
+        }
+        ImportStaging.purge(documents: documents, temporary: temporary)
+        XCTAssertTrue(kept.allSatisfy { fm.fileExists(atPath: $0.path) })
+        XCTAssertFalse(removed.contains { fm.fileExists(atPath: $0.deletingLastPathComponent().path) })
+    }
+
+    /// R-07: the model previews, commits the chosen rows, saves the mapping as
+    /// a profile, and the next import of the bank's file picks the profile and
+    /// finds every row already imported.
+    @MainActor
+    func testStatementImportModelCommitsAndRemembersTheProfile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let client = try LdgrClient(path: directory.path)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        _ = try await client.createVault(password: Self.password, name: "Ledger")
+        let checking = try await client.addAccount(name: "Assets:Checking", type: .asset, commodity: "USD")
+        let csv = Data("Date;Payee;Debit;Credit\n15.01.2024;Bakery;4,50;\n16.01.2024;Salary;;2.500,00\n".utf8)
+        let session = try XCTUnwrap(client.session)
+
+        let model = StatementImportModel(picked: PickedStatement(fileName: "bank.csv", data: csv, session: session))
+        await model.start(client: client)
+        XCTAssertEqual(model.mapping.amount, .split(outColumn: 2, inColumn: 3))
+        XCTAssertTrue(model.mapping.decimalComma)
+        model.accountId = checking
+        model.commodity = "USD"
+        await model.runPreview(client: client, accountCommodity: "USD")
+        XCTAssertEqual(model.rows.map(\.amount), ["-4.50", "2500.00"])
+        XCTAssertEqual(model.importCount, 2)
+        model.choices[1]?.include = false
+        await model.commit(client: client, accountCommodity: "USD")
+        XCTAssertNil(model.errorMessage)
+        let result = try XCTUnwrap(model.result)
+        XCTAssertEqual([result.imported, result.skipped, result.accountsCreated], [1, 1, 1])
+
+        let again = StatementImportModel(picked: PickedStatement(fileName: "bank.csv", data: csv, session: session))
+        await again.start(client: client)
+        XCTAssertEqual(again.profileName, "bank")
+        XCTAssertEqual(again.accountId, checking)
+        await again.runPreview(client: client, accountCommodity: "USD")
+        XCTAssertEqual(again.rows.map(\.status), [.duplicate, .new])
+    }
+
     // MARK: - Vault lifecycle (#363)
 
     /// R-03: only an empty folder means "no vault"; anything else the app

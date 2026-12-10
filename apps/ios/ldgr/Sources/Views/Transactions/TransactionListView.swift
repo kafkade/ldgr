@@ -16,6 +16,7 @@ struct TransactionListView: View {
     @State private var presentedForm: FormPresentation?
     @State private var errorMessage: String?
     @State private var pendingDelete: Transaction?
+    @State private var importingStatement = false
 
     enum FormPresentation: Identifiable {
         case add
@@ -82,10 +83,17 @@ struct TransactionListView: View {
                 }
                 .accessibilityIdentifier("tx.new")
             }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Import Statement…", systemImage: "square.and.arrow.down") {
+                    importingStatement = true
+                }
+                .accessibilityIdentifier("tx.importStatement")
+            }
             ToolbarItem(placement: .secondaryAction) {
                 filterMenu
             }
         }
+        .statementImporter(isPresented: $importingStatement, client: client, store: store)
         .sheet(item: $presentedForm) { form in
             switch form {
             case .add:

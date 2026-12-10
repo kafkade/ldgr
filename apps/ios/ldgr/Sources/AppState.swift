@@ -207,6 +207,7 @@ final class AppState {
         lockEpoch &+= 1
         client?.cancelVaultCreation()
         client?.close()
+        ImportStaging.purge()
         errorMessage = nil
         if status == .unlocked || status == .unlocking {
             status = .locked

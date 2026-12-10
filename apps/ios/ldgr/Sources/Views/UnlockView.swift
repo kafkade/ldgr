@@ -15,82 +15,59 @@ struct UnlockView: View {
         !password.isEmpty && !isUnlocking
     }
 
+    @ScaledMetric(relativeTo: .largeTitle) private var wordmarkHeight: CGFloat = 40
+    @ScaledMetric(relativeTo: .largeTitle) private var glyphWidth: CGFloat = 84
+    /// The visible height, so the content centres when it fits and scrolls
+    /// when large text makes it taller.
+    @State private var minHeight: CGFloat = 0
+
+    /// The lock screen is the night concourse: the navy ground with paper type,
+    /// the glyph and wordmark, and nothing from the ledger (DESIGN.md).
     var body: some View {
         NavigationStack {
-            VStack(spacing: 32) {
-                Spacer()
-
-                // App icon
-                VStack(spacing: 12) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 64))
-                        .foregroundStyle(.tint)
-                    Text("ldgr")
-                        .font(.largeTitle.weight(.bold))
-                    Text("Enter your master password")
+            ScrollView {
+                VStack(spacing: 0) {
+                    BrandGlyph()
+                        .frame(width: glyphWidth)
+                    Image("Wordmark")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: wordmarkHeight)
+                        .foregroundStyle(Color("LedgerPaper"))
+                        .padding(.top, 22)
+                        .accessibilityLabel("ldgr")
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Locked. Enter your master password.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                        .foregroundStyle(Color("LedgerBoardSecondary"))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
 
-                // Password field
-                VStack(spacing: 12) {
-                    SecureField("Master password", text: $password)
-                        .textContentType(.password)
-                        .accessibilityIdentifier("unlock.password")
-                        .submitLabel(.go)
-                        .padding()
-                        .background(.ultraThinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .onSubmit {
-                            if canUnlock {
-                                Task { await unlockWithPassword() }
-                            }
-                        }
+                    passwordField
+                        .padding(.top, 36)
+                    unlockButton
+                        .padding(.top, 14)
 
-                    Button {
-                        Task { await unlockWithPassword() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isUnlocking && !appState.isBiometricEnabled {
-                                ProgressView()
-                                    .padding(.trailing, 4)
-                                Text("Unlocking…")
-                            } else {
-                                Text("Unlock")
-                            }
-                            Spacer()
-                        }
-                        .foregroundStyle(canUnlock ? Color.onAccent : Color.secondary)
+                    if appState.isBiometricEnabled {
+                        biometricButton
+                            .padding(.top, 22)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.brandAccent)
-                    .accessibilityIdentifier("unlock.submit")
-                    .controlSize(.large)
-                    .disabled(!canUnlock)
                 }
-                .padding(.horizontal)
-
-                // Biometric button
-                if appState.isBiometricEnabled {
-                    let bioType = appState.biometricType
-                    Button {
-                        let attempt = (epoch: appState.lockEpoch, generation: client.lockGeneration)
-                        Task { await unlockWithBiometrics(attempt) }
-                    } label: {
-                        Label(
-                            BiometricManager.unlockLabel(for: bioType),
-                            systemImage: BiometricManager.systemImage(for: bioType)
-                        )
-                        .font(.title2)
-                    }
-                    .disabled(isUnlocking)
-                }
-
-                Spacer()
-                Spacer()
+                .frame(maxWidth: 420)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 48)
+                .frame(maxWidth: .infinity, minHeight: minHeight)
             }
-            .padding()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { minHeight = $0 }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(Color("LockGround").ignoresSafeArea())
+            #if os(iOS)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            #else
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            #endif
             .task {
                 // Offer device unlock right away. The attempt is bound to the
                 // lock state *before* the delay and the prompt.
@@ -106,6 +83,68 @@ struct UnlockView: View {
                 Text(biometricErrorMessage)
             }
         }
+        // Night concourse in both appearances: light status bar, caret and
+        // system controls on the navy (whose assets don't change with it).
+        .preferredColorScheme(.dark)
+    }
+
+    private var passwordField: some View {
+        SecureField(
+            "Master password", text: $password,
+            prompt: Text("Master password").foregroundStyle(Color("LedgerBoardSecondary"))
+        )
+        .textContentType(.password)
+        .accessibilityIdentifier("unlock.password")
+        .submitLabel(.go)
+        .textFieldStyle(.plain)
+        .font(.body)
+        .foregroundStyle(Color("LedgerPaper"))
+        .tint(Color("LedgerPaper"))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(Color("LockField"), in: RoundedRectangle(cornerRadius: 10))
+        .onSubmit {
+            if canUnlock {
+                Task { await unlockWithPassword() }
+            }
+        }
+    }
+
+    private var unlockButton: some View {
+        Button {
+            Task { await unlockWithPassword() }
+        } label: {
+            HStack(spacing: 8) {
+                if isUnlocking && !appState.isBiometricEnabled {
+                    ProgressView()
+                        .tint(Color("LockGround"))
+                    Text("Unlocking…")
+                } else {
+                    Text("Unlock")
+                }
+            }
+        }
+        .buttonStyle(PaperButtonStyle())
+        .accessibilityIdentifier("unlock.submit")
+        .disabled(!canUnlock)
+    }
+
+    private var biometricButton: some View {
+        let bioType = appState.biometricType
+        return Button {
+            let attempt = (epoch: appState.lockEpoch, generation: client.lockGeneration)
+            Task { await unlockWithBiometrics(attempt) }
+        } label: {
+            Label(
+                BiometricManager.unlockLabel(for: bioType),
+                systemImage: BiometricManager.systemImage(for: bioType)
+            )
+            .font(.body.weight(.medium))
+            .foregroundStyle(Color("LedgerBoardSecondary"))
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .disabled(isUnlocking)
     }
 
     // MARK: - Password Unlock
@@ -188,5 +227,25 @@ struct UnlockView: View {
         } catch {
             appState.unlockFailed(error.localizedDescription)
         }
+    }
+}
+
+/// The prominent action on the navy ground: a paper capsule with a navy label.
+/// Disabled, it steps down to the strip tone with a light-blue label, so the
+/// state reads in tone and words, not only opacity.
+private struct PaperButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(isEnabled ? Color("LockGround") : Color("LedgerBoardSecondary"))
+            .background(
+                isEnabled ? Color("LedgerPaper") : Color("LockField"),
+                in: Capsule()
+            )
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .contentShape(Capsule())
     }
 }

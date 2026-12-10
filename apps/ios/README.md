@@ -97,6 +97,7 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | `LDGR_DATA_DIR=<name>` | The vault lives in `<name>` inside the app's temporary directory; only a bare folder name is accepted. |
 | `LDGR_FIXTURE=demo` | On first launch, creates that vault with the fixture password and imports the demo journal (`UITestHooks.demoJournal`, expected balances in its comment), then leaves it locked. |
 | `LDGR_APPEARANCE=light\|dark` | Forces the colour scheme, for screenshots. |
+| `LDGR_IMPORT_FIXTURE=csv` | "Import Statement…" opens `UITestHooks.importStatementCSV` instead of the system file picker. |
 
 `LdgrUITestCase.makeApp` sets both, turns device unlock off and pins auto-lock so a run
 never depends on earlier ones. Its helpers hide the platform differences (tap or click, tab
@@ -109,7 +110,8 @@ named `screen.element` (`setup.password`, `recovery.key`, `unlock.submit`,
 Covered so far: vault creation with the recovery key typed back, relaunch and password
 unlock (J1), the demo ledger's account balances and a register (J2, J4), and adding a
 transaction From → To, a note and tag, the Mac inspector's unsaved-change prompt and a
-confirmed delete (J3). Biometrics,
+confirmed delete (J3), and importing a checking statement over the demo ledger with a
+possible duplicate decided, then finding nothing new on a second import (J5). Biometrics,
 Keychain custody and CloudKit need provisioned builds (#385) and stay out of these tests.
 
 #### Screenshots for design review

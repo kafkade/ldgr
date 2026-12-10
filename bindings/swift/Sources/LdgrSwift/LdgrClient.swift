@@ -828,7 +828,7 @@ public actor LdgrClient {
     /// started), it throws ``LdgrClientError/cancelled`` instead.
     /// With `session`, the call is bound to that session instead (a multi-step
     /// flow such as a sync cycle passes the one it started in).
-    private nonisolated func submit<T: Sendable>(
+    nonisolated func submit<T: Sendable>(
         session: UInt64? = nil,
         ticket: SyncTicket? = nil,
         _ body: @escaping @Sendable (LdgrVault) throws -> T

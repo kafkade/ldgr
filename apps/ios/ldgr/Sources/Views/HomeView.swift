@@ -41,7 +41,7 @@ struct HomeView: View {
                 }
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(appState: appState, client: client, syncManager: SyncManager())
+                SettingsView(appState: appState, client: client, store: VaultDataStore(), syncManager: SyncManager())
             }
             .task {
                 await loadData()

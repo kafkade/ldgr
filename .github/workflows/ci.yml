@@ -228,15 +228,19 @@ jobs:
 
   # ── Swift / iOS / macOS ───────────────────────────────────────────────────────
 
-  swift:
-    name: Swift (Apple platforms)
+  # Two parallel jobs on hosted macOS runners, one per platform (as in
+  # kafkade/toku). Each builds the full XCFramework, which every check and the
+  # Swift package need; the macOS job also runs the macOS leg of `test`.
+
+  apple-macos:
+    name: Apple (macOS)
     needs: changes
     if: needs.changes.outputs.run-apple == 'true'
     # macos-latest is the macOS 26 image with Xcode 26 SDKs. Don't pin the
     # `macos-26` label: hosted capacity for it is constrained and jobs went
     # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -261,7 +265,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: swift-apple
+          key: apple-macos
 
       # The macOS leg of the Test matrix (see `test`); same commands.
       - name: Test shipped crates (macOS)
@@ -285,13 +289,134 @@ jobs:
         run: scripts/check-apple-artifacts.sh xcframework
 
       # LdgrSwift tests (vault lifecycle, wrong password, byte-level ciphertext
-      # check of the working store) on macOS…
+      # check of the working store) on macOS; the iOS job runs them on a simulator.
       - name: Test LdgrSwift (macOS)
         run: |
           cd bindings/swift
           swift test
 
-      # …and on the newest iOS 26+ simulator, so the iOS slice is exercised too.
+      # ── One multiplatform app (N-06/N-07) ────────────────────────────────────
+      # Unsigned CI checks linking and behavior, not provisioned capabilities.
+      # Sandbox/Keychain/CloudKit enforcement needs signed device checks (#358).
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate
+
+      - name: Check the generated project doesn't link the system SQLite
+        run: scripts/check-apple-artifacts.sh manifests
+
+      - name: Verify the single app target and dormant exclusions
+        run: scripts/check-apple-artifacts.sh project
+
+      - name: Build macOS app (ldgr)
+        working-directory: apps/ios
+        run: |
+          xcodebuild build \
+            -project ldgr.xcodeproj \
+            -scheme ldgr \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # The app's own link step can still pick the system SQLite even when the
+      # package tests pass; inspect the built binary.
+      - name: Verify the app links SQLCipher, not the system SQLite
+        run: |
+          scripts/check-apple-artifacts.sh app --archs "arm64 x86_64" \
+            "$RUNNER_TEMP/dd/Build/Products/Debug/ldgr.app"
+
+      # Keep test products separate: a hosted test run rebuilds the app for the
+      # active architecture and embeds its XCTest bundle. UI tests (#426) need a
+      # signed runner on macOS: ad-hoc sign with the sandbox-only entitlements
+      # (iCloud, App Groups and Keychain groups need a provisioning profile).
+      - name: Test app (macOS)
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/app-tests-macos" \
+            -resultBundlePath "$RUNNER_TEMP/app-tests-macos.xcresult" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements \
+            | tee "$RUNNER_TEMP/app-tests-macos.log"
+          for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
+              "AppTests testHostUsesTemporaryVaultDirectory" \
+              "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
+              "AccountsUITests testDemoAccountBalancesAndRegister" \
+              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete" \
+              "ImportUITests testImportAStatementDecideAndReimport"; do
+            grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
+              || { echo "::error::app test $test did not pass on macOS"; exit 1; }
+          done
+
+      # A failed UI test's screenshots and accessibility tree, for runner-only
+      # failures (the macOS runner's screen is 1024×768).
+      - name: Upload macOS test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ldgr-macos-xcresult
+          path: ${{ runner.temp }}/app-tests-macos.xcresult
+          retention-days: 7
+
+  apple-ios:
+    name: Apple (iOS)
+    needs: changes
+    if: needs.changes.outputs.run-apple == 'true'
+    # macos-latest is the macOS 26 image with Xcode 26 SDKs. Don't pin the
+    # `macos-26` label: hosted capacity for it is constrained and jobs went
+    # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Xcode and SDK versions (iOS 26 / macOS 26 required)
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iOS|macOS"
+          xcrun simctl list runtimes | grep -E "iOS"
+          for sdk in iphoneos macosx; do
+            v=$(xcrun --sdk "$sdk" --show-sdk-version)
+            if [ "${v%%.*}" -lt 26 ]; then
+              echo "::error::$sdk SDK $v is older than 26; the app targets iOS 26 / macOS 26"
+              exit 1
+            fi
+          done
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: apple-ios
+
+      - name: Check manifests don't link the system SQLite
+        run: scripts/check-apple-artifacts.sh manifests
+
+      # The script clears OPENSSL_* / LIBSQLITE3_* so SQLCipher uses CommonCrypto.
+      - name: Build XCFramework
+        run: |
+          cd bindings/swift
+          chmod +x ./build-xcframework.sh
+          ./build-xcframework.sh
+
+      # Exactly the iOS, iOS Simulator and macOS slices; CommonCrypto SQLCipher
+      # and no server-sync client in every architecture.
+      - name: Verify the XCFramework
+        run: scripts/check-apple-artifacts.sh xcframework
+
+      # On the newest iOS 26+ simulator, so the iOS slice is exercised too.
       - name: Test LdgrSwift (iOS Simulator)
         run: |
           set -euo pipefail
@@ -330,19 +455,6 @@ jobs:
       - name: Verify the single app target and dormant exclusions
         run: scripts/check-apple-artifacts.sh project
 
-      - name: Build macOS app (ldgr)
-        working-directory: apps/ios
-        run: |
-          xcodebuild build \
-            -project ldgr.xcodeproj \
-            -scheme ldgr \
-            -destination 'generic/platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/dd" \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
-
       # Default (alpha) build: the self-hosted server client is compiled out of
       # both the XCFramework and the app (ADR-012 D-11).
       - name: Build iOS app (ldgr, Simulator)
@@ -377,32 +489,8 @@ jobs:
         run: |
           set -euo pipefail
           P="$RUNNER_TEMP/dd/Build/Products"
-          scripts/check-apple-artifacts.sh app --archs "arm64 x86_64" \
-            "$P/Debug/ldgr.app" "$P/Debug-iphonesimulator/ldgr.app"
+          scripts/check-apple-artifacts.sh app --archs "arm64 x86_64" "$P/Debug-iphonesimulator/ldgr.app"
           scripts/check-apple-artifacts.sh app --archs "arm64" "$P/Debug-iphoneos/ldgr.app"
-
-      # Keep test products separate: a hosted test run rebuilds the app for the
-      # active architecture and embeds its XCTest bundle. UI tests (#426) need a
-      # signed runner on macOS: ad-hoc sign with the sandbox-only entitlements
-      # (iCloud, App Groups and Keychain groups need a provisioning profile).
-      - name: Test app (macOS)
-        working-directory: apps/ios
-        run: |
-          set -euo pipefail
-          xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
-            -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath "$RUNNER_TEMP/app-tests-macos" \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements \
-            | tee "$RUNNER_TEMP/app-tests-macos.log"
-          for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
-              "AppTests testHostUsesTemporaryVaultDirectory" \
-              "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
-              "AccountsUITests testDemoAccountBalancesAndRegister" \
-              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete"; do
-            grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
-              || { echo "::error::app test $test did not pass on macOS"; exit 1; }
-          done
 
       - name: Test app (iOS Simulator)
         working-directory: apps/ios
@@ -411,16 +499,28 @@ jobs:
           xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
             -destination "id=$SIM_UDID" \
             -derivedDataPath "$RUNNER_TEMP/app-tests-ios" \
+            -resultBundlePath "$RUNNER_TEMP/app-tests-ios.xcresult" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             | tee "$RUNNER_TEMP/app-tests-ios.log"
           for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
               "AppTests testHostUsesTemporaryVaultDirectory" \
               "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
               "AccountsUITests testDemoAccountBalancesAndRegister" \
-              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete"; do
+              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete" \
+              "ImportUITests testImportAStatementDecideAndReimport"; do
             grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
               || { echo "::error::app test $test did not pass on iOS"; exit 1; }
           done
+
+      # A failed UI test's screenshots and accessibility tree, for runner-only
+      # failures (the macOS runner's screen is 1024×768).
+      - name: Upload iOS test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ldgr-ios-xcresult
+          path: ${{ runner.temp }}/app-tests-ios.xcresult
+          retention-days: 7
 
   # ── Documentation ─────────────────────────────────────────────────────────────
 
@@ -561,7 +661,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [changes, test, clippy, fmt, wasm, msrv, audit, swift, markdownlint]
+    needs: [changes, test, clippy, fmt, wasm, msrv, audit, apple-macos, apple-ios, markdownlint]
     runs-on: ubuntu-latest
     steps:
       - name: Verify gating jobs
@@ -576,7 +676,8 @@ jobs:
           R_WASM: ${{ needs.wasm.result }}
           R_MSRV: ${{ needs.msrv.result }}
           R_AUDIT: ${{ needs.audit.result }}
-          R_SWIFT: ${{ needs.swift.result }}
+          R_APPLE_MACOS: ${{ needs.apple-macos.result }}
+          R_APPLE_IOS: ${{ needs.apple-ios.result }}
           R_MDLINT: ${{ needs.markdownlint.result }}
         run: |
           set -u
@@ -612,6 +713,7 @@ jobs:
           check "WASM core build" "$F_RUST" "$R_WASM"
           check "MSRV" "$F_RUST" "$R_MSRV"
           check "Security audit" "$F_RUST" "$R_AUDIT"
-          check "Swift (Apple platforms)" "$F_APPLE" "$R_SWIFT"
+          check "Apple (macOS)" "$F_APPLE" "$R_APPLE_MACOS"
+          check "Apple (iOS)" "$F_APPLE" "$R_APPLE_IOS"
           check "Markdown lint" "$F_DOCS" "$R_MDLINT"
           exit "$fail"

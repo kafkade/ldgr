@@ -19,6 +19,7 @@ struct MacRootView: View {
     @State private var transactionInspector = TransactionInspectorModel()
     @State private var showSettings = false
     @State private var showImporter = false
+    @State private var importingStatement = false
     @State private var infoMessage: String?
 
     /// Sidebar sections. Mirrors the iOS tabs so the view models and content
@@ -63,7 +64,7 @@ struct MacRootView: View {
             TransactionFormView(client: client, store: store, editingTransaction: nil)
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(appState: appState, client: client, syncManager: syncManager)
+            SettingsView(appState: appState, client: client, store: store, syncManager: syncManager)
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -71,6 +72,7 @@ struct MacRootView: View {
             allowsMultipleSelection: false,
             onCompletion: handleImportResult
         )
+        .statementImporter(isPresented: $importingStatement, client: client, store: store)
         .alert("ldgr", isPresented: infoAlertBinding) {
             Button("OK") { infoMessage = nil }
         } message: {
@@ -172,6 +174,7 @@ struct MacRootView: View {
     private var windowActions: LdgrWindowActions {
         LdgrWindowActions(
             newTransaction: { showNewTransaction = true },
+            importStatement: { importingStatement = true },
             importJournal: { showImporter = true },
             lock: { lockVault() },
             sync: { Task { await syncManager.sync(client: client) } },

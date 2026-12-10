@@ -374,12 +374,10 @@ enum RulesAction {
         /// Target account to assign
         #[arg(long, short)]
         account: String,
-        /// Match type: contains, exact, startswith
+        /// Match type: contains, exact, startswith (the most specific
+        /// matching rule wins)
         #[arg(long, short, default_value = "contains")]
         r#match: String,
-        /// Rule priority (higher = checked first)
-        #[arg(long, default_value_t = 0)]
-        priority: i64,
     },
     /// Delete a rule by pattern
     Delete {
@@ -444,8 +442,7 @@ fn main() {
                 pattern,
                 account,
                 r#match,
-                priority,
-            }) => commands::rules::run_add(&vault_path, &pattern, &account, &r#match, priority),
+            }) => commands::rules::run_add(&vault_path, &pattern, &account, &r#match),
             Some(RulesAction::Delete { pattern }) => {
                 commands::rules::run_delete(&vault_path, &pattern)
             }

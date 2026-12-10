@@ -15,6 +15,10 @@ namespace ldgr {
     FfiPostingsCheck check_postings(sequence<FfiNewPosting> postings);
 
     FfiPassphraseCheck check_passphrase(string password, string vault_name);
+
+    sequence<FfiDateFormat> import_date_formats();
+
+    FfiStatementKind detect_statement_kind(bytes data);
 };
 
 enum FfiStoreState {
@@ -247,6 +251,122 @@ dictionary FfiImportSummary {
     u32 transactions_imported;
 };
 
+dictionary FfiCsvMapping {
+    string? delimiter;
+    u32 header_rows;
+    u32 date_column;
+    string date_format;
+    u32 description_column;
+    u32? amount_column;
+    u32? out_column;
+    u32? in_column;
+    boolean decimal_comma;
+    boolean flip_sign;
+    u32? id_column;
+};
+
+dictionary FfiDateFormat {
+    string format;
+    string example;
+};
+
+dictionary FfiCsvInspection {
+    string delimiter;
+    sequence<sequence<string>> sample;
+    u32 column_count;
+    FfiCsvMapping? suggested;
+    sequence<string> date_formats;
+    string? profile_id;
+};
+
+enum FfiStatementKind {
+    "Csv",
+    "Ofx",
+};
+
+dictionary FfiStatementSource {
+    bytes data;
+    FfiStatementKind kind;
+    FfiCsvMapping? mapping;
+    string account_id;
+    string? commodity;
+};
+
+enum FfiImportRowStatus {
+    "New",
+    "Duplicate",
+    "Uncertain",
+};
+
+dictionary FfiMatchedTransaction {
+    string transaction_id;
+    string date;
+    string description;
+    string amount;
+};
+
+dictionary FfiImportRow {
+    u32 line;
+    string date;
+    string description;
+    string amount;
+    string? code;
+    FfiImportRowStatus status;
+    FfiMatchedTransaction? matched;
+    string? suggested_account_id;
+    string suggested_account_name;
+    string? rule_id;
+};
+
+dictionary FfiRowError {
+    u32 line;
+    string message;
+};
+
+dictionary FfiImportPreview {
+    sequence<FfiImportRow> rows;
+    sequence<FfiRowError> errors;
+    string? statement_currency;
+    sequence<string>? header;
+};
+
+enum FfiImportAction {
+    "Default",
+    "Import",
+    "Skip",
+};
+
+dictionary FfiImportDecision {
+    FfiImportAction action;
+    string? counter_account;
+    FfiImportRowStatus seen_status;
+    string? seen_transaction_id;
+};
+
+dictionary FfiImportResult {
+    u32 imported;
+    u32 skipped;
+    u32 accounts_created;
+};
+
+dictionary FfiImportProfile {
+    string id;
+    u64 version;
+    string name;
+    string? account_id;
+    string? commodity;
+    FfiCsvMapping mapping;
+    sequence<string>? header;
+};
+
+dictionary FfiImportRule {
+    string id;
+    u64 version;
+    string pattern;
+    string match_type;
+    string account_id;
+};
+
 interface LdgrVault {
     [Throws=LdgrError]
     constructor(string path);
@@ -368,6 +488,39 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     void delete_transaction(string id, u64 expected_version);
+
+    [Throws=LdgrError]
+    FfiCsvInspection inspect_csv(bytes data, string? delimiter);
+
+    [Throws=LdgrError]
+    FfiImportPreview preview_statement(FfiStatementSource source);
+
+    [Throws=LdgrError]
+    FfiImportResult commit_statement(FfiStatementSource source, sequence<FfiImportDecision> decisions);
+
+    [Throws=LdgrError]
+    sequence<FfiImportProfile> list_import_profiles();
+
+    [Throws=LdgrError]
+    string add_import_profile(string name, string? account_id, string? commodity, FfiCsvMapping mapping, sequence<string>? header);
+
+    [Throws=LdgrError]
+    u64 update_import_profile(string id, u64 expected_version, string name, string? account_id, string? commodity, FfiCsvMapping mapping, sequence<string>? header);
+
+    [Throws=LdgrError]
+    void delete_import_profile(string id);
+
+    [Throws=LdgrError]
+    sequence<FfiImportRule> list_import_rules();
+
+    [Throws=LdgrError]
+    string add_import_rule(string pattern, string match_type, string account);
+
+    [Throws=LdgrError]
+    u64 update_import_rule(string id, u64 expected_version, string pattern, string match_type, string account);
+
+    [Throws=LdgrError]
+    void delete_import_rule(string id);
 
     [Throws=LdgrError]
     sequence<FfiBalanceEntry> balance(string? account_filter, string? begin_date, string? end_date);

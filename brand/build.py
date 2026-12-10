@@ -6,8 +6,9 @@ Run from the repository root (see brand/brand-guidelines.md, "Regenerating"):
     /tmp/ldgr-brand/bin/pip install -r brand/requirements.txt
     /tmp/ldgr-brand/bin/python brand/build.py
 
-Writes SVGs to brand/assets/ and brand/social/, brand/preview.html, and the app's
-Icon Composer document, apps/ios/ldgr/Resources/AppIcon.icon.
+Writes SVGs to brand/assets/ and brand/social/, brand/preview.html, the app's
+Icon Composer document, apps/ios/ldgr/Resources/AppIcon.icon, and the app's
+template wordmark image (Assets.xcassets/Wordmark.imageset).
 """
 import json
 import math
@@ -191,6 +192,20 @@ for k, v in LOCKUPS.items():
     (OUT / f"ldgr-lockup-{k}.svg").write_text(v)
 wm_ink, ww, _ = wordmark(C["ink"], 100)
 (OUT / "ldgr-wordmark.svg").write_text(svg(f'<g transform="translate(0 100)">{wm_ink}</g>', round(ww), 100 + 40))
+
+# --- Wordmark image for the app (unlock screen) ----------------------------------
+# A template image: the app tints it (paper on the navy unlock ground), so the
+# brand face appears only as this outline, never as a font in the UI.
+WORDMARK_SET = ROOT.parent / "apps/ios/ldgr/Resources/Assets.xcassets/Wordmark.imageset"
+WORDMARK_SET.mkdir(parents=True, exist_ok=True)
+wm_tpl, ww_tpl, _ = wordmark("#000000", 100)
+(WORDMARK_SET / "wordmark.svg").write_text(
+    svg(f'<g transform="translate(0 100)">{wm_tpl}</g>', round(ww_tpl), 100 + 40))
+(WORDMARK_SET / "Contents.json").write_text(json.dumps({
+    "images": [{"filename": "wordmark.svg", "idiom": "universal"}],
+    "info": {"author": "xcode", "version": 1},
+    "properties": {"preserves-vector-representation": True, "template-rendering-intent": "template"},
+}, indent=2) + "\n")
 
 # --- App icon sources (full-bleed; the OS applies the mask) ---------------------
 APP = OUT / "app-icon"

@@ -232,6 +232,16 @@ The ledger store's encryption does not cover every local record:
 - watchOS has no vault DB, but shared `UserDefaults` contains JSON financial
   summaries for the app/widgets. Those derived values rely on platform protection,
   not the vault envelope.
+- Bank statement import (R-07) reads the picked file into memory and hands the
+  bytes to Rust; the app never writes a statement to disk. Copies the system
+  makes of a picked file (`tmp/<bundle id>-Inbox`, `Documents/Inbox`) are
+  removed after reading, and again at launch, on lock and when the import
+  screen closes, so a forced quit is cleaned up at the next launch. Saved CSV
+  profiles (column mapping, the CSV heading row, account and commodity) and
+  payee rules (pattern and account) are vault rows in the encrypted store and
+  sync as sealed events like other vault data. Imported transactions keep the
+  bank's transaction id (OFX `FITID` or a CSV id column) as their hledger code,
+  inside the vault.
 - Native SQLCipher memory locking is not enabled; key material, decrypted pages
   and web/WASM plaintext buffers remain process-memory/swap concerns.
 

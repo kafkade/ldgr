@@ -26,6 +26,8 @@ colors:
   ledger-muted-dark: "#9AA1AC"
   ledger-chip: "#E3ECF6"
   ledger-chip-dark: "#1E3A5C"
+  lock-ground: "#163B66"
+  lock-field: "#0F2A4A"
 typography:
   amount-display:
     fontFamily: "SF Pro, -apple-system, system-ui"
@@ -110,6 +112,17 @@ components:
   button-prominent-dark:
     backgroundColor: "{colors.accent-fill-dark}"
     textColor: "{colors.label-on-fill}"
+  lock-screen:
+    backgroundColor: "{colors.lock-ground}"
+    textColor: "{colors.ledger-paper}"
+  button-paper:
+    backgroundColor: "{colors.ledger-paper}"
+    textColor: "{colors.lock-ground}"
+    rounded: "{rounded.full}"
+  manifest-board:
+    backgroundColor: "{colors.ledger-board}"
+    textColor: "{colors.ledger-paper}"
+    rounded: "{rounded.card}"
   button-prominent-unlock:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.on-accent}"
@@ -133,7 +146,7 @@ components:
 
 ldgr sets money like a station departure board: a light grey concourse of white cards, and one navy board where the figures that matter are posted in paper-coloured type. The board carries the postings; under it, a darker strip states in words whether the books balance. Everything else is native Apple: SF type, system pickers, sheets, inspectors and toolbars, Dynamic Type and Dark Mode. It must read as a competent app, never as a spreadsheet or a debit/credit grid.
 
-The world is applied so far to the Transactions surfaces (list, entry sheet, Mac inspector), and the Unlock and conflict-review buttons use the accent with its On Accent label. The Dashboard that names the world (net worth, cash forecast, the "Next due" board) is not built yet (#427); nothing here documents it.
+The world is applied so far to the Transactions surfaces (list, entry sheet, Mac inspector), statement import (setup, review with its manifest board, payee rules and CSV profiles) and the unlock screen (the night concourse); the conflict-review buttons use the accent with its On Accent label. The Dashboard that names the world (net worth, cash forecast, the "Next due" board) is not built yet (#427); nothing here documents it.
 
 The colour assets and their light/dark values live in `apps/ios/ldgr/Resources/Assets.xcassets`; the frontmatter mirrors them, with `-dark` keys for the dark appearance.
 
@@ -165,7 +178,8 @@ Navy and paper carry the system; grey holds the room; ember appears only when so
 
 - **Concourse Grey** (`ledger-ground`, `ledger-ground-dark`): the screen ground behind the iPhone list and form, and the Mac list, sheet and inspector (scroll backgrounds are hidden so it shows).
 - **Paper** (`ledger-paper`): all primary text on the board and strip (11:1 on the light board).
-- **On Accent** (`on-accent`, `on-accent-dark`): the label on an `AccentColor` fill (Unlock, conflict resolution): paper in light, night on the dark-mode light blue. Not used on the transaction surfaces.
+- **Lock Ground** and **Lock Field** (`lock-ground`, `lock-field`): the unlock screen's navy and its field and disabled-button tone. Unlike the board assets they keep one value in both appearances, so the locked screen is the same navy whatever the system appearance (the screen asks for the dark scheme only for a light status bar, caret and system controls).
+- **On Accent** (`on-accent`, `on-accent-dark`): the label on an `AccentColor` fill (conflict resolution): paper in light, night on the dark-mode light blue. Not used on the transaction surfaces.
 - **Muted** (`ledger-muted`, `ledger-muted-dark`): list subtitles and the "Pending" mark (4.8:1 on white).
 - **Chip Tint** (`ledger-chip`, `ledger-chip-dark`): tag chip fill, with ink text (9.5:1 light, 8:1 dark).
 - Card fills are system colours, not assets: grouped cells on iPhone, `controlBackgroundColor` with a 50% `separatorColor` hairline on the Mac.
@@ -232,7 +246,8 @@ Gently rounded: cards and the board share a 10 pt radius (on iPhone, the system'
 ### Buttons
 
 - **Prominent (Mac transactions):** system bordered prominent tinted Accent Fill, default white label. Used for the inspector Save (⌘S) and the sheet's Add or Save. iPhone sheets keep the system toolbar buttons.
-- **Prominent (Unlock, conflict resolution):** bordered prominent tinted `brandAccent`, label in `onAccent`, falling back to secondary while disabled.
+- **Prominent (conflict resolution):** bordered prominent tinted `brandAccent`, label in `onAccent`, falling back to secondary while disabled.
+- **Paper (unlock):** a full-width paper capsule with a semibold Lock Ground label, 50 pt tall. Disabled, it steps down to Lock Field with a board-secondary label, so the state reads in tone and words.
 - **Toolbar and form actions:** system buttons (Cancel, Add, Revert). Board actions ("Split into more postings…", "Add posting", sign toggle, remove posting) are borderless in board secondary.
 - **Destructive:** "Delete Transaction…" is a borderless Ember Text action at the end of the editor and always asks first ("Delete this transaction?", "This can't be undone").
 
@@ -263,6 +278,16 @@ The navy panel that carries money. Simple mode shows From (amount with a leading
 ### The Balance Strip (signature)
 
 The last band of the board. A dot (an SF Symbol in the text's font, so it scales and sits on the first line when the text wraps) and one sentence computed in Rust: "Balanced", "Balanced · one amount inferred: −1950.00 USD", "Doesn't balance: off by 12.50 USD", or "Choose an account for every posting". The dot is board secondary when balanced and ember when not; it is hidden from VoiceOver, and the sentence carries the state.
+
+### The Night Concourse (unlock)
+
+The locked screen is the one place navy is the ground: Lock Ground edge to edge, with no bar band. Centred, at most 420 pt wide: the glyph (`BrandGlyph`, the ember dot and paper equals drawn from the brand geometry), the wordmark (the template `Wordmark` image generated by `brand/build.py`, tinted paper), "Locked. Enter your master password." in board secondary, then the password field (Lock Field, 10 pt radius, paper text and caret, board-secondary placeholder), the paper Unlock button and, when device unlock is on, a borderless board-secondary Face ID / Touch ID action with a 44 pt target. Nothing from the ledger appears. At large text it scrolls rather than squeezing.
+
+### The Manifest Board (statement import)
+
+The import review's one board, at the top: the route ("checking-december.csv → Checking · USD") in board secondary, then three figures for what's checked (To import, Money out with −, Money in with +), labels in caption board secondary and figures in title semibold paper, padded to the rows' decimal places. Its strip states readiness in words: "1 possible duplicate needs a choice" (ember dot), "Ready to import 2" or "Nothing checked to import" (board-secondary dot), adding unreadable rows ("· 1 row can't be read"). On iPhone it scrolls as the first row of the inset grouped list; on the Mac it sits above a grouped form. At accessibility sizes the figures stack.
+
+Below it, white cards in sections: Possible Duplicate(s) (each with "looks like …" and an Import / Skip segmented choice, none chosen until the owner picks), New and Already Imported (a check toggle, then the transaction list row's grammar: payee in body emphasis, "Dec 6 · Unknown ← Checking" in muted footnote, the amount trailing in ink signed by direction), and a "Change account" menu that also offers "Always Use … for This Payee" (a payee rule). Rows that can't be read are listed by line. The import setup is a grouped form on the ground: file, account and currency, columns (pickers whose chosen value shows only the column heading), and format.
 
 ### Transaction List Row
 

@@ -1,255 +1,199 @@
-//! OFX/QFX file parser.
+//! OFX/QFX statement reader (release-alpha R-07).
 //!
-//! Parses OFX 1.x (SGML) and 2.x (XML) formats to extract bank transactions.
-//! OFX 1.x is NOT proper XML — leaf elements lack closing tags.
+//! Reads OFX 1.x (SGML, where leaf elements have no closing tag) and 2.x
+//! (XML) bank and credit-card statements. Each `STMTTRN` becomes a
+//! [`StatementRow`] whose code is its `FITID`, the bank's id for the
+//! transaction, so re-importing the same download finds every row exactly.
+//! The statement currency (`CURDEF`) is reported. A file with statements for
+//! more than one account is refused: import one account at a time.
 
-use super::profile::ImportCandidate;
+use super::amount::{DecimalSeparator, parse_bank_amount};
+use super::profile::{RowError, Statement, StatementRow, clean_code, clean_text};
 
-/// A parsed OFX transaction.
-#[derive(Debug, Clone)]
-pub struct OfxTransaction {
-    pub date: String,
-    pub amount: String,
-    pub fitid: String,
-    pub name: String,
-    pub memo: Option<String>,
-    pub trntype: String,
-}
-
-/// Parse an OFX/QFX file, returning import candidates.
+/// Read an OFX/QFX document.
 ///
-/// Extracts `STMTTRN` elements from the `BANKTRANLIST` or `CCSTMTTRNRS`
-/// (credit card) sections.
-pub fn parse_ofx(input: &str, default_account: &str) -> (Vec<ImportCandidate>, Vec<String>) {
-    let mut candidates = Vec::new();
-    let mut errors = Vec::new();
-
-    // Strip OFX headers (lines before <OFX>)
-    let body = if let Some(idx) = input.find("<OFX>") {
-        &input[idx..]
-    } else if let Some(idx) = input.find("<ofx>") {
-        &input[idx..]
-    } else {
-        errors.push("not a valid OFX file: missing <OFX> tag".into());
-        return (candidates, errors);
-    };
-
-    // Extract all STMTTRN blocks
-    let mut pos = 0;
-    let lower = body.to_lowercase();
-    let bytes = lower.as_bytes();
-
-    while pos < bytes.len() {
-        if let Some(start) = find_tag(&lower, pos, "<stmttrn>") {
-            let content_start = start + "<stmttrn>".len();
-            let end = find_tag(&lower, content_start, "</stmttrn>").unwrap_or(lower.len());
-            let block = &body[content_start..end.min(body.len())];
-
-            match parse_stmttrn(block) {
-                Ok(txn) => {
-                    let description = if let Some(memo) = &txn.memo {
-                        if memo == &txn.name {
-                            txn.name.clone()
-                        } else {
-                            format!("{} — {memo}", txn.name)
-                        }
-                    } else {
-                        txn.name.clone()
-                    };
-
-                    candidates.push(ImportCandidate {
-                        date: txn.date,
-                        description,
-                        amount: txn.amount,
-                        source_account: default_account.to_string(),
-                        target_account: None,
-                        source_row: candidates.len() + 1,
-                        fitid: Some(txn.fitid),
-                    });
-                }
-                Err(msg) => errors.push(msg),
-            }
-
-            pos = end + "</stmttrn>".len();
-        } else {
-            break;
+/// # Errors
+///
+/// A message when the text isn't OFX or holds more than one account's
+/// statement. Transactions that can't be read are listed in
+/// [`Statement::errors`] with their line.
+pub fn read_ofx_statement(text: &str) -> Result<Statement, String> {
+    // ASCII lowercasing keeps byte offsets valid in `text`.
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("<ofx>") {
+        return Err("this isn't an OFX or QFX file (there's no <OFX> element)".into());
+    }
+    let mut accounts: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("<acctid>") {
+        from += pos + "<acctid>".len();
+        if let Some(id) = leaf_value(text, from)
+            && !accounts.contains(&id)
+        {
+            accounts.push(id);
         }
     }
+    if accounts.len() > 1 {
+        return Err(format!(
+            "this file has statements for {} accounts; download one account at a time",
+            accounts.len()
+        ));
+    }
 
-    (candidates, errors)
+    let mut statement = Statement {
+        currency: value_of(text, &lower, 0, text.len(), "curdef")
+            .map(|c| c.to_ascii_uppercase())
+            .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic())),
+        ..Statement::default()
+    };
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("<stmttrn>") {
+        let start = from + pos;
+        let body = start + "<stmttrn>".len();
+        let end = lower[body..]
+            .find("</stmttrn>")
+            .map_or_else(|| next_stmttrn_or_end(&lower, body), |e| body + e);
+        let line = text[..start].bytes().filter(|b| *b == b'\n').count() + 1;
+        match read_transaction(text, &lower, body, end, line) {
+            Ok(row) => statement.rows.push(row),
+            Err(message) => statement.errors.push(RowError { line, message }),
+        }
+        from = end;
+    }
+    Ok(statement)
 }
 
-/// Parse a single `<STMTTRN>` block.
-fn parse_stmttrn(block: &str) -> Result<OfxTransaction, String> {
-    let trntype = extract_value(block, "TRNTYPE").unwrap_or_default();
-    let dtposted = extract_value(block, "DTPOSTED").ok_or("STMTTRN missing DTPOSTED")?;
-    let trnamt = extract_value(block, "TRNAMT").ok_or("STMTTRN missing TRNAMT")?;
-    let fitid = extract_value(block, "FITID").ok_or("STMTTRN missing FITID")?;
-    let name = extract_value(block, "NAME").unwrap_or_default();
-    let memo = extract_value(block, "MEMO");
+/// Without closing tags, a transaction ends where the next one (or its list) starts.
+fn next_stmttrn_or_end(lower: &str, from: usize) -> usize {
+    ["<stmttrn>", "</banktranlist>"]
+        .iter()
+        .filter_map(|t| lower[from..].find(t).map(|p| from + p))
+        .min()
+        .unwrap_or(lower.len())
+}
 
-    let date = parse_ofx_date(&dtposted)?;
-    let amount = trnamt.trim().to_string();
-
-    Ok(OfxTransaction {
+fn read_transaction(
+    text: &str,
+    lower: &str,
+    start: usize,
+    end: usize,
+    line: usize,
+) -> Result<StatementRow, String> {
+    let value = |tag: &str| value_of(text, lower, start, end, tag);
+    let posted = value("dtposted").ok_or("the transaction has no date (DTPOSTED)")?;
+    let date = parse_ofx_date(&posted).ok_or("the transaction's date isn't a real date")?;
+    let raw = value("trnamt").ok_or("the transaction has no amount (TRNAMT)")?;
+    // OFX amounts use '.', but some banks write a decimal comma.
+    let separator = if raw.contains(',') && !raw.contains('.') {
+        DecimalSeparator::Comma
+    } else {
+        DecimalSeparator::Point
+    };
+    let amount = parse_bank_amount(&raw, separator)
+        .map_err(|e| e.to_string())?
+        .ok_or("the amount is blank")?;
+    let name = value("name").map(|n| clean_text(&n)).unwrap_or_default();
+    let memo = value("memo").map(|m| clean_text(&m)).unwrap_or_default();
+    let description = match (name.is_empty(), memo.is_empty()) {
+        (_, true) => name,
+        (true, false) => memo,
+        (false, false) if memo == name || memo.starts_with(&name) => memo,
+        (false, false) => format!("{name} — {memo}"),
+    };
+    Ok(StatementRow {
+        line,
         date,
+        description,
         amount,
-        fitid: fitid.trim().to_string(),
-        name: name.trim().to_string(),
-        memo: memo.map(|m| m.trim().to_string()),
-        trntype: trntype.trim().to_string(),
+        code: value("fitid").and_then(|f| clean_code(&f)),
     })
 }
 
-/// Extract the value of a tag like `<TRNAMT>-42.50` (OFX 1.x SGML style).
-///
-/// Handles both `<TAG>value` (no closing tag) and `<TAG>value</TAG>`.
-fn extract_value(block: &str, tag: &str) -> Option<String> {
-    let lower_block = block.to_lowercase();
-    let open = format!("<{}>", tag.to_lowercase());
-
-    let start = lower_block.find(&open)?;
-    let value_start = start + open.len();
-    let rest = &block[value_start..];
-
-    // Value ends at next `<` or end of string
-    let end = rest.find('<').unwrap_or(rest.len());
-    let value = rest[..end].trim();
-
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
+/// The text of the first `<tag>` element in `text[start..end]`.
+fn value_of(text: &str, lower: &str, start: usize, end: usize, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let pos = lower[start..end].find(&open)?;
+    leaf_value(&text[..end], start + pos + open.len())
 }
 
-/// Parse OFX date format `YYYYMMDD[HHmmss]` to `YYYY-MM-DD`.
-fn parse_ofx_date(s: &str) -> Result<String, String> {
-    let s = s.trim();
-    if s.len() < 8 {
-        return Err(format!("invalid OFX date: '{s}'"));
-    }
-
-    let year = &s[0..4];
-    let month = &s[4..6];
-    let day = &s[6..8];
-
-    // Basic validation
-    if !year.chars().all(|c| c.is_ascii_digit())
-        || !month.chars().all(|c| c.is_ascii_digit())
-        || !day.chars().all(|c| c.is_ascii_digit())
-    {
-        return Err(format!("invalid OFX date: '{s}'"));
-    }
-
-    Ok(format!("{year}-{month}-{day}"))
+/// A leaf element's text: up to the next tag (OFX 1.x has no closing tag),
+/// with XML entities decoded.
+fn leaf_value(text: &str, from: usize) -> Option<String> {
+    let rest = &text[from..];
+    let value = rest[..rest.find('<').unwrap_or(rest.len())].trim();
+    (!value.is_empty()).then(|| decode_entities(value))
 }
 
-fn find_tag(haystack: &str, start: usize, tag: &str) -> Option<usize> {
-    haystack[start..].find(tag).map(|i| start + i)
+fn decode_entities(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// `YYYYMMDD[HHMMSS[.XXX]][[TZ]]` to a civil `YYYY-MM-DD` date, checked.
+fn parse_ofx_date(s: &str) -> Option<String> {
+    let digits = s.get(..8)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(digits, "%Y%m%d")
+        .ok()
+        .map(|d| d.format("%Y-%m-%d").to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SAMPLE_OFX: &str = r"OFXHEADER:100
-DATA:OFXSGML
-
-<OFX>
-<SIGNONMSGSRSV1>
-<SONRS>
-<STATUS><CODE>0<SEVERITY>INFO</STATUS>
-</SONRS>
-</SIGNONMSGSRSV1>
-<BANKMSGSRSV1>
-<STMTTRNRS>
-<STMTRS>
-<BANKTRANLIST>
-<STMTTRN>
-<TRNTYPE>DEBIT
-<DTPOSTED>20240115
-<TRNAMT>-42.50
-<FITID>20240115001
-<NAME>WHOLE FOODS
-<MEMO>WHOLE FOODS #10234
-</STMTTRN>
-<STMTTRN>
-<TRNTYPE>CREDIT
-<DTPOSTED>20240116
-<TRNAMT>2500.00
-<FITID>20240116001
-<NAME>DIRECT DEPOSIT
-</STMTTRN>
-<STMTTRN>
-<TRNTYPE>DEBIT
-<DTPOSTED>20240117120000
-<TRNAMT>-29.99
-<FITID>20240117001
-<NAME>AMZN MKTP US
-<MEMO>AMZN MKTP US*AB1CD2EF
-</STMTTRN>
-</BANKTRANLIST>
-</STMTRS>
-</STMTTRNRS>
-</BANKMSGSRSV1>
-</OFX>";
+    const SGML: &str = "OFXHEADER:100\nDATA:OFXSGML\n\n<OFX>\n<BANKMSGSRSV1>\n<STMTTRNRS>\n<STMTRS>\n\
+<CURDEF>usd\n<BANKACCTFROM>\n<BANKID>1\n<ACCTID>12345678\n</BANKACCTFROM>\n<BANKTRANLIST>\n\
+<STMTTRN>\n<TRNTYPE>DEBIT\n<DTPOSTED>20240115\n<TRNAMT>-42.50\n<FITID>20240115001\n<NAME>WHOLE FOODS\n<MEMO>WHOLE FOODS #10234\n</STMTTRN>\n\
+<STMTTRN>\n<TRNTYPE>CREDIT\n<DTPOSTED>20240116120000[-5:EST]\n<TRNAMT>2500.00\n<FITID>20240116001\n<NAME>DIRECT DEPOSIT\n</STMTTRN>\n\
+<STMTTRN>\n<DTPOSTED>20240230\n<TRNAMT>-1\n<FITID>X\n</STMTTRN>\n\
+</BANKTRANLIST>\n</STMTRS>\n</STMTTRNRS>\n</BANKMSGSRSV1>\n</OFX>\n";
 
     #[test]
-    fn parse_ofx_basic() {
-        let (candidates, errors) = parse_ofx(SAMPLE_OFX, "Assets:Checking");
-        assert!(errors.is_empty(), "errors: {errors:?}");
-        assert_eq!(candidates.len(), 3);
+    fn reads_transactions_currency_and_codes() {
+        let s = read_ofx_statement(SGML).unwrap();
+        assert_eq!(s.currency.as_deref(), Some("USD"));
+        assert_eq!(s.rows.len(), 2);
+        assert_eq!(s.rows[0].date, "2024-01-15");
+        assert_eq!(s.rows[0].amount.to_string(), "-42.50");
+        assert_eq!(s.rows[0].code.as_deref(), Some("20240115001"));
+        assert_eq!(s.rows[0].description, "WHOLE FOODS #10234");
+        assert_eq!(s.rows[1].date, "2024-01-16");
+        assert_eq!(s.rows[1].description, "DIRECT DEPOSIT");
+        assert_eq!(s.errors.len(), 1);
+        assert!(s.errors[0].message.contains("real date"));
+        assert_eq!(s.rows[0].line, 14);
     }
 
     #[test]
-    fn parse_ofx_dates_correct() {
-        let (candidates, _) = parse_ofx(SAMPLE_OFX, "Assets:Checking");
-        assert_eq!(candidates[0].date, "2024-01-15");
-        assert_eq!(candidates[1].date, "2024-01-16");
-        assert_eq!(candidates[2].date, "2024-01-17"); // strips time
+    fn reads_xml_without_closing_leaf_tags_mixed_and_entities() {
+        let xml = "<?xml version=\"1.0\"?><OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS><CURDEF>EUR</CURDEF>\
+<BANKTRANLIST><STMTTRN><DTPOSTED>20240301</DTPOSTED><TRNAMT>-12,30</TRNAMT><FITID>A1</FITID>\
+<NAME>Caf&amp;e</NAME><MEMO>Lunch</MEMO></STMTTRN></BANKTRANLIST></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>";
+        let s = read_ofx_statement(xml).unwrap();
+        assert_eq!(s.currency.as_deref(), Some("EUR"));
+        assert_eq!(s.rows[0].amount.to_string(), "-12.30");
+        assert_eq!(s.rows[0].description, "Caf&e — Lunch");
     }
 
     #[test]
-    fn parse_ofx_amounts_correct() {
-        let (candidates, _) = parse_ofx(SAMPLE_OFX, "Assets:Checking");
-        assert_eq!(candidates[0].amount, "-42.50");
-        assert_eq!(candidates[1].amount, "2500.00");
-        assert_eq!(candidates[2].amount, "-29.99");
+    fn refuses_non_ofx_and_multi_account_files() {
+        assert!(read_ofx_statement("Date,Amount\n").is_err());
+        let two = "<OFX><ACCTID>1\n<ACCTID>2\n</OFX>";
+        assert!(read_ofx_statement(two).unwrap_err().contains("2 accounts"));
     }
 
     #[test]
-    fn parse_ofx_fitids_extracted() {
-        let (candidates, _) = parse_ofx(SAMPLE_OFX, "Assets:Checking");
-        assert_eq!(candidates[0].fitid.as_deref(), Some("20240115001"));
-        assert_eq!(candidates[1].fitid.as_deref(), Some("20240116001"));
-    }
-
-    #[test]
-    fn parse_ofx_description_with_memo() {
-        let (candidates, _) = parse_ofx(SAMPLE_OFX, "Assets:Checking");
-        // When memo differs from name, combine them
-        assert!(candidates[0].description.contains("WHOLE FOODS #10234"));
-        // When no memo, just name
-        assert_eq!(candidates[1].description, "DIRECT DEPOSIT");
-    }
-
-    #[test]
-    fn parse_ofx_source_account() {
-        let (candidates, _) = parse_ofx(SAMPLE_OFX, "Assets:Checking:Chase");
-        assert_eq!(candidates[0].source_account, "Assets:Checking:Chase");
-    }
-
-    #[test]
-    fn invalid_ofx_returns_error() {
-        let (_, errors) = parse_ofx("not an OFX file", "Assets:Checking");
-        assert!(!errors.is_empty(), "expected `errors` to be non-empty");
-    }
-
-    #[test]
-    fn parse_ofx_date_formats() {
-        assert_eq!(parse_ofx_date("20240115").unwrap(), "2024-01-15");
-        assert_eq!(parse_ofx_date("20240115120000").unwrap(), "2024-01-15");
-        assert!(parse_ofx_date("2024").is_err());
+    fn non_ascii_text_never_breaks_offsets() {
+        let text =
+            "<OFX>İİİ<STMTTRN><DTPOSTED>20240101<TRNAMT>1<FITID>Ω<NAME>İstanbul</STMTTRN></OFX>";
+        let s = read_ofx_statement(text).unwrap();
+        assert_eq!(s.rows[0].description, "İstanbul");
+        assert_eq!(s.rows[0].code.as_deref(), Some("Ω"));
     }
 }

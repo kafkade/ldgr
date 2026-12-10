@@ -5,13 +5,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use ldgr_core::import::csv::parse_csv;
-use ldgr_core::import::profile::{CsvProfile, apply_profile};
-use ldgr_core::import::rules::{ImportRule, apply_rules};
+use ldgr_core::import::profile::{AmountColumns, CsvMapping, read_csv_statement};
+use ldgr_core::import::rules::{ImportRule, find_rule};
+use ldgr_core::import::{DecimalSeparator, decode_text};
 use ldgr_core::storage::accounts::get_account_by_name;
 use ldgr_core::storage::transactions::{
     NewPosting, NewTransaction, TransactionStatus, create_transaction_with_sync,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::db;
 use crate::session;
@@ -22,40 +23,34 @@ pub fn run(vault_path: &Path, csv_path: &str, profile_name: Option<&str>) -> Res
     let conn = db::require_unlocked_db(vault_path)?;
 
     // Read CSV file
-    let csv_text =
-        fs::read_to_string(csv_path).with_context(|| format!("failed to read '{csv_path}'"))?;
+    let bytes = fs::read(csv_path).with_context(|| format!("failed to read '{csv_path}'"))?;
+    let csv_text = decode_text(&bytes);
 
     // Load or create profile
     let vault_dir = session::resolve_vault_dir(Some(vault_path));
     let profile = load_profile(&vault_dir, profile_name, csv_path)?;
 
-    // Parse CSV
-    let rows = parse_csv(&csv_text, profile.delimiter);
-
-    if rows.is_empty() {
-        bail!("CSV file is empty");
+    let statement =
+        read_csv_statement(&csv_text, &profile.mapping()).map_err(|e| anyhow::anyhow!(e))?;
+    for err in &statement.errors {
+        eprintln!("Warning: line {}: {}", err.line, err.message);
     }
-
-    // Apply profile mapping
-    let (mut candidates, errors) = apply_profile(&rows, &profile);
-
-    for err in &errors {
-        eprintln!("Warning: {err}");
-    }
-
-    if candidates.is_empty() {
+    if statement.rows.is_empty() {
         bail!("No valid rows found in CSV");
     }
 
-    // Load and apply rules
     let rules = load_rules(&vault_dir);
+    let targets: Vec<Option<String>> = statement
+        .rows
+        .iter()
+        .map(|r| find_rule(&r.description, &rules).map(|rule| rule.account_id.clone()))
+        .collect();
     if !rules.is_empty() {
-        apply_rules(&mut candidates, &rules);
-        let matched = candidates
-            .iter()
-            .filter(|c| c.target_account.is_some())
-            .count();
-        eprintln!("Rules matched {matched}/{} transactions", candidates.len());
+        let matched = targets.iter().filter(|t| t.is_some()).count();
+        eprintln!(
+            "Rules matched {matched}/{} transactions",
+            statement.rows.len()
+        );
     }
 
     // Verify source account exists
@@ -71,8 +66,8 @@ pub fn run(vault_path: &Path, csv_path: &str, profile_name: Option<&str>) -> Res
     let mut imported = 0;
     let mut skipped = 0;
 
-    for candidate in &candidates {
-        let Some(target) = &candidate.target_account else {
+    for (candidate, target) in statement.rows.iter().zip(&targets) {
+        let Some(target) = target else {
             eprintln!(
                 "  Skipped: {} {} {} (no matching rule)",
                 candidate.date, candidate.description, candidate.amount
@@ -92,26 +87,21 @@ pub fn run(vault_path: &Path, csv_path: &str, profile_name: Option<&str>) -> Res
             continue;
         }
 
-        // Determine debit/credit postings
-        let amount_str = &candidate.amount;
-        let neg_amount = if let Some(stripped) = amount_str.strip_prefix('-') {
-            stripped.to_string()
-        } else {
-            format!("-{amount_str}")
-        };
+        let amount = candidate.amount.to_string();
+        let neg_amount = (-candidate.amount).to_string();
 
         create_transaction_with_sync(
             &conn,
             &NewTransaction {
                 date: candidate.date.clone(),
                 status: TransactionStatus::Cleared,
-                code: None,
+                code: candidate.code.clone(),
                 description: candidate.description.clone(),
                 comment: None,
                 postings: vec![
                     NewPosting {
                         account_id: profile.default_account.clone(),
-                        amount_quantity: Some(candidate.amount.clone()),
+                        amount_quantity: Some(amount),
                         amount_commodity: None,
                         balance_assertion_quantity: None,
                         balance_assertion_commodity: None,
@@ -155,7 +145,17 @@ fn load_profile(vault_dir: &Path, name: Option<&str>, csv_path: &str) -> Result<
     // Default profile: guess from CSV structure
     eprintln!("No profile specified. Using default US bank format (date=0, desc=1, amount=2).");
     eprintln!("Create a reusable profile with `ldgr import {csv_path} --create-profile`.");
-    Ok(CsvProfile::default_us_bank("default", "Assets:Checking"))
+    Ok(CsvProfile {
+        name: "default".into(),
+        date_column: 0,
+        date_format: "%m/%d/%Y".into(),
+        description_column: 1,
+        amount_column: 2,
+        skip_header: true,
+        default_account: "Assets:Checking".into(),
+        delimiter: None,
+        negate_amounts: false,
+    })
 }
 
 /// Save a profile to `~/.ldgr/profiles/`.
@@ -182,5 +182,37 @@ fn load_rules(vault_dir: &Path) -> Vec<ImportRule> {
     match fs::read_to_string(&rules_path) {
         Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
         Err(_) => Vec::new(),
+    }
+}
+
+/// A CSV profile as the CLI stores it in `profiles/<name>.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CsvProfile {
+    pub name: String,
+    pub date_column: u32,
+    pub date_format: String,
+    pub description_column: u32,
+    pub amount_column: u32,
+    pub skip_header: bool,
+    pub default_account: String,
+    pub delimiter: Option<char>,
+    pub negate_amounts: bool,
+}
+
+impl CsvProfile {
+    fn mapping(&self) -> CsvMapping {
+        CsvMapping {
+            delimiter: self.delimiter,
+            header_rows: u32::from(self.skip_header),
+            date_column: self.date_column,
+            date_format: self.date_format.clone(),
+            description_column: self.description_column,
+            amount: AmountColumns::Single {
+                column: self.amount_column,
+            },
+            decimal_separator: DecimalSeparator::Point,
+            flip_sign: self.negate_amounts,
+            id_column: None,
+        }
     }
 }

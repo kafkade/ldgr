@@ -46,11 +46,14 @@ use zeroize::Zeroizing;
 
 uniffi::include_scaffolding!("ldgr");
 
+mod bank_import;
 mod migrate;
 #[cfg(feature = "server-sync")]
 mod sync;
 #[cfg(feature = "server-sync")]
 pub use sync::*;
+
+pub use bank_import::*;
 
 // ── Error Type ─────────────────────────────────────────────────────────────────
 

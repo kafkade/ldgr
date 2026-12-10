@@ -1,6 +1,6 @@
 import XCTest
 
-/// Screenshots of the transaction screens for design review, kept as test
+/// Screenshots of the transaction, unlock and import screens for design review, kept as test
 /// attachments. Opt-in: run with `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export
 /// them with `xcrun xcresulttool export attachments`.
 final class ScreenshotsUITests: LdgrUITestCase {
@@ -20,14 +20,31 @@ final class ScreenshotsUITests: LdgrUITestCase {
         }
     }
 
+    /// Unlock, statement import (setup and review) and payee rules (J1, J5).
+    @MainActor
+    func testUnlockAndImportScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-import", fixture: "demo")
+            app.launchEnvironment["LDGR_IMPORT_FIXTURE"] = "csv"
+            launch(look)
+            defer { app.terminate() }
+            try waitFor(element("unlock.password"))
+            shot("unlock", look)
+            try unlock(password: Self.fixturePassword)
+            try openSection("Transactions")
+            open(element("tx.importStatement"))
+            try choose("Assets:Bank:Checking", in: "import.account")
+            shot("import-setup", look)
+            open(element("import.preview"))
+            try waitFor(element("import.summary"))
+            shot("import-review", look)
+        }
+    }
+
     @MainActor
     private func capture(_ look: Look) throws {
         makeApp("shots", fixture: "demo")
-        app.launchEnvironment["LDGR_APPEARANCE"] = look == .dark ? "dark" : "light"
-        if look == .large {
-            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
-        }
-        app.launch()
+        launch(look)
         defer { app.terminate() }
         try unlock(password: Self.fixturePassword)
         try openSection("Transactions")
@@ -74,6 +91,14 @@ final class ScreenshotsUITests: LdgrUITestCase {
         try reveal(element("tx.amount"), up: true)
         #endif
         shot("edit", look)
+    }
+
+    private func launch(_ look: Look) {
+        app.launchEnvironment["LDGR_APPEARANCE"] = look == .dark ? "dark" : "light"
+        if look == .large {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        }
+        app.launch()
     }
 
     private func shot(_ name: String, _ look: Look) {
