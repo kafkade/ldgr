@@ -57,7 +57,7 @@ rust_decimal = { version = "1", features = ["serde-with-str"] }
 # is always built isolated with `cargo build -p ldgr-server` (Dockerfile /
 # release), which keeps plain SQLite. SQLCipher is a superset of SQLite, so
 # unkeyed opens are behaviorally unaffected either way.
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 uuid = { version = "1", features = ["v7", "serde"] }
