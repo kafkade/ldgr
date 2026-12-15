@@ -152,7 +152,7 @@ cargo test -p ldgr-core --all-features && cargo test -p ldgr-ffi -p uniffi-bindg
 cargo clippy -p ldgr-core --all-features --all-targets -- -D warnings
 cargo clippy -p ldgr-ffi -p uniffi-bindgen --all-targets -- -D warnings
 cargo fmt -p ldgr-core -p ldgr-ffi -p uniffi-bindgen -- --check
-npx markdownlint-cli2 "**/*.md"              # docs (config: .markdownlint-cli2.jsonc)
+npx markdownlint-cli2                        # docs; files and rules in .markdownlint-cli2.jsonc
 
 # Dormant crates (non-gating CI job)
 cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features

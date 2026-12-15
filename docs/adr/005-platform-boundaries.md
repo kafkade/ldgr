@@ -51,6 +51,7 @@ ldgr targets four platform families: CLI (desktop), iOS/iPadOS/watchOS, web (bro
 Hard budget: **2 MB compressed** for initial load.
 
 Feature flags in Cargo.toml control what's included:
+
 - `core` (crypto + accounting + storage): ~1.5 MB — always loaded
 - `sync`, `import-export`, `market`, `loans`, `budget`, `goals`: lazy-loaded modules
 
@@ -58,7 +59,7 @@ CI enforces the budget: build fails if `core` WASM exceeds 2 MB compressed.
 
 ### Market Data: Platform-Native Fetch, Rust Processing
 
-```
+```text
 Platform (Swift/TS): HTTP fetch → raw bytes
     ↓
 Rust core: parse(bytes) → QuoteData → store in vault

@@ -253,7 +253,7 @@ at your server URL — see [Point a client at your server](#point-a-client-at-yo
 the ldgr web app as a static export and reverse-proxies the API, so the panel is
 reachable out of the box at
 
-```
+```text
 http://<host>:8081/admin
 ```
 
@@ -296,7 +296,7 @@ local development — the browser blocks those calls unless the server explicitl
 allows the web app's origin. Set `LDGR_ALLOWED_ORIGINS` to a comma-separated
 allowlist:
 
-```
+```dotenv
 LDGR_ALLOWED_ORIGINS=https://admin.example.com
 ```
 
@@ -419,7 +419,7 @@ tamper-resistance backup.
 
 The Account Secret Key is a versioned, human-transcribable string:
 
-```
+```text
 A1-7QK2R9-XJ4F NK8H 2W6P ... M3VT 9B0C     (spaces/dashes ignored on decode)
 └┬┘ └──┬─┘ └───────────── ≥128-bit random body ─────────────┘
  │     └ account-id hint (not a secret; helps pair a Kit with the right account)

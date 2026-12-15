@@ -109,7 +109,7 @@ plaintext = wrapped_key)`. The 32-byte key plus the 16-byte GCM tag give a
 
 The binary sub-format (fixtures `wrap-*.bin`, 65 bytes each) is:
 
-```
+```text
 version : u8        = 0x01
 nonce   : [u8; 12]
 ct_len  : u32 LE    = 0x00000030 (48)
@@ -195,7 +195,7 @@ wraps the item key with the vault key:
 
 The binary sub-format (fixtures `envelope-*.bin`) is:
 
-```
+```text
 version    : u8 = 0x01
 wrapped_ik : WrappedKey  (version u8 || nonce[12] || ct_len u32 LE || ct)
 nonce      : [u8; 12]    (the seal nonce)
@@ -244,13 +244,16 @@ reference implementation's CI both **reproduces these exact bytes** and
 
 - **metadata JSON:** `{"name":"Test Vault","created_at":"2024-01-01T00:00:00Z"}`
 - **item[0]:**
-  ```
+
+  ```text
   2024-01-15 Groceries
     Expenses:Food  42.50 USD
     Assets:Checking
   ```
+
 - **item[1]:**
-  ```
+
+  ```text
   2024-01-16 Salary
     Assets:Checking  3000.00 USD
     Income:Salary
@@ -261,7 +264,7 @@ reference implementation's CI both **reproduces these exact bytes** and
 Offsets are `[start..end)`. Long ciphertext payloads are shown truncated; the
 full bytes are in the fixture.
 
-```
+```text
 === FIXED HEADER (51 bytes) ===
 [   0..  4) magic              = 4c444752  ("LDGR")
 [   4..  6) format_version u16 = 0100      (1)

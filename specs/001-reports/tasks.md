@@ -220,7 +220,7 @@ for 1–31 March.
 - [x] T065 [P] Add the reports screens to `apps/ios/ldgrUITests/ScreenshotsUITests.swift` (light, dark, large text) and capture them for review (verified: ScreenshotsUITests.testReportScreens passed; light, dark and large text reviewed)
 - [x] T066 Privacy review: confirm no new `Logger`/`print` with report data, no persistence of the target or results, and run the `log stream` check from `quickstart.md` §6 (FR-016, N-03) (verified: no print/Logger/os_log, defaults, scene storage, user activity, pasteboard or file writes in the report code; signposts carry static names and static "shown"/"discarded" messages only; the `log stream` check on a device is still to run)
 - [ ] T067 VoiceOver pass on each report on iPhone and Mac (SC-007, N-10); fix findings in `apps/ios/ldgr/Sources/Views/Reports/`
-- [ ] T068 Run the gating checks from `AGENTS.md` (`cargo test -p ldgr-core --all-features`, `cargo test -p ldgr-ffi -p uniffi-bindgen`, both `cargo clippy … -D warnings`, `cargo fmt … --check`, `npx markdownlint-cli2 "**/*.md"`), `cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features` (dormant crates still build), `swift test`, and the app tests on iOS Simulator and macOS
+- [ ] T068 Run the gating checks from `AGENTS.md` (`cargo test -p ldgr-core --all-features`, `cargo test -p ldgr-ffi -p uniffi-bindgen`, both `cargo clippy … -D warnings`, `cargo fmt … --check`, `npx markdownlint-cli2`), `cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features` (dormant crates still build), `swift test`, and the app tests on iOS Simulator and macOS
 
 ---
 

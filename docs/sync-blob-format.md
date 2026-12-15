@@ -20,7 +20,7 @@ encrypt/serialize logic.
 
 A batch blob is produced by `sync::pipeline::export_pending_batch` as:
 
-```
+```text
 blob_bytes = serde_json::to_vec(
     encrypt_item( vault_key, serialize_batch(batch) )
 )

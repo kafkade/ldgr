@@ -22,7 +22,7 @@ Full event sourcing (Option C) was initially considered but critiqued for excess
 
 ### Architecture
 
-```
+```text
 ┌─────────────────────────────────────┐
 │         SQLite Database             │
 │                                     │
