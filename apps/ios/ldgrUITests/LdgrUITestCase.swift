@@ -25,6 +25,11 @@ class LdgrUITestCase: XCTestCase {
             "-inactivityLock", "900",
             "-ApplePersistenceIgnoreState", "YES",
         ]
+        #if os(macOS)
+        // The hosted runners' screen is 1024×768: open the window at that size
+        // everywhere, so layouts that only break in a small window fail here too.
+        app.launchEnvironment["LDGR_WINDOW_SIZE"] = "1024x674"
+        #endif
     }
 
     override func tearDownWithError() throws {

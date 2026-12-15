@@ -15,9 +15,7 @@ struct ReportsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                #if os(iOS)
                 controls
-                #endif
                 content
             }
             .padding(16)
@@ -120,10 +118,14 @@ struct ReportsView: View {
         }
     }
 
-    #if os(iOS)
+    /// Date, period and "Value in" sit above the report on both platforms:
+    /// in a Mac toolbar they would go behind the overflow button in a window
+    /// narrower than about 1100 pt (the report picker alone fits).
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
+            #if os(iOS)
             kindPicker
+            #endif
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(spacing: 8))
@@ -136,14 +138,11 @@ struct ReportsView: View {
             rangeError
         }
     }
-    #else
+
+    #if os(macOS)
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) { kindPicker.fixedSize() }
-        ToolbarItemGroup(placement: .primaryAction) {
-            dateControls
-            valueIn
-        }
     }
     #endif
 
@@ -161,12 +160,6 @@ struct ReportsView: View {
 
     @ViewBuilder
     private var content: some View {
-        #if os(macOS)
-        if model.kind != .balanceSheet, model.incomePeriod == .custom || model.netWorthRange == .custom {
-            customRange
-        }
-        rangeError
-        #endif
         if let error = model.errorMessage {
             HStack {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color("EmberText"))

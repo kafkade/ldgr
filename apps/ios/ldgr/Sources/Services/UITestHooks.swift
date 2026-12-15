@@ -17,6 +17,8 @@ import SwiftUI
 /// - `LDGR_TODAY=YYYY-MM-DD`: the date reports treat as today, so presets
 ///   give the same periods on every run.
 /// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
+/// - `LDGR_WINDOW_SIZE=WxH` (Mac): the window's size at launch, top left of
+///   the screen, so UI tests see the hosted runners' 1024×768 screen.
 /// - `LDGR_IMPORT_FIXTURE=csv`: "Import Statement…" opens `importStatementCSV`
 ///   instead of the system file picker; `journal` and `journal-bad` make
 ///   "Import hledger Journal…" open `importJournal` or `importJournalBad`.
@@ -26,6 +28,24 @@ enum UITestHooks {
     static let fixturePassword = "correct horse battery staple wobbly"
 
     private static var environment: [String: String] { ProcessInfo.processInfo.environment }
+
+    #if os(macOS)
+    /// Resize the app's windows to `LDGR_WINDOW_SIZE`, when set.
+    @MainActor
+    static func applyWindowSize() {
+        let parts = (environment["LDGR_WINDOW_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        guard parts.count == 2 else { return }
+        DispatchQueue.main.async {
+            for window in NSApplication.shared.windows where window.isVisible {
+                guard let screen = window.screen?.visibleFrame else { continue }
+                window.setFrame(
+                    NSRect(x: screen.minX, y: screen.maxY - parts[1], width: parts[0], height: parts[1]),
+                    display: true
+                )
+            }
+        }
+    }
+    #endif
 
     /// The date reports treat as today, when a UI test pinned one.
     static var today: CivilDay? { environment["LDGR_TODAY"].flatMap(CivilDay.init) }
