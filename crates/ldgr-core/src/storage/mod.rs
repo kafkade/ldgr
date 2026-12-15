@@ -32,6 +32,8 @@ pub mod prices;
 #[cfg(feature = "sqlite")]
 pub mod register;
 #[cfg(feature = "sqlite")]
+pub mod reports;
+#[cfg(feature = "sqlite")]
 pub mod schema;
 #[cfg(feature = "sqlite")]
 pub mod sync;

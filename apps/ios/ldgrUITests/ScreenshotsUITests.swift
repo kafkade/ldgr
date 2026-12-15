@@ -1,6 +1,6 @@
 import XCTest
 
-/// Screenshots of the transaction, unlock and import screens for design review, kept as test
+/// Screenshots of the transaction, unlock, import and report screens for design review, kept as test
 /// attachments. Opt-in: run with `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export
 /// them with `xcrun xcresulttool export attachments`.
 final class ScreenshotsUITests: LdgrUITestCase {
@@ -38,6 +38,37 @@ final class ScreenshotsUITests: LdgrUITestCase {
             open(element("import.preview"))
             try waitFor(element("import.summary"))
             shot("import-review", look)
+        }
+    }
+
+    /// Reports (J7): balance sheet valued in USD, income statement, net worth.
+    @MainActor
+    func testReportScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-reports", fixture: "reports")
+            app.launchEnvironment["LDGR_TODAY"] = "2026-12-15"
+            launch(look)
+            defer { app.terminate() }
+            try unlock(password: Self.fixturePassword)
+            try waitFor(element("reports.board"))
+            shot("reports-balance", look)
+            try choose("USD", in: "reports.valueIn")
+            try waitFor(element("reports.flag.partial"))
+            shot("reports-balance-usd", look)
+            #if os(iOS)
+            open(app.buttons["Income"].firstMatch)
+            #else
+            open(app.radioButtons["Income Statement"].firstMatch)
+            #endif
+            try waitFor(element("reports.figure.Income"))
+            shot("reports-income", look)
+            #if os(iOS)
+            open(app.buttons["Net Worth"].firstMatch)
+            #else
+            open(app.radioButtons["Net Worth"].firstMatch)
+            #endif
+            try waitFor(element("reports.netWorth.chart"))
+            shot("reports-networth", look)
         }
     }
 

@@ -89,6 +89,144 @@ pub fn checked_exact_add(a: Decimal, b: Decimal) -> Option<Decimal> {
     (sum.checked_sub(a)? == b && sum.checked_sub(b)? == a).then_some(sum)
 }
 
+/// Multiply two quantities exactly (a price conversion, release-alpha R-10).
+///
+/// Returns `None` when the exact product doesn't fit `rust_decimal` (a 96-bit
+/// coefficient with at most 28 decimal places). `Decimal::checked_mul` would
+/// round such a product silently, so the coefficients are multiplied here in
+/// full; only trailing zeros are shed, which keeps the value exact.
+pub fn checked_exact_mul(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let (ma, mb) = (a.mantissa().unsigned_abs(), b.mantissa().unsigned_abs());
+    if ma == 0 || mb == 0 {
+        return Some(Decimal::ZERO);
+    }
+    let negative = a.is_sign_negative() != b.is_sign_negative();
+    from_wide(mul_wide(ma, mb), a.scale() + b.scale(), negative)
+}
+
+/// Sum quantities exactly, in any order.
+///
+/// Returns `None` only when the exact total doesn't fit `rust_decimal`. Unlike
+/// adding pairwise with [`checked_exact_add`], an intermediate sum that
+/// wouldn't fit (`MAX + 1 − 1`) doesn't lose a term: every term is added at a
+/// common scale in 256 bits before the total is checked.
+pub fn checked_exact_sum(items: &[Decimal]) -> Option<Decimal> {
+    let scale = items.iter().map(Decimal::scale).max().unwrap_or(0);
+    let (mut pos, mut neg) = ([0u64; 4], [0u64; 4]);
+    for d in items {
+        let wide = mul_wide(d.mantissa().unsigned_abs(), 10u128.pow(scale - d.scale()));
+        let acc = if d.is_sign_negative() {
+            &mut neg
+        } else {
+            &mut pos
+        };
+        add_wide(acc, &wide)?;
+    }
+    if wide_ge(&pos, &neg) {
+        from_wide(sub_wide(&pos, &neg), scale, false)
+    } else {
+        from_wide(sub_wide(&neg, &pos), scale, true)
+    }
+}
+
+fn wide_ge(a: &[u64; 4], b: &[u64; 4]) -> bool {
+    for i in (0..4).rev() {
+        if a[i] != b[i] {
+            return a[i] > b[i];
+        }
+    }
+    true
+}
+
+fn add_wide(acc: &mut [u64; 4], x: &[u64; 4]) -> Option<()> {
+    let mut carry = 0u128;
+    for (a, b) in acc.iter_mut().zip(x) {
+        let t = u128::from(*a) + u128::from(*b) + carry;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            *a = t as u64;
+        }
+        carry = t >> 64;
+    }
+    (carry == 0).then_some(())
+}
+
+/// `a − b`, for `a ≥ b`.
+fn sub_wide(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut borrow = false;
+    for i in 0..4 {
+        let (d1, b1) = a[i].overflowing_sub(b[i]);
+        let (d2, b2) = d1.overflowing_sub(u64::from(borrow));
+        out[i] = d2;
+        borrow = b1 || b2;
+    }
+    out
+}
+
+/// A 256-bit coefficient at `scale` as a `Decimal`, shedding only exact
+/// trailing zeros; `None` when it still doesn't fit.
+fn from_wide(mut coefficient: [u64; 4], mut scale: u32, negative: bool) -> Option<Decimal> {
+    while scale > 0 {
+        let mut shed = coefficient;
+        if div_small(&mut shed, 10) != 0 {
+            break;
+        }
+        coefficient = shed;
+        scale -= 1;
+    }
+    if scale > 28 || coefficient[2] != 0 || coefficient[3] != 0 {
+        return None;
+    }
+    let mantissa = (u128::from(coefficient[1]) << 64) | u128::from(coefficient[0]);
+    if mantissa >= 1 << 96 {
+        return None;
+    }
+    let signed = i128::try_from(mantissa).ok()?;
+    Decimal::try_from_i128_with_scale(if negative { -signed } else { signed }, scale).ok()
+}
+
+/// The full 256-bit product of two `u128`s, little-endian 64-bit limbs.
+fn mul_wide(a: u128, b: u128) -> [u64; 4] {
+    #[allow(clippy::cast_possible_truncation)]
+    let split = |v: u128| [v as u64, (v >> 64) as u64];
+    let (a, b) = (split(a), split(b));
+    let mut out = [0u64; 4];
+    for (i, &ai) in a.iter().enumerate() {
+        let mut carry = 0u128;
+        for (j, &bj) in b.iter().enumerate() {
+            let t = u128::from(out[i + j]) + u128::from(ai) * u128::from(bj) + carry;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                out[i + j] = t as u64;
+            }
+            carry = t >> 64;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            out[i + 2] = carry as u64;
+        }
+    }
+    out
+}
+
+/// Divide `limbs` in place by `d`; returns the remainder.
+fn div_small(limbs: &mut [u64; 4], d: u64) -> u64 {
+    let mut rem = 0u128;
+    for limb in limbs.iter_mut().rev() {
+        let cur = (rem << 64) | u128::from(*limb);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            *limb = (cur / u128::from(d)) as u64;
+        }
+        rem = cur % u128::from(d);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        rem as u64
+    }
+}
+
 /// Text for showing `q` with exactly `decimal_places` decimals (a commodity's
 /// display precision, release-alpha R-11), rounding half away from zero.
 /// For display only: stored amounts are never rounded.
@@ -378,6 +516,84 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn exact_mul_detects_overflow_and_rounding() {
+        let d = |s: &str| parse_exact(s).unwrap();
+        assert_eq!(checked_exact_mul(d("12.5"), d("1.08")), Some(d("13.5")));
+        assert_eq!(checked_exact_mul(d("-2"), d("0.5")), Some(d("-1")));
+        assert_eq!(checked_exact_mul(d("-2"), d("-0.5")), Some(d("1")));
+        assert_eq!(checked_exact_mul(d("0"), d("-7.25")), Some(Decimal::ZERO));
+        // 30 decimal places, no trailing zeros: rounding would be needed.
+        assert_eq!(
+            checked_exact_mul(d("0.000000000000001"), d("0.000000000000003")),
+            None
+        );
+        // 30 decimal places, but only after shedding two trailing zeros: exact.
+        assert_eq!(
+            checked_exact_mul(d("0.000000000000010"), d("0.000000000000030")),
+            Some(d("0.0000000000000000000000000003"))
+        );
+        // The 192-bit product is 10 × (2^96 − 1): fits once the zero is shed.
+        assert_eq!(
+            checked_exact_mul(d("7922816251426433759354395033.5"), d("10")),
+            Some(Decimal::MAX)
+        );
+        assert_eq!(checked_exact_mul(Decimal::MAX, d("2")), None);
+        // Rounding the 96-bit coefficient down would be lossy.
+        assert_eq!(checked_exact_mul(Decimal::MAX, d("0.9")), None);
+        // A product wider than 128 bits that fits once 13 zeros are shed.
+        assert_eq!(
+            checked_exact_mul(Decimal::MAX, d("1.0000000000000")),
+            Some(Decimal::MAX)
+        );
+        // 30 significant digits: a lossy product would round.
+        assert_eq!(
+            checked_exact_mul(d("123456789012345.123456789"), d("1234567.89012345")),
+            None
+        );
+    }
+
+    #[test]
+    fn exact_sum_is_order_independent() {
+        let d = |s: &str| parse_exact(s).unwrap();
+        // Pairwise, MAX + 1 overflows; the exact total is MAX.
+        assert_eq!(
+            checked_exact_sum(&[Decimal::MAX, d("1"), d("-1")]),
+            Some(Decimal::MAX)
+        );
+        assert_eq!(
+            checked_exact_sum(&[d("1"), d("-1"), Decimal::MAX]),
+            Some(Decimal::MAX)
+        );
+        assert_eq!(
+            checked_exact_sum(&[d("0.1"), d("0.25"), d("-1")]),
+            Some(d("-0.65"))
+        );
+        assert_eq!(checked_exact_sum(&[]), Some(Decimal::ZERO));
+        assert_eq!(checked_exact_sum(&[Decimal::MAX, d("1")]), None);
+        // 30 significant digits.
+        assert_eq!(
+            checked_exact_sum(&[d("10"), d("0.0000000000000000000000000001")]),
+            None
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn exact_mul_agrees_with_integer_arithmetic(
+            a in -1_000_000_000_000i64..1_000_000_000_000,
+            sa in 0u32..15,
+            b in -1_000_000_000_000i64..1_000_000_000_000,
+            sb in 0u32..15,
+        ) {
+            let x = Decimal::new(a, sa);
+            let y = Decimal::new(b, sb);
+            // |a·b| < 10^24 fits 96 bits and the scale is at most 28: exact.
+            let expected = Decimal::from_i128_with_scale(i128::from(a) * i128::from(b), sa + sb);
+            proptest::prop_assert_eq!(checked_exact_mul(x, y), Some(expected));
+        }
     }
 
     #[test]

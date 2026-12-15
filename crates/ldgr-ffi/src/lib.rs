@@ -19,9 +19,7 @@ use std::sync::Mutex;
 
 use ldgr_core::accounting::balancing;
 use ldgr_core::accounting::quantity;
-use ldgr_core::accounting::reports;
 use ldgr_core::accounting::tags::{self as tag_rules, Tag};
-use ldgr_core::accounting::types as acct;
 use ldgr_core::crypto::{
     self, Argon2Params, RecoveryKey, UnlockedVault, derive_db_key, encode_recovery_key,
     header_kdf_params, open_vault, recovery_key_matches, restore_vault_from_session,
@@ -34,6 +32,7 @@ use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::opening_balances;
 use ldgr_core::storage::prices;
 use ldgr_core::storage::register;
+use ldgr_core::storage::reports as reports_store;
 use ldgr_core::storage::schema;
 use ldgr_core::storage::sync as sync_storage;
 use ldgr_core::storage::transactions::{
@@ -361,11 +360,97 @@ pub enum FfiStoreState {
     Unsupported,
 }
 
-pub struct FfiBalanceEntry {
-    pub account: String,
-    pub amount: String,
-    pub commodity: String,
+// ── Report FFI Types (R-10; specs/001-reports/contracts/ffi-reports.md) ─────────
+
+pub struct FfiReportValue {
+    pub amounts: Vec<FfiAmount>,
+    pub inexact: Vec<String>,
+    pub incomplete: Vec<String>,
+    pub incomplete_unknown: bool,
+    pub converted: Option<String>,
+    pub converted_inexact: bool,
+    pub not_converted: Vec<FfiAmount>,
+    pub partial: bool,
 }
+
+pub struct FfiReportLine {
+    pub name: String,
+    pub segment: String,
+    pub depth: u32,
+    pub account_id: Option<String>,
+    pub account_type: String,
+    pub archived: bool,
+    pub own: FfiReportValue,
+    pub total: FfiReportValue,
+}
+
+pub struct FfiReportSection {
+    pub kind: String,
+    pub lines: Vec<FfiReportLine>,
+    pub total: FfiReportValue,
+}
+
+pub struct FfiValuation {
+    pub commodity: String,
+    pub target: String,
+    pub price: String,
+    pub price_date: String,
+}
+
+pub struct FfiBalanceSheet {
+    pub date: String,
+    pub target: Option<String>,
+    pub assets: FfiReportSection,
+    pub liabilities: FfiReportSection,
+    pub equity: FfiReportSection,
+    pub net_income_not_closed: FfiReportValue,
+    pub net_worth: FfiReportValue,
+    pub valuations: Vec<FfiValuation>,
+}
+
+pub struct FfiIncomeStatement {
+    pub begin_date: String,
+    pub end_date: String,
+    pub target: Option<String>,
+    pub income: FfiReportSection,
+    pub expenses: FfiReportSection,
+    pub net_income: FfiReportValue,
+    pub valuations: Vec<FfiValuation>,
+}
+
+pub struct FfiNetWorthPoint {
+    pub date: String,
+    pub value: FfiReportValue,
+    pub valuations: Vec<FfiValuation>,
+}
+
+pub struct FfiNetWorthSeries {
+    pub begin_date: String,
+    pub end_date: String,
+    pub interval: String,
+    pub target: Option<String>,
+    pub points: Vec<FfiNetWorthPoint>,
+}
+
+macro_rules! redacted_ffi_debug {
+    ($($t:ty),*) => {$(
+        impl std::fmt::Debug for $t {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($t)).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+redacted_ffi_debug!(
+    FfiReportValue,
+    FfiReportLine,
+    FfiReportSection,
+    FfiValuation,
+    FfiBalanceSheet,
+    FfiIncomeStatement,
+    FfiNetWorthPoint,
+    FfiNetWorthSeries
+);
 
 // ── Sync FFI Types ─────────────────────────────────────────────────────────────
 
@@ -2312,42 +2397,116 @@ impl LdgrVault {
         })
     }
 
-    /// Compute account balances, optionally filtered by account name and date range.
-    ///
-    /// Totals are exact: a total that would overflow or need rounding is an
-    /// `InvalidInput` error, never a rounded number or a panic.
-    pub fn balance(
+    /// The balance sheet at `date` (inclusive), optionally valued in `target`
+    /// (R-10). Never fails on ledger data: problems are flags. See
+    /// `ldgr_core::storage::reports`.
+    pub fn balance_sheet(
         &self,
-        account_filter: Option<String>,
-        begin_date: Option<String>,
-        end_date: Option<String>,
-    ) -> Result<Vec<FfiBalanceEntry>, LdgrError> {
+        date: String,
+        target: Option<String>,
+    ) -> Result<FfiBalanceSheet, LdgrError> {
         self.with_store(|s| {
-            let store_txns = transactions::list_transactions(s.conn, &ListOptions::default())?;
-            self.hook("balance_loaded");
+            self.hook("report_loaded");
+            let r = reports_store::balance_sheet(s.conn, &date, target.as_deref(), &|| {
+                s.check().is_err()
+            })?;
+            let out = FfiBalanceSheet {
+                date: r.date,
+                target: r.target,
+                assets: ffi_section(r.assets),
+                liabilities: ffi_section(r.liabilities),
+                equity: ffi_section(r.equity),
+                net_income_not_closed: ffi_value(r.net_income_not_closed),
+                net_worth: ffi_value(r.net_worth),
+                valuations: ffi_valuations(r.valuations),
+            };
+            self.hook("report_mapped");
+            // Nothing read is returned once a lock was requested.
             s.check()?;
-            let acct_txns = to_accounting_txns(&store_txns)?;
-            let report = reports::try_compute_balance(
-                &acct_txns,
-                account_filter.as_deref(),
-                begin_date.as_deref(),
-                end_date.as_deref(),
-            )
-            .map_err(|e| LdgrError::InvalidInput(e.to_string()))?;
+            Ok(out)
+        })
+    }
 
-            Ok(report
-                .accounts
-                .into_iter()
-                .flat_map(|ab| {
-                    ab.balances
-                        .into_iter()
-                        .map(move |(commodity, amount)| FfiBalanceEntry {
-                            account: ab.account.clone(),
-                            amount: amount.to_string(),
-                            commodity,
-                        })
-                })
-                .collect())
+    /// The income statement for `begin_date..=end_date`, optionally valued in
+    /// `target` at `end_date` (R-10).
+    pub fn income_statement(
+        &self,
+        begin_date: String,
+        end_date: String,
+        target: Option<String>,
+    ) -> Result<FfiIncomeStatement, LdgrError> {
+        self.with_store(|s| {
+            self.hook("report_loaded");
+            let r = reports_store::income_statement(
+                s.conn,
+                &begin_date,
+                &end_date,
+                target.as_deref(),
+                &|| s.check().is_err(),
+            )?;
+            let out = FfiIncomeStatement {
+                begin_date: r.begin,
+                end_date: r.end,
+                target: r.target,
+                income: ffi_section(r.income),
+                expenses: ffi_section(r.expenses),
+                net_income: ffi_value(r.net_income),
+                valuations: ffi_valuations(r.valuations),
+            };
+            self.hook("report_mapped");
+            s.check()?;
+            Ok(out)
+        })
+    }
+
+    /// Net worth at each `interval` end (`month`, `quarter`, `year`) within
+    /// `begin_date..=end_date`, and at `end_date` (R-10).
+    pub fn net_worth_series(
+        &self,
+        begin_date: String,
+        end_date: String,
+        interval: String,
+        target: Option<String>,
+    ) -> Result<FfiNetWorthSeries, LdgrError> {
+        self.with_store(|s| {
+            let interval = reports_store::Interval::parse(&interval)?;
+            self.hook("report_loaded");
+            let r = reports_store::net_worth_series(
+                s.conn,
+                &begin_date,
+                &end_date,
+                interval,
+                target.as_deref(),
+                &|| s.check().is_err(),
+            )?;
+            let out = FfiNetWorthSeries {
+                begin_date: r.begin,
+                end_date: r.end,
+                interval: r.interval.as_str().to_string(),
+                target: r.target,
+                points: r
+                    .points
+                    .into_iter()
+                    .map(|p| FfiNetWorthPoint {
+                        date: p.date,
+                        value: ffi_value(p.value),
+                        valuations: ffi_valuations(p.valuations),
+                    })
+                    .collect(),
+            };
+            self.hook("report_mapped");
+            s.check()?;
+            Ok(out)
+        })
+    }
+
+    /// The earliest transaction's date, for "All time" ranges.
+    pub fn first_transaction_date(&self) -> Result<Option<String>, LdgrError> {
+        self.with_store(|s| {
+            let date = reports_store::first_transaction_date(s.conn)?;
+            self.hook("report_mapped");
+            s.check()?;
+            Ok(date)
         })
     }
 
@@ -2624,6 +2783,51 @@ fn to_ffi_price(p: prices::StoredPrice) -> Result<FfiPrice, LdgrError> {
         price: p.price.to_string(),
         date: p.date,
     })
+}
+
+fn ffi_value(v: reports_store::ReportValue) -> FfiReportValue {
+    FfiReportValue {
+        amounts: ffi_amounts(v.amounts),
+        inexact: v.inexact,
+        incomplete: v.incomplete,
+        incomplete_unknown: v.incomplete_unknown,
+        converted: v.converted.map(|q| q.to_string()),
+        converted_inexact: v.converted_inexact,
+        not_converted: ffi_amounts(v.not_converted),
+        partial: v.partial,
+    }
+}
+
+fn ffi_section(s: reports_store::ReportSection) -> FfiReportSection {
+    FfiReportSection {
+        kind: s.kind.as_str().to_string(),
+        lines: s
+            .lines
+            .into_iter()
+            .map(|l| FfiReportLine {
+                depth: u32::try_from(l.depth).unwrap_or(u32::MAX),
+                account_type: format_account_type(l.account_type),
+                own: ffi_value(l.own),
+                total: ffi_value(l.total),
+                name: l.name,
+                segment: l.segment,
+                account_id: l.account_id,
+                archived: l.archived,
+            })
+            .collect(),
+        total: ffi_value(s.total),
+    }
+}
+
+fn ffi_valuations(v: Vec<reports_store::Valuation>) -> Vec<FfiValuation> {
+    v.into_iter()
+        .map(|v| FfiValuation {
+            price: v.price.to_string(),
+            commodity: v.commodity,
+            target: v.target,
+            price_date: v.price_date,
+        })
+        .collect()
 }
 
 fn ffi_amounts(v: Vec<(String, rust_decimal::Decimal)>) -> Vec<FfiAmount> {
@@ -3000,12 +3204,6 @@ impl Drop for CreationLock {
 
 // ── Storage → Accounting Type Conversion ───────────────────────────────────────
 
-fn to_accounting_txns(
-    txns: &[transactions::Transaction],
-) -> Result<Vec<acct::Transaction>, LdgrError> {
-    txns.iter().map(to_accounting_txn).collect()
-}
-
 fn to_ffi_sync_event(e: sync_storage::StoredSyncEvent) -> FfiSyncEvent {
     FfiSyncEvent {
         id: e.id,
@@ -3016,44 +3214,6 @@ fn to_ffi_sync_event(e: sync_storage::StoredSyncEvent) -> FfiSyncEvent {
         lamport_clock: e.lamport_clock,
         synced: e.synced,
     }
-}
-
-fn to_accounting_txn(txn: &transactions::Transaction) -> Result<acct::Transaction, LdgrError> {
-    Ok(acct::Transaction {
-        date: txn.date.clone(),
-        status: match txn.status {
-            TransactionStatus::Unmarked => acct::Status::Unmarked,
-            TransactionStatus::Pending => acct::Status::Pending,
-            TransactionStatus::Cleared => acct::Status::Cleared,
-        },
-        code: txn.code.clone(),
-        description: txn.description.clone(),
-        comment: txn.comment.clone(),
-        tags: std::collections::HashMap::new(),
-        source_line: 0,
-        postings: txn
-            .postings
-            .iter()
-            .map(to_accounting_posting)
-            .collect::<Result<_, _>>()?,
-    })
-}
-
-fn to_accounting_posting(p: &transactions::Posting) -> Result<acct::Posting, LdgrError> {
-    let amount = stored_quantity(p)?.map(|quantity| acct::Amount {
-        quantity,
-        commodity: p.amount_commodity.as_deref().unwrap_or("").to_string(),
-    });
-
-    Ok(acct::Posting {
-        account: p.account_id.clone(),
-        amount,
-        balance_assertion: None,
-        status: acct::Status::Unmarked,
-        comment: None,
-        tags: std::collections::HashMap::new(),
-        source_line: 0,
-    })
 }
 
 /// Test conveniences: unlock-type calls with the current generation.
@@ -3210,9 +3370,9 @@ mod tests {
         assert_eq!(txns.len(), 1);
         assert_eq!(txns[0].description, "Grocery store");
 
-        // Query balance
-        let bal = vault.balance(None, None, None).unwrap();
-        assert!(!bal.is_empty());
+        // Query the balance sheet
+        let sheet = vault.balance_sheet("2099-12-31".into(), None).unwrap();
+        assert!(!sheet.net_worth.amounts.is_empty());
 
         // Close and reopen
         vault.close();
@@ -3904,6 +4064,18 @@ mod tests {
         f(conn)
     }
 
+    /// An account's own balance on the balance sheet at the end of time, as
+    /// displayed (`"<amount> <commodity>"`, first commodity).
+    fn own_balance(vault: &LdgrVault, account_id: &str) -> Option<String> {
+        let sheet = vault.balance_sheet("9999-12-31".into(), None).unwrap();
+        [sheet.assets, sheet.liabilities, sheet.equity]
+            .into_iter()
+            .flat_map(|s| s.lines)
+            .find(|l| l.account_id.as_deref() == Some(account_id))
+            .and_then(|l| l.own.amounts.into_iter().next())
+            .map(|a| format!("{} {}", a.amount, a.commodity))
+    }
+
     fn two_accounts(vault: &LdgrVault) -> (String, String) {
         let a = vault
             .add_account("Assets:Cash".into(), "asset".into(), Some("USD".into()))
@@ -3961,11 +4133,12 @@ mod tests {
     #[test]
     fn lock_request_does_not_wait_and_cancels_between_statements() {
         let (_dir, vault) = unlocked_vault();
-        let (reached, resume) = pause_at(&vault, "balance_loaded");
+        let (reached, resume) = pause_at(&vault, "report_loaded");
         let v = Arc::clone(&vault);
-        let report = std::thread::spawn(move || v.balance(None, None, None));
+        let report =
+            std::thread::spawn(move || v.balance_sheet("2099-12-31".into(), None).map(|_| ()));
         reached.recv_timeout(WAIT).unwrap();
-        // The balance call holds the store; requesting the lock must not wait.
+        // The report holds the store; requesting the lock must not wait.
         let ticket = vault.request_lock();
         assert!(!vault.is_unlocked());
         resume.send(()).unwrap();
@@ -4104,13 +4277,12 @@ mod tests {
     #[test]
     fn panic_is_contained_redacted_and_locks_the_vault() {
         let (_dir, vault) = unlocked_vault();
-        vault.set_hook("balance_loaded", || {
+        vault.set_hook("report_loaded", || {
             panic!("SECRET-PAYLOAD Assets:Hidden 123.45");
         });
         let err = vault
-            .balance(None, None, None)
-            .err()
-            .expect("balance fails");
+            .balance_sheet("2099-12-31".into(), None)
+            .expect_err("the report fails");
         assert!(matches!(err, LdgrError::Internal));
         assert!(!err.to_string().contains("SECRET"));
         assert!(!vault.is_unlocked());
@@ -4122,13 +4294,14 @@ mod tests {
         assert!(lines.iter().any(|l| l == REDACTED_PANIC), "{lines:?}");
         assert!(lines.iter().all(|l| !l.contains("SECRET")), "{lines:?}");
 
-        vault.set_hook("balance_loaded", || {});
+        vault.set_hook("report_loaded", || {});
         vault.open_now("pw".into()).unwrap();
-        assert!(vault.balance(None, None, None).unwrap().is_empty());
+        let sheet = vault.balance_sheet("2099-12-31".into(), None).unwrap();
+        assert!(sheet.assets.lines.is_empty());
     }
 
     #[test]
-    fn overflowing_balance_is_a_typed_error() {
+    fn overflowing_balance_is_flagged_not_an_error() {
         let (_dir, vault) = unlocked_vault();
         let (a, e) = two_accounts(&vault);
         let max = "79228162514264337593543950335";
@@ -4143,18 +4316,12 @@ mod tests {
                 )
                 .unwrap();
         }
-        let err = vault
-            .balance(None, None, None)
-            .err()
-            .expect("balance fails");
-        assert!(
-            matches!(&err, LdgrError::InvalidInput(m) if m.contains("exactly")),
-            "{err:?}"
-        );
-        assert!(
-            vault.is_unlocked(),
-            "an arithmetic limit is not an internal error"
-        );
+        // An inexact total is flagged for its commodity; the report still opens
+        // (R-10, specs/001-reports FR-006).
+        let sheet = vault.balance_sheet("2099-12-31".into(), None).unwrap();
+        assert_eq!(sheet.assets.total.inexact, ["USD"]);
+        assert!(sheet.assets.total.amounts.is_empty());
+        assert!(vault.is_unlocked());
     }
 
     #[test]
@@ -4180,9 +4347,7 @@ mod tests {
             .collect();
         amounts.sort();
         assert_eq!(amounts, ["0.1", "0.2", "7.50"]);
-        let balances = vault.balance(None, None, None).unwrap();
-        let cash = balances.iter().find(|b| b.account == a).unwrap();
-        assert_eq!(cash.amount, "7.80");
+        assert_eq!(own_balance(&vault, &a).as_deref(), Some("7.80 USD"));
 
         for bad in [
             "1e3",
@@ -4237,10 +4402,9 @@ mod tests {
             vault.list_transactions(),
             Err(LdgrError::StorageError(_))
         ));
-        assert!(matches!(
-            vault.balance(None, None, None),
-            Err(LdgrError::StorageError(_))
-        ));
+        // Reports never fail on ledger data: the unreadable amount is flagged.
+        let sheet = vault.balance_sheet("2099-12-31".into(), None).unwrap();
+        assert_eq!(sheet.assets.total.incomplete, ["USD"]);
     }
 
     #[test]
@@ -4313,16 +4477,16 @@ mod tests {
     #[test]
     fn quiesce_waits_for_panic_recovery() {
         let (_dir, vault) = unlocked_vault();
-        let (reached, resume) = pause_at(&vault, "balance_loaded");
-        vault.set_hook("balance_loaded", {
-            let pause = vault.hooks.lock().unwrap()["balance_loaded"].clone();
+        let (reached, resume) = pause_at(&vault, "report_loaded");
+        vault.set_hook("report_loaded", {
+            let pause = vault.hooks.lock().unwrap()["report_loaded"].clone();
             move || {
                 pause();
                 panic!("boom");
             }
         });
         let v = Arc::clone(&vault);
-        let call = std::thread::spawn(move || v.balance(None, None, None).err());
+        let call = std::thread::spawn(move || v.balance_sheet("2099-12-31".into(), None).err());
         reached.recv_timeout(WAIT).unwrap();
         let v = Arc::clone(&vault);
         let replace = std::thread::spawn(move || {
@@ -4954,6 +5118,311 @@ mod tests {
             start.elapsed(),
             nodes.len()
         );
+    }
+
+    const REPORT_JOURNAL: &str = include_str!("../../../tests/reports/valuation.journal");
+
+    fn render_ffi(v: &FfiReportValue) -> String {
+        let amounts = |a: &[FfiAmount]| {
+            a.iter()
+                .map(|a| format!("{} {}", a.amount, a.commodity))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "{} | {:?} | {} | {:?} {:?} {} {} {}",
+            amounts(&v.amounts),
+            v.converted,
+            amounts(&v.not_converted),
+            v.inexact,
+            v.incomplete,
+            v.incomplete_unknown,
+            v.converted_inexact,
+            v.partial
+        )
+    }
+
+    fn render_core(v: &reports_store::ReportValue) -> String {
+        let amounts = |a: &[(String, rust_decimal::Decimal)]| {
+            a.iter()
+                .map(|(c, q)| format!("{q} {c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "{} | {:?} | {} | {:?} {:?} {} {} {}",
+            amounts(&v.amounts),
+            v.converted.map(|c| c.to_string()),
+            amounts(&v.not_converted),
+            v.inexact,
+            v.incomplete,
+            v.incomplete_unknown,
+            v.converted_inexact,
+            v.partial
+        )
+    }
+
+    #[test]
+    fn reports_cross_the_ffi_unchanged() {
+        let (_dir, vault) = unlocked_vault();
+        vault.import_journal(REPORT_JOURNAL.into()).unwrap();
+        let never = || false;
+
+        let ffi = vault
+            .balance_sheet("2026-02-15".into(), Some("USD".into()))
+            .unwrap();
+        let core = with_conn(&vault, |c| {
+            reports_store::balance_sheet(c, "2026-02-15", Some("USD"), &never).unwrap()
+        });
+        for (f, c) in [
+            (&ffi.assets, &core.assets),
+            (&ffi.liabilities, &core.liabilities),
+            (&ffi.equity, &core.equity),
+        ] {
+            assert_eq!(f.kind, c.kind.as_str());
+            assert_eq!(render_ffi(&f.total), render_core(&c.total));
+            assert_eq!(f.lines.len(), c.lines.len());
+            for (fl, cl) in f.lines.iter().zip(&c.lines) {
+                assert_eq!(fl.name, cl.name);
+                assert_eq!(fl.account_id, cl.account_id);
+                assert_eq!(render_ffi(&fl.own), render_core(&cl.own));
+                assert_eq!(render_ffi(&fl.total), render_core(&cl.total));
+            }
+        }
+        assert_eq!(render_ffi(&ffi.net_worth), render_core(&core.net_worth));
+        assert_eq!(
+            render_ffi(&ffi.net_income_not_closed),
+            render_core(&core.net_income_not_closed)
+        );
+        let eur = ffi
+            .valuations
+            .iter()
+            .find(|v| v.commodity == "EUR")
+            .unwrap();
+        assert_eq!(
+            (eur.price.as_str(), eur.price_date.as_str()),
+            ("1.08", "2026-02-01")
+        );
+
+        let ffi = vault
+            .income_statement("2026-02-01".into(), "2026-02-28".into(), Some("USD".into()))
+            .unwrap();
+        let core = with_conn(&vault, |c| {
+            reports_store::income_statement(c, "2026-02-01", "2026-02-28", Some("USD"), &never)
+                .unwrap()
+        });
+        assert_eq!(render_ffi(&ffi.net_income), render_core(&core.net_income));
+        assert_eq!(
+            render_ffi(&ffi.expenses.total),
+            render_core(&core.expenses.total)
+        );
+
+        let ffi = vault
+            .net_worth_series(
+                "2026-01-01".into(),
+                "2026-03-15".into(),
+                "month".into(),
+                Some("USD".into()),
+            )
+            .unwrap();
+        let core = with_conn(&vault, |c| {
+            reports_store::net_worth_series(
+                c,
+                "2026-01-01",
+                "2026-03-15",
+                reports_store::Interval::Month,
+                Some("USD"),
+                &never,
+            )
+            .unwrap()
+        });
+        assert_eq!(ffi.interval, "month");
+        assert_eq!(ffi.points.len(), core.points.len());
+        for (f, c) in ffi.points.iter().zip(&core.points) {
+            assert_eq!(f.date, c.date);
+            assert_eq!(render_ffi(&f.value), render_core(&c.value));
+        }
+        assert_eq!(
+            vault.first_transaction_date().unwrap().as_deref(),
+            Some("2026-01-01")
+        );
+    }
+
+    #[test]
+    fn reports_refuse_invalid_input() {
+        let (_dir, vault) = unlocked_vault();
+        let invalid = |r: Result<(), LdgrError>| matches!(r, Err(LdgrError::InvalidInput(_)));
+        assert!(invalid(
+            vault.balance_sheet("2026-02-30".into(), None).map(|_| ())
+        ));
+        assert!(invalid(
+            vault
+                .balance_sheet("2026-02-01".into(), Some("1 USD".into()))
+                .map(|_| ())
+        ));
+        assert!(invalid(
+            vault
+                .income_statement("2026-03-31".into(), "2026-03-01".into(), None)
+                .map(|_| ())
+        ));
+        assert!(invalid(
+            vault
+                .net_worth_series(
+                    "2026-01-01".into(),
+                    "2026-12-31".into(),
+                    "week".into(),
+                    None
+                )
+                .map(|_| ())
+        ));
+        assert!(invalid(
+            vault
+                .net_worth_series(
+                    "1900-01-01".into(),
+                    "2026-12-31".into(),
+                    "month".into(),
+                    None
+                )
+                .map(|_| ())
+        ));
+        assert!(vault.is_unlocked());
+    }
+
+    #[test]
+    fn reports_cancelled_on_lock() {
+        type Call = Box<dyn FnOnce(&LdgrVault) -> Result<(), LdgrError> + Send>;
+        let calls: Vec<Call> = vec![
+            Box::new(|v| v.balance_sheet("2099-12-31".into(), None).map(|_| ())),
+            Box::new(|v| {
+                v.income_statement("2026-01-01".into(), "2026-12-31".into(), None)
+                    .map(|_| ())
+            }),
+            Box::new(|v| {
+                v.net_worth_series(
+                    "2026-01-01".into(),
+                    "2026-12-31".into(),
+                    "month".into(),
+                    Some("USD".into()),
+                )
+                .map(|_| ())
+            }),
+        ];
+        for call in calls {
+            let (_dir, vault) = unlocked_vault();
+            vault.import_journal(REPORT_JOURNAL.into()).unwrap();
+            let (reached, resume) = pause_at(&vault, "report_loaded");
+            let v = Arc::clone(&vault);
+            let report = std::thread::spawn(move || call(&v));
+            reached.recv_timeout(WAIT).unwrap();
+            let ticket = vault.request_lock();
+            resume.send(()).unwrap();
+            assert!(matches!(report.join().unwrap(), Err(LdgrError::Cancelled)));
+            vault.finish_lock(ticket);
+        }
+    }
+
+    #[test]
+    fn reports_read_before_a_lock_are_never_returned() {
+        type Call = Box<dyn FnOnce(&LdgrVault) -> Result<(), LdgrError> + Send>;
+        let calls: Vec<Call> = vec![
+            Box::new(|v| v.balance_sheet("2099-12-31".into(), None).map(|_| ())),
+            Box::new(|v| {
+                v.income_statement("2026-01-01".into(), "2026-12-31".into(), None)
+                    .map(|_| ())
+            }),
+            Box::new(|v| {
+                v.net_worth_series(
+                    "2026-01-01".into(),
+                    "2026-12-31".into(),
+                    "month".into(),
+                    None,
+                )
+                .map(|_| ())
+            }),
+            Box::new(|v| v.first_transaction_date().map(|_| ())),
+        ];
+        for call in calls {
+            let (_dir, vault) = unlocked_vault();
+            vault.import_journal(REPORT_JOURNAL.into()).unwrap();
+            let (reached, resume) = pause_at(&vault, "report_mapped");
+            let v = Arc::clone(&vault);
+            let report = std::thread::spawn(move || call(&v));
+            reached.recv_timeout(WAIT).unwrap();
+            let ticket = vault.request_lock();
+            resume.send(()).unwrap();
+            assert!(matches!(report.join().unwrap(), Err(LdgrError::Cancelled)));
+            vault.finish_lock(ticket);
+        }
+    }
+
+    /// N-09 host baseline for reports (run with `--release --ignored
+    /// --nocapture`; a regression reference, not a gate): 10 years, 50,000
+    /// transactions and 150,000 postings in three commodities with monthly
+    /// prices (specs/001-reports research R11).
+    #[test]
+    #[ignore = "performance measurement"]
+    fn report_performance_baseline() {
+        use std::fmt::Write as _;
+        let (_dir, vault) = unlocked_vault();
+        let mut journal = String::new();
+        for year in 2016..2026 {
+            for month in 1..=12 {
+                let _ = writeln!(journal, "P {year}-{month:02}-01 EUR 1.{month:02} USD");
+                let _ = writeln!(
+                    journal,
+                    "P {year}-{month:02}-01 FUND {}.50 USD",
+                    100 + month
+                );
+            }
+        }
+        journal.push('\n');
+        for i in 0..50_000u32 {
+            let day = 1 + i % 28;
+            let month = 1 + (i / 28) % 12;
+            let year = 2016 + i / 5000;
+            let (account, commodity) = match i % 3 {
+                0 => ("Assets:Checking", "USD"),
+                1 => ("Assets:Euro", "EUR"),
+                _ => ("Assets:Broker", "FUND"),
+            };
+            let _ = write!(
+                journal,
+                "{year}-{month:02}-{day:02} Payee {i}\n    Expenses:Food  {}.{:02} {commodity}\n    Expenses:Misc  1 {commodity}\n    {account}\n\n",
+                i % 200,
+                i % 100
+            );
+        }
+        vault.import_journal(journal).unwrap();
+        let time = |label: &str, f: &dyn Fn()| {
+            let start = std::time::Instant::now();
+            f();
+            println!("{label}: {:?}", start.elapsed());
+        };
+        for target in [None, Some("USD".to_string())] {
+            let t = target.clone();
+            time(&format!("balance sheet ({target:?})"), &|| {
+                vault.balance_sheet("2025-12-31".into(), t.clone()).unwrap();
+            });
+            time(&format!("income statement, one year ({target:?})"), &|| {
+                vault
+                    .income_statement("2025-01-01".into(), "2025-12-31".into(), t.clone())
+                    .unwrap();
+            });
+            time(
+                &format!("net worth, 10 years monthly ({target:?})"),
+                &|| {
+                    let s = vault
+                        .net_worth_series(
+                            "2016-01-01".into(),
+                            "2025-12-31".into(),
+                            "month".into(),
+                            t.clone(),
+                        )
+                        .unwrap();
+                    assert_eq!(s.points.len(), 120);
+                },
+            );
+        }
     }
 
     #[test]
@@ -5656,8 +6125,7 @@ mod tests {
         );
         // History and balances are kept.
         assert_eq!(vault.list_transactions().unwrap().len(), 1);
-        let balances = vault.balance(None, None, None).unwrap();
-        assert!(balances.iter().any(|b| b.account == a && b.amount == "5"));
+        assert_eq!(own_balance(&vault, &a).as_deref(), Some("5 USD"));
 
         vault.unarchive_account(a.clone()).unwrap();
         vault
@@ -5710,16 +6178,9 @@ mod tests {
             .find(|a| a.name == "Equity:Opening Balances")
             .unwrap();
         assert_eq!(equity.account_type, "equity");
-        let balances = vault.balance(None, None, None).unwrap();
-        let of = |acct: &str| {
-            balances
-                .iter()
-                .find(|b| b.account == acct)
-                .unwrap()
-                .amount
-                .clone()
-        };
-        assert_eq!(of(&equity.id), "-749.75");
+        let of = |acct: &str| own_balance(&vault, acct).unwrap();
+        // Equity is shown with its normal balance positive (ledger −749.75).
+        assert_eq!(of(&equity.id), "749.75 USD");
 
         // Invalid input writes nothing (not even the equity account).
         let (_dir2, other) = unlocked_vault();

@@ -10,26 +10,22 @@ struct MainTabView: View {
     let client: LdgrClient
     @State private var store = VaultDataStore()
     @State private var syncManager = SyncManager()
-    @State private var selectedTab: Tab = .dashboard
+    @State private var selectedTab: Tab = .reports
     @State private var showSettings = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     enum Tab: String, CaseIterable, Identifiable {
-        case dashboard = "Dashboard"
+        case reports = "Reports"
         case transactions = "Transactions"
         case accounts = "Accounts"
-        case investments = "Investments"
-        case budget = "Budget"
 
         var id: String { rawValue }
 
         var icon: String {
             switch self {
-            case .dashboard: return "chart.bar.fill"
+            case .reports: return "chart.bar.doc.horizontal"
             case .transactions: return "list.bullet.rectangle"
             case .accounts: return "building.columns.fill"
-            case .investments: return "chart.pie.fill"
-            case .budget: return "gauge.with.dots.needle.67percent"
             }
         }
     }
@@ -124,16 +120,12 @@ struct MainTabView: View {
     @ViewBuilder
     private func tabContent(for tab: Tab) -> some View {
         switch tab {
-        case .dashboard:
-            DashboardView(store: store, client: client, appState: appState)
+        case .reports:
+            ReportsView(store: store, client: client)
         case .transactions:
             TransactionListView(store: store, client: client)
         case .accounts:
             AccountListView(store: store, client: client)
-        case .investments:
-            InvestmentsView(store: store)
-        case .budget:
-            BudgetView(store: store, client: client)
         }
     }
 

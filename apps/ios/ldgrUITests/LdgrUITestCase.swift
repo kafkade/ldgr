@@ -78,9 +78,9 @@ class LdgrUITestCase: XCTestCase {
     @MainActor
     func waitForMainScreen(file: StaticString = #filePath, line: UInt = #line) throws {
         #if os(iOS)
-        let navigation = app.tabBars.buttons["Dashboard"]
+        let navigation = app.tabBars.buttons["Reports"]
         #else
-        let navigation = element("sidebar.dashboard")
+        let navigation = element("sidebar.reports")
         #endif
         try waitFor(navigation, timeout: 60, file: file, line: line)
     }
@@ -292,7 +292,7 @@ class LdgrUITestCase: XCTestCase {
         }
         if element("setup.continue").exists { return " (on vault setup)" }
         if element("unlock.password").exists { return " (on unlock)" }
-        if app.tabBars.firstMatch.exists || element("sidebar.dashboard").exists {
+        if app.tabBars.firstMatch.exists || element("sidebar.reports").exists {
             return " (on the main screen)"
         }
         return " (on an unknown screen)"
