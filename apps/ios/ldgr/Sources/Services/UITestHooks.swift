@@ -13,9 +13,18 @@ import SwiftUI
 ///   `fixturePassword` and import `demoJournal`, then leave it locked, so a
 ///   test starts on the unlock screen with known data.
 /// - `LDGR_FIXTURE=reports`: the demo ledger plus a EUR account with a price
-///   in USD and an index fund without one (`reportsJournal`).
-/// - `LDGR_TODAY=YYYY-MM-DD`: the date reports treat as today, so presets
-///   give the same periods on every run.
+///   in USD, an index fund without one, and a parent account with postings of
+///   its own (`reportsJournal`).
+/// - `LDGR_FIXTURE=flags`: the demo ledger plus an account whose total is too
+///   large to represent exactly (`flagsJournal`).
+/// - `LDGR_FIXTURE=n09`: the N-09 ledger, 50,000 transactions and 150,000
+///   postings over ten years (`n09Journal`, the shape of the Rust
+///   `report_performance_baseline`). Importing it takes a few seconds.
+/// - `LDGR_PERF=1`: Reports shows an invisible `reports.debug.shown` element
+///   describing the last report drawn and how long it took (no amounts), for
+///   `ReportsPerformanceUITests`.
+/// - `LDGR_TODAY=YYYY-MM-DD`: the date reports and new transactions treat as
+///   today, so presets give the same periods on every run.
 /// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
 /// - `LDGR_WINDOW_SIZE=WxH` (Mac): the window's size at launch, top left of
 ///   the screen, so UI tests see the hosted runners' 1024×768 screen.
@@ -48,7 +57,11 @@ enum UITestHooks {
         #endif
     }
 
-    /// The date reports treat as today, when a UI test pinned one.
+    /// Whether Reports exposes its load timings (`LDGR_PERF=1`).
+    static var exposesReportTimings: Bool { environment["LDGR_PERF"] == "1" }
+
+    /// The date reports and new transactions treat as today, when a UI test
+    /// pinned one.
     static var today: CivilDay? { environment["LDGR_TODAY"].flatMap(CivilDay.init) }
 
     /// The colour scheme a UI test asked for, or `nil` to follow the system.
@@ -142,24 +155,39 @@ enum UITestHooks {
         guard vaultDirectory != nil else {
             preconditionFailure("\(fixtureKey) needs \(dataDirectoryKey), so it never touches a real vault")
         }
-        guard fixture == "demo" || fixture == "reports" else {
-            preconditionFailure("Unknown \(fixtureKey): \(fixture)")
+        let journal: String
+        let transactions: UInt32
+        switch fixture {
+        case "demo": (journal, transactions) = (demoJournal, 4)
+        case "reports": (journal, transactions) = (demoJournal + reportsJournal, 8)
+        case "flags": (journal, transactions) = (demoJournal + flagsJournal, 6)
+        case "n09": (journal, transactions) = (n09Journal(), 50_000)
+        default: preconditionFailure("Unknown \(fixtureKey): \(fixture)")
         }
         guard case .empty = try await client.storeState() else { return }
         let pending = try await client.beginVaultCreation(password: fixturePassword, name: "Demo")
         try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
-        _ = try await client.importJournal(source: fixture == "reports" ? demoJournal + reportsJournal : demoJournal)
+        let summary = try await client.importJournal(source: journal)
+        // A partial fixture would make every later assertion misleading.
+        precondition(summary.transactionsImported == transactions,
+                     "\(fixtureKey)=\(fixture) imported \(summary.transactionsImported) transactions")
         await client.closeAndWait()
     }
 
     /// Added to the demo ledger for the reports tests: 500.00 EUR valued at
-    /// 1.08 USD from 1 Dec, and 42 FUND with no price (shown as not converted).
+    /// 1.08 USD from 1 Dec, 42 FUND with no price (shown as not converted),
+    /// and Housing as a parent with postings of its own: movers in November
+    /// (300.00) and December's rent (1950.00) on Housing, a 120.00 electric
+    /// bill on Housing:Utilities. Checking ends at 4400.15 USD (demo 4820.15
+    /// − 300.00 − 120.00); December's expenses are 2156.42 USD.
+    /// Cross-checked with hledger 1.52 (2026-12-15).
     static let reportsJournal = """
         commodity EUR
         commodity FUND
 
         account Assets:Bank:Euro
         account Assets:Investments:Index Fund
+        account Expenses:Housing:Utilities
 
         P 2026-12-01 EUR 1.08 USD
 
@@ -171,12 +199,70 @@ enum UITestHooks {
             Assets:Investments:Index Fund         42 FUND
             Equity:Opening Balances
 
+        2026-11-28 * Movers
+            Expenses:Housing                 300.00 USD
+            Assets:Bank:Checking
+
+        2026-12-10 * Electric bill
+            Expenses:Housing:Utilities       120.00 USD
+            Assets:Bank:Checking
+
         """
+
+    /// Added to the demo ledger for the flag tests: two deposits of the
+    /// largest exact amount into one account, so its total (and every total
+    /// above it) can't be represented exactly and is flagged, not rounded.
+    static let flagsJournal = """
+        account Assets:Vault
+
+        2026-11-02 * Vault deposit
+            Assets:Vault     79228162514264337593543950335 USD
+            Equity:Opening Balances
+
+        2026-11-03 * Vault deposit
+            Assets:Vault     79228162514264337593543950335 USD
+            Equity:Opening Balances
+
+        """
+
+    /// The N-09 ledger (release-alpha N-09): ten years of monthly EUR and
+    /// FUND prices in USD, and 50,000 three-posting transactions in USD, EUR
+    /// and FUND, 2016–2025. Same shape as `report_performance_baseline` in
+    /// `crates/ldgr-ffi/src/lib.rs`, so device and host timings compare.
+    static func n09Journal() -> String {
+        var journal = ""
+        journal.reserveCapacity(6_000_000)
+        for year in 2016..<2026 {
+            for month in 1...12 {
+                let m = month < 10 ? "0\(month)" : "\(month)"
+                journal += "P \(year)-\(m)-01 EUR 1.\(m) USD\n"
+                journal += "P \(year)-\(m)-01 FUND \(100 + month).50 USD\n"
+            }
+        }
+        journal += "\n"
+        func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
+        for i in 0..<50_000 {
+            let day = 1 + i % 28
+            let month = 1 + (i / 28) % 12
+            let year = 2016 + i / 5000
+            let (account, commodity) = switch i % 3 {
+            case 0: ("Assets:Checking", "USD")
+            case 1: ("Assets:Euro", "EUR")
+            default: ("Assets:Broker", "FUND")
+            }
+            journal += "\(year)-\(two(month))-\(two(day)) Payee \(i)\n"
+            journal += "    Expenses:Food  \(i % 200).\(two(i % 100)) \(commodity)\n"
+            journal += "    Expenses:Misc  1 \(commodity)\n"
+            journal += "    \(account)\n\n"
+        }
+        return journal
+    }
 
     /// The demo ledger. Expected balances (the UI tests assert these):
     /// Assets:Bank:Checking 4820.15 USD, Assets:Bank:Savings 18400.00 USD,
     /// Assets:Investments:Brokerage 31962.48 USD, Liabilities:Visa
-    /// -1284.33 USD; Assets 55182.63 USD.
+    /// -1284.33 USD; Assets 55182.63 USD; December income 3412.00 USD and
+    /// expenses 2036.42 USD. Cross-checked with hledger 1.52 (2026-12-15).
     static let demoJournal = """
         commodity USD
 

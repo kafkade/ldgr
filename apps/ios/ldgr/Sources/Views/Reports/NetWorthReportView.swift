@@ -144,11 +144,15 @@ struct NetWorthReportView: View {
                 Text("By \(series.interval.noun)").font(.subheadline.weight(.semibold))
                 Spacer()
                 if rows.count > 4 {
-                    Button(showAll ? "Show fewer" : "Show all \(rows.count)") { showAll.toggle() }
-                        .font(.subheadline)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.brandAccent)
-                        .accessibilityIdentifier("reports.netWorth.showAll")
+                    Button { showAll.toggle() } label: {
+                        Text(showAll ? "Show fewer" : "Show all \(rows.count)")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.subheadline)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.brandAccent)
+                    .accessibilityIdentifier("reports.netWorth.showAll")
                 }
             }
             .foregroundStyle(Color("LedgerMuted"))

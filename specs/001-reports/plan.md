@@ -154,38 +154,38 @@ No constitution violations.
 
 ## Verification *(mandatory)*
 
-Test names are planned; the commands are in [quickstart.md](quickstart.md).
+Results recorded 2026-12-15; the commands are in [quickstart.md](quickstart.md).
 
 | Criterion | Command or procedure | Result | Evidence |
 | --- | --- | --- | --- |
-| FR-001 | `cargo test -p ldgr-core --all-features storage::reports::tests::balance_sheet_` (fixtures) | Pending | |
-| FR-002 | `cargo test -p ldgr-core --all-features storage::reports::tests::income_statement_` (incl. inclusive boundaries) | Pending | |
-| FR-003 | `cargo test -p ldgr-core --all-features storage::reports::tests::net_worth_series_` (each point equals the balance sheet at its date) | Pending | |
-| FR-004 | `cargo test -p ldgr-core --all-features storage::reports::tests::classifies_by_stored_type` (name/type mismatch fixture) | Pending | |
-| FR-005 | `cargo test -p ldgr-core --all-features storage::reports::tests::inference_` (inferred, ambiguous, unreadable) | Pending | |
-| FR-006 | `cargo test -p ldgr-core --all-features storage::reports::tests::inexact_` and `accounting::quantity` (`checked_exact_mul` unit + property tests) | Pending | |
-| FR-007 | `cargo test -p ldgr-core --all-features storage::reports::tests::multi_commodity_unconverted` | Pending | |
-| FR-008 | `cargo test -p ldgr-core --all-features storage::reports::tests::valuation_` (latest on or before, ties, no inverse, missing → not converted, partial) | Pending | |
-| FR-009 | Same tests assert `valuations`; `ReportsUITests.testValueInShowsPriceUsed` | Pending | |
-| FR-010 | `ReportsUITests` on a fixture with display precision 0 vs stored 2 places; core values unchanged | Pending | |
-| FR-011 | `ldgrTests/ReportPeriodTests` (presets at month and year edges, leap day); FFI `InvalidInput` tests for `begin > end`, bad interval, > 1,200 points; `ReportsUITests.testCustomRangeRejected` | Pending | |
-| FR-012 | `cargo test -p ldgr-core --all-features storage::reports::tests::archived_and_deleted` | Pending | |
-| FR-013 | Core fixture tests (SC-001); `cargo test -p ldgr-ffi reports` (FFI equals engine); `swift test --filter testReport`; hledger cross-check per quickstart §2 recorded in fixture headers | Pending | |
-| FR-014 | `ReportsUITests.testReportRefreshesAfterEdit` | Pending | |
-| FR-015 | `cargo test -p ldgr-ffi reports_cancelled_on_lock`; `swift test --filter testReport` cancellation test | Pending | |
-| FR-016 | Code review of new Swift for logging and persistence; `log stream` check per quickstart §6 | Pending | |
-| FR-017 | Reports use no network API (review); UI tests run without network access to any service | Pending | |
-| FR-018 | VoiceOver pass on iPhone and Mac (manual); `ReportsUITests` asserts labels on flags and chart points | Pending | |
-| FR-019 | See SC-005 | Pending | |
-| FR-020 | `xcodegen generate` + `scripts/check-apple-artifacts.sh project`; search confirms no `balance(` / `netWorthByCommodity` in compiled sources; `ReportsUITests.testNavigationShowsReports` | Pending | |
-| FR-021 | `ReportsUITests.testLineOpensRegisterForPeriod` | Pending | |
-| SC-001 | `cargo test -p ldgr-core --all-features storage::reports` — all fixtures exact | Pending | |
-| SC-002 | `storage::reports::tests::valuation_missing_price_*` | Pending | |
-| SC-003 | `storage::reports::tests::inference_*`, `inexact_*` — every report renders | Pending | |
-| SC-004 | `storage::reports::tests::balance_sheet_invariant` over all fixtures (+ proptest over generated balanced ledgers) | Pending | |
-| SC-005 | Host: `cargo test -p ldgr-ffi --release report_performance_baseline -- --ignored --nocapture` (recorded). Device: `TEST_RUNNER_LDGR_PERF=1 … ReportsPerformanceUITests` on the owner's iPhone and Mac | Pending (device run expected to be Blocked until signed builds, #385/#388) | |
-| SC-006 | `ReportsUITests.testBalanceSheetWithinTwoSteps` on iPhone and Mac | Pending | |
-| SC-007 | Manual VoiceOver pass on both platforms; screenshots via `ScreenshotsUITests` in light, dark, large text | Pending | |
+| FR-001 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `balance_sheet_fixtures`, `balance_sheet_excludes_later_transactions_and_hides_zero_lines`, `inferred_amounts_count_like_the_register` (30 report tests passed, 2026-12-15) |
+| FR-002 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `income_statement_inclusive_bounds`, `income_statement_empty_period_and_reversed_range` |
+| FR-003 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `net_worth_series_fixtures`, `net_worth_two_years_monthly` (24 points, July carries June's price), `net_worth_point_equals_balance_sheet` (every point, three journals) |
+| FR-004 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `classifies_by_stored_type` (name/type mismatch and mixed-type parent/child) |
+| FR-005 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `unreadable_amount_flags_its_commodity_and_unknown_inference`, `uninferable_amount_flags_the_line`; hosted `ReportPeriodTests.testIncompleteValuesAreDescribedInWords` |
+| FR-006 | `cargo test -p ldgr-core --all-features storage::reports`; `cargo test -p ldgr-core --all-features accounting::quantity` | Pass | `inexact_total_flags_only_that_commodity`, `valuation_inexact_product_is_flagged`; `exact_mul_detects_overflow_and_rounding`, proptest `exact_mul_agrees_with_integer_arithmetic`; UI `ReportsUITests.testInexactAmountIsFlagged` (iOS, Mac) |
+| FR-007 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `valuation_latest_on_or_before_and_missing_prices` (native multi-commodity totals), `net_worth_two_years_monthly` (unconverted series) |
+| FR-008 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `valuation_latest_on_or_before_and_missing_prices`, `valuation_before_the_first_price_is_not_converted`, `valuation_same_day_tie_and_deleted_prices`, `price_ties_use_instants_and_unusable_rows_are_skipped`, `valuation_income_statement_uses_period_end` |
+| FR-009 | Same; `ReportsUITests.testValueInShowsPriceUsedAndMissingPrices` | Pass | Valuations asserted in core; UI shows "1 EUR = 1.08 USD" and "Not converted: FUND" (iOS, Mac) |
+| FR-010 | Hosted `AppTests.testDisplayPrecisionOnlyChangesWhatIsShown`; reports format through the same `DisplayPrecisions` | Partial | No reports UI test with display precision 0 vs stored 2 places; core values are exact strings (`reports_cross_the_ffi_unchanged`) |
+| FR-011 | Hosted `ReportPeriodTests` (5 + 1 tests); `cargo test -p ldgr-ffi reports` | Partial | Presets, leap day, time zones and `testCustomRangeOrder` pass; FFI `reports_refuse_invalid_input` (begin > end, bad interval, > 1,200 points). No UI test drives the custom date pickers (unreliable to automate); `reports.rangeError` untested in UI |
+| FR-012 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `archived_accounts_count_and_deleted_transactions_do_not`, `deleted_account_with_live_postings_still_counts`, `historical_accounts_with_one_name_stay_distinct` |
+| FR-013 | `cargo test -p ldgr-core --all-features storage::reports`; `cargo test -p ldgr-ffi reports`; `swift test`; hledger 1.52 | Pass | Core fixtures; `reports_cross_the_ffi_unchanged`; `testReportBalanceSheetIncomeStatementAndNetWorth`; hledger cross-check recorded in `single_commodity`, `valuation`, `two_years` headers and in `UITestHooks` (demo, reports) |
+| FR-014 | `ReportsUITests.testReportRefreshesAfterEdit` | Pass | Adding 25.00 USD Checking → Groceries updates Assets to 55157.63 and net worth to 53873.30 (iOS, Mac) |
+| FR-015 | `cargo test -p ldgr-ffi reports`; `swift test` | Pass | `reports_cancelled_on_lock`, `reports_read_before_a_lock_are_never_returned`, core `cancelled_reports_return_nothing`; Swift `testConcurrentCallsRacingALockNeverCrash` (balance sheets racing a lock end `cancelled`/`vaultLocked`, never unexpected) |
+| FR-016 | Code review; `log stream` per quickstart §6 | Partial | Review (T066): no logging or persistence of report data; signposts and the Debug-only `reports.debug.shown` marker carry no amounts or names. `log stream` on a device not run |
+| FR-017 | Review; UI tests | Pass | Report code calls no network API; all report UI tests run against a local fixture vault |
+| FR-018 | `ReportsUITests.testReportsPassAccessibilityAudit`; manual VoiceOver | Partial | iOS: a filtered audit gate passes on each report after fixes (status strip label, 44 pt "Show all", Muted contrast on Ledger Ground); clipped/inaccessible-text hits (chart axis text, a fully drawn name) and contrast under the tab bar or the scroll edge effect above it are attached, not failing. Mac: audit advisory, all findings on system-drawn parts (sidebar, pop-up menus, date stepper, chart axis bins). Manual VoiceOver pass open (T067) |
+| FR-019 | See SC-005 | Fail (first report after unlock); Blocked (iPhone) | See SC-005 |
+| FR-020 | `xcodegen generate`; `scripts/check-apple-artifacts.sh project`; search | Pass | Project check ok; no `balance(` / `netWorthByCommodity` in compiled sources; `testBalanceSheetIsTheFirstScreen` |
+| FR-021 | `ReportsUITests.testLineOpensRegister`, `testParentShowsOwnPostings` | Pass | Leaf opens its register for the report dates; a parent's context menu opens its own postings in the period (Rent, not November's Movers or the sub-account's bill) (iOS, Mac) |
+| SC-001 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | All fixtures exact (30 tests) |
+| SC-002 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `valuation_latest_on_or_before_and_missing_prices`, `valuation_before_the_first_price_is_not_converted`: missing prices only under `not_converted`, `partial` set |
+| SC-003 | `cargo test -p ldgr-core --all-features storage::reports`; `ReportsUITests.testInexactAmountIsFlagged` | Pass (engine); Partial (UI) | Engine: `unreadable_…` and `uninferable_…` (balance sheet, income statement valued in USD), `inexact_total_flags_only_that_commodity` return flagged results, never errors. UI: only an inexact balance sheet is shown (T057) |
+| SC-004 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `balance_sheet_invariant` over three journals and dates, native and USD |
+| SC-005 | Host: `cargo test -p ldgr-ffi --release report_performance_baseline -- --ignored --nocapture`. App: `TEST_RUNNER_LDGR_PERF=1 … ReportsPerformanceUITests` (release XCFramework) | **Fail** (first report after unlock, Simulator and Mac); Blocked (iPhone) | Host 2026-12-15: balance sheet 137 ms, one-year income statement 13 ms, 10-year net worth 137–139 ms. App, first unanswered request → update committed (diagnostic, not frame-presented): iOS Simulator cold and process-cold balance sheet 2368/2376 ms, warm 161–167 ms, income 23–31 ms, net worth 198–263 ms; Mac (ad-hoc signed Debug Swift, release Rust) cold 408 ms, process-cold 2143 ms, warm 168–189 ms, income 28–44 ms, net worth 185–255 ms. The first report waits behind the unlock-time `VaultDataStore.reload` (`snapshot()` of all 50,000 transactions on the client's serial actor), whose revision bump reloads the report; see Revisions 2026-12-15. Owner's iPhone unavailable |
+| SC-006 | `ReportsUITests.testBalanceSheetIsTheFirstScreen` | Pass | Balance sheet is the first screen after unlock (iOS, Mac) |
+| SC-007 | Manual VoiceOver; `ScreenshotsUITests` (light, dark, large text) | Partial | Screenshots reviewed (T065); accessibility audit passes; manual VoiceOver pass open (T067) |
 
 CI: the change touches `crates/`, `bindings/swift` and `apps/ios`, so every gating job runs; no
 workflow change.
@@ -262,6 +262,30 @@ The screen follows layout A, chosen by the maintainer. Changes the review prompt
   amounts and each row's prices.
 - Revision 12: **N-09 measurement**: signposts end "shown" per load once drawn, "discarded" otherwise;
   device acceptance is timed from the UI test observing the report (T062).
+
+### 2026-12-15 — verification (#440, #386; GPT-6.2 Sol review)
+
+- **T057 deviation**: no app write path stores an uninferable or unreadable amount (every
+  FFI write runs `check_balanced`, journal import refuses ambiguity; sync apply would keep
+  such rows, but the alpha app has no transport). The UI test covers the *inexact* flag
+  (`testInexactAmountIsFlagged`, an overflowing total) through the same flag view; the
+  *incomplete* wording is covered by a hosted test. Showing an incomplete flag in a UI test
+  needs either a prepared vault in the Debug hook or a public `ReportValue` initializer (an
+  `LdgrSwift` API change); left for the maintainer.
+- **N-09 timing** is read in the app through a Debug-only, opt-in marker (`LDGR_PERF=1`,
+  `reports.debug.shown`, no amounts): from the first request not yet answered (a replaced
+  load doesn't restart it) to the main-queue turn after the update that shows the report —
+  diagnostic, not a frame-presented signal. XCUITest's observed times (≈2–8 s, mostly its own
+  waits) are reported but bound nothing.
+- **N-09 finding (open)**: warm reports take 23–263 ms, but the first report after unlock
+  takes ≈2.1–2.4 s on the N-09 ledger. At unlock `MainTabView` / `MacRootView` call
+  `VaultDataStore.reload`, a `snapshot()` of every transaction across the FFI on the
+  client's serial actor; the report queues behind it and is reloaded by its `revision` bump.
+  The report engine isn't the cost (host 137 ms). Fixing it changes the app's data loading
+  (paging the transaction list or not snapshotting at unlock), outside this spec; it also
+  bears on N-09's 100 ms list target. Proposed as a follow-up for #386.
+- **Accessibility fixes**: the status strip reads "Report status: …"; "Show all" has a 44 pt
+  hit area; `LedgerMuted` light is #676E7C (was #6B7280, 4.47:1 on Ledger Ground, now 4.7:1).
 
 ## Approval
 

@@ -226,6 +226,8 @@ struct ReportBoard: View {
             Text(sentence)
                 .foregroundStyle(Color("LedgerPaper"))
                 .fixedSize(horizontal: false, vertical: true)
+                // "Complete." alone doesn't say what is; VoiceOver names it.
+                .accessibilityLabel("Report status: \(sentence)")
                 .accessibilityIdentifier(unique.isEmpty ? "reports.status" : "reports.flag.partial")
         }
         .font(.footnote.weight(.medium))

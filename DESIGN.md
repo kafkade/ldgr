@@ -22,7 +22,7 @@ colors:
   ledger-paper: "#FFFCF0"
   ledger-ink: "#163B66"
   ledger-ink-dark: "#C9D8EA"
-  ledger-muted: "#6B7280"
+  ledger-muted: "#676E7C"
   ledger-muted-dark: "#9AA1AC"
   ledger-chip: "#E3ECF6"
   ledger-chip-dark: "#1E3A5C"
