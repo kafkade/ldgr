@@ -2,14 +2,14 @@
   "schema_version": "1.0",
   "presets": {
     "kafkade": {
-      "version": "1.1.0",
+      "version": "1.2.0",
       "source": "local",
-      "manifest_hash": "sha256:4a62d5850a706a263eeb604f20bcc79757b52fb3db64839cdd5090ce12329e1f",
+      "manifest_hash": "sha256:912e8b8c7263650768515194e9904cc58ccdaa737e9eb5fa324fb9e843a2e76a",
       "enabled": true,
       "priority": 10,
       "registered_commands": {},
       "registered_skills": {},
-      "installed_at": "2026-12-14T01:21:53.700082+00:00"
+      "installed_at": "2026-12-16T03:00:16.011609+00:00"
     }
   }
 }

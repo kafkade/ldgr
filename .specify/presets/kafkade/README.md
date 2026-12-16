@@ -10,9 +10,17 @@ numbering are unchanged, so upgrades keep flowing through.
 | Artifact | Strategy | Change |
 | --- | --- | --- |
 | `constitution-template` | replace | The constitution adopts `AGENTS.md` instead of restating it, and adds approval gates, evidence over claims, Git/tracker boundaries, and "specs are not releases". |
-| `spec-template` | append | Traceability (release requirement IDs, issue, ADRs), current behavior with evidence, data/security/recovery, out of scope, decisions with recommendations, and an approval log. |
-| `plan-template` | append | ADRs, data/security/recovery design, a verification matrix (criterion → command → result → evidence), revisions, and an approval log. |
-| `tasks-template` | append | Tick a task only with evidence, and closing verification and documentation tasks. |
+| `spec-template` | wrap | Traceability (release requirement IDs, issue, ADRs), current behavior with evidence, data/security/recovery, out of scope, decisions with recommendations, and an approval log. |
+| `plan-template` | wrap | ADRs, data/security/recovery design, a verification matrix (criterion → command → result → evidence), revisions, and an approval log. |
+| `tasks-template` | wrap | Tick a task only with evidence, and closing verification and documentation tasks. |
+
+The spec, plan, and tasks additions use `wrap`: each addendum starts with a
+`{CORE_TEMPLATE}` line, where Spec Kit puts its core template, followed
+directly by the first heading. The core template already ends with a newline,
+so this leaves exactly one blank line; a blank line after the placeholder, or
+the `append` strategy (which adds one), makes every generated document fail
+markdownlint's MD012. The addenda are fragments, so don't lint them on their
+own.
 
 It deliberately doesn't install Spec Kit's Git extension: kafkade agents
 never create branches or commits.
