@@ -29,10 +29,11 @@ enum UITestHooks {
 
     private static var environment: [String: String] { ProcessInfo.processInfo.environment }
 
-    #if os(macOS)
-    /// Resize the app's windows to `LDGR_WINDOW_SIZE`, when set.
+    /// Resize the app's windows to `LDGR_WINDOW_SIZE`, when set (Mac only;
+    /// nothing on iPhone, whose screen sets the size).
     @MainActor
     static func applyWindowSize() {
+        #if os(macOS)
         let parts = (environment["LDGR_WINDOW_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
         guard parts.count == 2 else { return }
         DispatchQueue.main.async {
@@ -44,8 +45,8 @@ enum UITestHooks {
                 )
             }
         }
+        #endif
     }
-    #endif
 
     /// The date reports treat as today, when a UI test pinned one.
     static var today: CivilDay? { environment["LDGR_TODAY"].flatMap(CivilDay.init) }
