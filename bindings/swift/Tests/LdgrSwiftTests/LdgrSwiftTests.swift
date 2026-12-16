@@ -1,5 +1,6 @@
 import XCTest
 @testable import LdgrSwift
+import LdgrFFI
 
 /// Smoke test matching the acceptance criteria:
 /// init vault → add transaction → query balance.
@@ -40,9 +41,9 @@ final class LdgrSwiftTests: XCTestCase {
         )
         XCTAssertFalse(txId.isEmpty)
 
-        // 4. Query balance
-        let balances = try await client.balance()
-        XCTAssertFalse(balances.isEmpty, "Balance should have entries")
+        // 4. Query the balance sheet
+        let sheet = try await client.balanceSheet(date: "2099-12-31")
+        XCTAssertFalse(sheet.assets.lines.isEmpty, "The balance sheet should have lines")
 
         // 5. Lock and unlock
         client.close()
@@ -150,8 +151,11 @@ final class LdgrSwiftTests: XCTestCase {
                 ]
             )
         }
-        let balances = try await client.balance()
-        XCTAssertEqual(balances.first { $0.account == cash }?.amount, "12345678901234567890.42345678")
+        let sheet = try await client.balanceSheet(date: "2099-12-31")
+        XCTAssertEqual(
+            sheet.assets.lines.first { $0.accountId == cash }?.own.amounts.first?.amount,
+            "12345678901234567890.42345678"
+        )
         let amounts = try await client.listTransactions().compactMap { $0.postings.first?.amount }
         XCTAssertEqual(Set(amounts), ["0.1", "0.2", "12345678901234567890.12345678"])
 
@@ -183,7 +187,7 @@ final class LdgrSwiftTests: XCTestCase {
                 group.addTask {
                     do {
                         if i.isMultiple(of: 2) {
-                            _ = try await client.balance()
+                            _ = try await client.balanceSheet(date: "2099-12-31")
                             return "read"
                         } else {
                             _ = try await client.addTransaction(
@@ -471,7 +475,26 @@ final class LdgrSwiftTests: XCTestCase {
         }
     }
 
-    func testSnapshotSurvivesAnOverflowingBalance() async throws {
+    func testReportRawFFIRecordsAreRedacted() {
+        let amount = FfiAmount(amount: "474.50", commodity: "EUR")
+        let value = FfiReportValue(
+            amounts: [amount], inexact: [], incomplete: ["EUR"], incompleteUnknown: false,
+            converted: "512.46", convertedInexact: false, notConverted: [amount], partial: true
+        )
+        let line = FfiReportLine(
+            name: "Assets:Bank:Euro", segment: "Euro", depth: 2, accountId: "id",
+            accountType: "asset", archived: false, own: value, total: value
+        )
+        var dumped = ""
+        dump(line, to: &dumped)
+        dump(value, to: &dumped)
+        let printed = "\(line) \(String(reflecting: value)) \(amount)"
+        for text in [dumped, printed] {
+            XCTAssertFalse(text.contains("Euro") || text.contains("474") || text.contains("EUR"), text)
+        }
+    }
+
+    func testReportFlagsAnOverflowingBalance() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }
         let cash = try await client.addAccount(name: "Assets:Cash", type: .asset)
@@ -487,12 +510,74 @@ final class LdgrSwiftTests: XCTestCase {
             )
         }
         let snapshot = try await client.snapshot()
-        XCTAssertNotNil(snapshot.balanceError)
-        XCTAssertTrue(snapshot.balances.isEmpty)
         XCTAssertEqual(snapshot.accounts.count, 2)
         XCTAssertEqual(snapshot.transactions.count, 2)
         let tree = try await client.accountTree()
         XCTAssertEqual(tree.first { $0.accountId == cash }?.isIncomplete, true)
+        // The report opens and flags the commodity instead of failing (R-10).
+        let sheet = try await client.balanceSheet(date: "2024-12-31")
+        XCTAssertEqual(sheet.assets.total.inexact, ["BIG"])
+        XCTAssertTrue(sheet.assets.total.isFlagged)
+    }
+
+    func testReportBalanceSheetIncomeStatementAndNetWorth() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.importJournal(source: """
+            P 2026-02-01 EUR 1.08 USD
+
+            2026-01-01 Opening
+                Assets:Bank:Checking   1000.00 USD
+                Assets:Bank:Euro        500.00 EUR
+                Equity:Opening         -1000.00 USD
+                Equity:Opening          -500.00 EUR
+
+            2026-02-10 Groceries
+                Expenses:Food   25.50 EUR
+                Assets:Bank:Euro
+
+            2026-02-20 Fund
+                Assets:Broker   10 FUND
+                Equity:Opening  -10 FUND
+            """)
+        let sheet = try await client.balanceSheet(date: "2026-02-28", target: "USD")
+        XCTAssertEqual(sheet.assets.lines.map(\.name), [
+            "Assets", "Assets:Bank", "Assets:Bank:Checking", "Assets:Bank:Euro", "Assets:Broker",
+        ])
+        let euro = try XCTUnwrap(sheet.assets.lines.first { $0.name == "Assets:Bank:Euro" })
+        XCTAssertEqual(euro.total.amounts, [CommodityAmount(amount: "474.50", commodity: "EUR")])
+        XCTAssertEqual(euro.total.converted, "512.46")
+        // Equity is display-signed, and income not closed is part of its total.
+        XCTAssertEqual(sheet.netIncomeNotClosed.amounts, [CommodityAmount(amount: "-25.50", commodity: "EUR")])
+        XCTAssertEqual(sheet.assets.total.notConverted, [CommodityAmount(amount: "10", commodity: "FUND")])
+        XCTAssertTrue(sheet.assets.total.isPartial)
+        XCTAssertEqual(sheet.valuations, [Valuation(commodity: "EUR", target: "USD", price: "1.08", priceDate: "2026-02-01")])
+
+        let statement = try await client.incomeStatement(begin: "2026-02-01", end: "2026-02-28")
+        XCTAssertEqual(statement.expenses.total.amounts, [CommodityAmount(amount: "25.50", commodity: "EUR")])
+        XCTAssertEqual(statement.netIncome.amounts, [CommodityAmount(amount: "-25.50", commodity: "EUR")])
+
+        let series = try await client.netWorthSeries(begin: "2026-01-01", end: "2026-02-28", target: "USD")
+        XCTAssertEqual(series.points.map(\.date), ["2026-01-31", "2026-02-28"])
+        XCTAssertEqual(series.points.last?.value, sheet.netWorth)
+        let first = try await client.firstTransactionDate()
+        XCTAssertEqual(first, "2026-01-01")
+
+        do {
+            _ = try await client.incomeStatement(begin: "2026-03-01", end: "2026-02-01")
+            XCTFail("a reversed range is refused")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+
+        // No ledger data in diagnostics.
+        var dumped = ""
+        dump(sheet, to: &dumped)
+        dump(series, to: &dumped)
+        let printed = "\(sheet) \(String(reflecting: statement)) \(euro) \(sheet.valuations)"
+        for text in [dumped, printed] {
+            XCTAssertFalse(text.contains("Euro") || text.contains("474") || text.contains("EUR"), text)
+        }
     }
 
     func testWritesBoundToAnEndedSessionAreRefused() async throws {

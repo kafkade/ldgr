@@ -1,0 +1,35 @@
+; One commodity: opening balances, salary, a credit card, rent.
+; Expected values are hand-computed in crates/ldgr-core/src/storage/reports/tests.rs.
+; Cross-checked 2026-12-14 with hledger 1.52:
+;   hledger -f single_commodity.journal bse --end 2026-02-01 --flat
+;   hledger -f single_commodity.journal is -b 2026-03-01 -e 2026-04-01 --flat
+; Same figures (hledger shows its display precision, e.g. 50.00 for 50).
+
+2026-01-01 Opening balances
+    Assets:Bank:Checking     1000.00 USD
+    Assets:Cash                   50 USD
+    Equity:Opening
+
+2026-01-15 Salary
+    Assets:Bank:Checking        3000 USD
+    Income:Salary
+
+2026-01-20 Groceries
+    Expenses:Food:Groceries   120.50 USD
+    Liabilities:Card
+
+2026-02-01 Rent
+    Expenses:Rent               1500 USD
+    Assets:Bank:Checking
+
+2026-02-05 Pay the card
+    Liabilities:Card          120.50 USD
+    Assets:Bank:Checking
+
+2026-03-01 Groceries
+    Expenses:Food:Groceries       80 USD
+    Liabilities:Card
+
+2026-03-31 Salary
+    Assets:Bank:Checking        3000 USD
+    Income:Salary

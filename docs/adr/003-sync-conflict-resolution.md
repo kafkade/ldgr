@@ -30,7 +30,7 @@ iCloud Drive is explicitly excluded from event sync due to unreliable file coord
 
 Events are **transaction-atomic** — a single event captures the full state of an entity (all postings for a transaction). No partial updates.
 
-```
+```text
 Event {
   id: UUIDv7,              // time-ordered, globally unique
   device_id: DeviceID,     // originating device

@@ -1,3 +1,4 @@
+<!-- markdownlint-disable-file first-line-heading -->
 ## Description
 
 <!-- What does this PR do? Provide a brief summary of the changes. -->

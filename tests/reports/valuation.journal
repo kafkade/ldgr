@@ -1,0 +1,34 @@
+; Several commodities with manual prices into USD.
+; EUR has direct prices; GBP has only a reverse price (USD -> GBP), which D1
+; doesn't invert; FUND has no price. The USD -> EUR price is direct when
+; valuing in EUR. Expected values: crates/ldgr-core/src/storage/reports/tests.rs.
+; Cross-checked 2026-12-14 with hledger 1.52:
+;   hledger -f valuation.journal bs -X USD --end 2026-02-16 --flat
+; Same figures except GBP: hledger inverts the USD -> GBP price (125 USD);
+; ldgr uses direct prices only (D1), so GBP is "not converted".
+
+P 2026-01-01 EUR 1.10 USD
+P 2026-02-01 EUR 1.08 USD
+P 2026-03-01 EUR 1.20 USD
+P 2026-01-10 USD 0.9 EUR
+P 2026-01-10 USD 0.8 GBP
+
+2026-01-01 Opening USD
+    Assets:Bank:USD     1000 USD
+    Equity:Opening
+
+2026-01-01 Opening EUR
+    Assets:Bank:EUR   500.00 EUR
+    Equity:Opening
+
+2026-01-01 Opening GBP
+    Assets:Bank:GBP      100 GBP
+    Equity:Opening
+
+2026-01-01 Opening fund
+    Assets:Broker         10 FUND
+    Equity:Opening
+
+2026-02-10 Groceries in Paris
+    Expenses:Food      25.50 EUR
+    Assets:Bank:EUR

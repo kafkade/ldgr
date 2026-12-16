@@ -12,7 +12,13 @@ import SwiftUI
 /// - `LDGR_FIXTURE=demo`: when that vault is empty, create it with
 ///   `fixturePassword` and import `demoJournal`, then leave it locked, so a
 ///   test starts on the unlock screen with known data.
+/// - `LDGR_FIXTURE=reports`: the demo ledger plus a EUR account with a price
+///   in USD and an index fund without one (`reportsJournal`).
+/// - `LDGR_TODAY=YYYY-MM-DD`: the date reports treat as today, so presets
+///   give the same periods on every run.
 /// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
+/// - `LDGR_WINDOW_SIZE=WxH` (Mac): the window's size at launch, top left of
+///   the screen, so UI tests see the hosted runners' 1024×768 screen.
 /// - `LDGR_IMPORT_FIXTURE=csv`: "Import Statement…" opens `importStatementCSV`
 ///   instead of the system file picker; `journal` and `journal-bad` make
 ///   "Import hledger Journal…" open `importJournal` or `importJournalBad`.
@@ -22,6 +28,28 @@ enum UITestHooks {
     static let fixturePassword = "correct horse battery staple wobbly"
 
     private static var environment: [String: String] { ProcessInfo.processInfo.environment }
+
+    /// Resize the app's windows to `LDGR_WINDOW_SIZE`, when set (Mac only;
+    /// nothing on iPhone, whose screen sets the size).
+    @MainActor
+    static func applyWindowSize() {
+        #if os(macOS)
+        let parts = (environment["LDGR_WINDOW_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        guard parts.count == 2 else { return }
+        DispatchQueue.main.async {
+            for window in NSApplication.shared.windows where window.isVisible {
+                guard let screen = window.screen?.visibleFrame else { continue }
+                window.setFrame(
+                    NSRect(x: screen.minX, y: screen.maxY - parts[1], width: parts[0], height: parts[1]),
+                    display: true
+                )
+            }
+        }
+        #endif
+    }
+
+    /// The date reports treat as today, when a UI test pinned one.
+    static var today: CivilDay? { environment["LDGR_TODAY"].flatMap(CivilDay.init) }
 
     /// The colour scheme a UI test asked for, or `nil` to follow the system.
     static var colorScheme: ColorScheme? {
@@ -114,13 +142,36 @@ enum UITestHooks {
         guard vaultDirectory != nil else {
             preconditionFailure("\(fixtureKey) needs \(dataDirectoryKey), so it never touches a real vault")
         }
-        guard fixture == "demo" else { preconditionFailure("Unknown \(fixtureKey): \(fixture)") }
+        guard fixture == "demo" || fixture == "reports" else {
+            preconditionFailure("Unknown \(fixtureKey): \(fixture)")
+        }
         guard case .empty = try await client.storeState() else { return }
         let pending = try await client.beginVaultCreation(password: fixturePassword, name: "Demo")
         try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
-        _ = try await client.importJournal(source: demoJournal)
+        _ = try await client.importJournal(source: fixture == "reports" ? demoJournal + reportsJournal : demoJournal)
         await client.closeAndWait()
     }
+
+    /// Added to the demo ledger for the reports tests: 500.00 EUR valued at
+    /// 1.08 USD from 1 Dec, and 42 FUND with no price (shown as not converted).
+    static let reportsJournal = """
+        commodity EUR
+        commodity FUND
+
+        account Assets:Bank:Euro
+        account Assets:Investments:Index Fund
+
+        P 2026-12-01 EUR 1.08 USD
+
+        2026-11-15 * Euro savings
+            Assets:Bank:Euro                  500.00 EUR
+            Equity:Opening Balances
+
+        2026-11-20 * Index fund
+            Assets:Investments:Index Fund         42 FUND
+            Equity:Opening Balances
+
+        """
 
     /// The demo ledger. Expected balances (the UI tests assert these):
     /// Assets:Bank:Checking 4820.15 USD, Assets:Bank:Savings 18400.00 USD,

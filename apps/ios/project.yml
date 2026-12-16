@@ -34,6 +34,10 @@ targets:
       - path: ldgr/Sources
         excludes:
           - "Intents/**"
+          - "Views/HomeView.swift"
+          - "Views/Dashboard/**"
+          - "Views/Budget/**"
+          - "Views/Investments/**"
           - "Services/WatchConnectivityManager.swift"
           - "Services/WidgetDataManager.swift"
       - path: ldgr/Resources

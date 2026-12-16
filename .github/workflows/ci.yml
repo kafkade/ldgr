@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Read-only token for every job unless a job asks for more (none writes).
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -30,6 +34,7 @@ jobs:
     name: Detect changes
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       # Gating applicability, computed once (push -> true) and validated: each is
@@ -64,6 +69,7 @@ jobs:
             docs:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
+              - '.github/workflows/ci.yml'
             dormant-rust:
               - *rust
               - 'crates/ldgr-cli/**'
@@ -533,9 +539,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run-docs == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: npx markdownlint-cli2 "**/*.md"
+      # Pinned by commit (v25.1.0 = markdownlint-cli2 0.24.2) so a new
+      # markdownlint release can't add rules and fail CI with no change here;
+      # bump deliberately. Files and rules come from .markdownlint-cli2.jsonc.
+      - uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
 
   # ── Dormant surfaces (non-gating) ─────────────────────────────────────────────
   # Not in the CI aggregate's `needs`: failures are visible but don't block

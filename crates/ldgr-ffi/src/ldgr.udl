@@ -201,10 +201,74 @@ dictionary FfiPrice {
     string date;
 };
 
-dictionary FfiBalanceEntry {
-    string account;
-    string amount;
+dictionary FfiReportValue {
+    sequence<FfiAmount> amounts;
+    sequence<string> inexact;
+    sequence<string> incomplete;
+    boolean incomplete_unknown;
+    string? converted;
+    boolean converted_inexact;
+    sequence<FfiAmount> not_converted;
+    boolean partial;
+};
+
+dictionary FfiReportLine {
+    string name;
+    string segment;
+    u32 depth;
+    string? account_id;
+    string account_type;
+    boolean archived;
+    FfiReportValue own;
+    FfiReportValue total;
+};
+
+dictionary FfiReportSection {
+    string kind;
+    sequence<FfiReportLine> lines;
+    FfiReportValue total;
+};
+
+dictionary FfiValuation {
     string commodity;
+    string target;
+    string price;
+    string price_date;
+};
+
+dictionary FfiBalanceSheet {
+    string date;
+    string? target;
+    FfiReportSection assets;
+    FfiReportSection liabilities;
+    FfiReportSection equity;
+    FfiReportValue net_income_not_closed;
+    FfiReportValue net_worth;
+    sequence<FfiValuation> valuations;
+};
+
+dictionary FfiIncomeStatement {
+    string begin_date;
+    string end_date;
+    string? target;
+    FfiReportSection income;
+    FfiReportSection expenses;
+    FfiReportValue net_income;
+    sequence<FfiValuation> valuations;
+};
+
+dictionary FfiNetWorthPoint {
+    string date;
+    FfiReportValue value;
+    sequence<FfiValuation> valuations;
+};
+
+dictionary FfiNetWorthSeries {
+    string begin_date;
+    string end_date;
+    string interval;
+    string? target;
+    sequence<FfiNetWorthPoint> points;
 };
 
 dictionary FfiSyncEvent {
@@ -574,7 +638,16 @@ interface LdgrVault {
     void delete_import_rule(string id);
 
     [Throws=LdgrError]
-    sequence<FfiBalanceEntry> balance(string? account_filter, string? begin_date, string? end_date);
+    FfiBalanceSheet balance_sheet(string date, string? target);
+
+    [Throws=LdgrError]
+    FfiIncomeStatement income_statement(string begin_date, string end_date, string? target);
+
+    [Throws=LdgrError]
+    FfiNetWorthSeries net_worth_series(string begin_date, string end_date, string interval, string? target);
+
+    [Throws=LdgrError]
+    string? first_transaction_date();
 
     [Throws=LdgrError]
     FfiSyncStatus sync_status();

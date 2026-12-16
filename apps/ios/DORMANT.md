@@ -9,6 +9,7 @@ The alpha ships one iPhone + Mac app ([ADR-012](../../docs/adr/012-iphone-mac-fi
 | Siri / App Intents | `ldgr/Sources/Intents/` | Excluded from the app's sources. |
 | Summary writers and transport | `ldgr/Sources/Services/WidgetDataManager.swift`, `WatchConnectivityManager.swift`, `LdgrShared/` | Excluded from the app; no activation, environment injection or summary updates. |
 | Separate Mac target | `ldgr-macos/Info.plist` | Unused legacy plist; the single `ldgr` target uses shared resources. `ldgr-macos.entitlements` remains active for the Mac SDK. |
+| Dashboard, Budget and Investments screens, legacy Home | `ldgr/Sources/Views/Dashboard/`, `Views/Budget/`, `Views/Investments/`, `Views/HomeView.swift` | Excluded from the app's sources; replaced by Reports (spec 001-reports, D7). They used the removed `balance()` FFI call and `LedgerSnapshot.balances`; reviving them means moving to the report calls (`balanceSheet`, `incomeStatement`, `netWorthSeries`). Budgets and investments are out of the alpha. |
 | Self-hosted server sync UI | `ldgr/Sources/Services/ServerConfig.swift`, `ldgr/Sources/Views/Sync/EmergencyKitView.swift`, the server parts of `SyncSettingsView.swift` and `SyncManager.swift` | Compiled only with `LDGR_SERVER_SYNC`; off in alpha builds. |
 
 To build the server sync UI for the dormant server path:
