@@ -1,4 +1,4 @@
-
+{CORE_TEMPLATE}
 ## Completion rules
 
 - Tick a task only after its check passes, and note the evidence on the task
