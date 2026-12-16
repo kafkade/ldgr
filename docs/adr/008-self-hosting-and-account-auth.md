@@ -28,7 +28,7 @@ We now want two things that today's design does not cover:
 
 The vault **already** has its own secrets and its own offline key hierarchy:
 
-```
+```text
 password → Argon2id(salt) → MK → HKDF ─┬→ AuthKey  ("ldgr-auth-v1")  → SRP input
                                         └→ MEK      ("ldgr-enc-v1")   → wraps VaultKey → wraps ItemKeys
                                                   (256-bit RecoveryKey can also unwrap VaultKey)
@@ -90,7 +90,7 @@ Key. Neither secret alone yields `x`; the server stores only `salt` and `v = g^x
 
 #### Combine → SRP secret
 
-```
+```text
 ver_byte = 0x01
 x_seed   = HKDF-SHA256(
                ikm  = MK_auth || SK_derived,         # concatenation, 64 bytes
@@ -136,7 +136,7 @@ the Secret Key never touches vault decryption (Decision 3).
 A versioned, human-transcribable string reusing the Crockford Base32 helpers already in
 `crypto/recovery.rs` (case-insensitive, confusable-normalized, dash-grouped).
 
-```
+```text
 A1-7QK2R9-XJ4F NK8H 2W6P QyourD M3VT 9B0C    (spaces/dashes ignored on decode)
 └┬┘ └──┬─┘ └──────────────┬──────────────┘
  │     │                  └ ≥128-bit random body, Crockford Base32 (26 chars = 130 bits)

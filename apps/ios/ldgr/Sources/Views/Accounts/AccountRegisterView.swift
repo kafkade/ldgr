@@ -20,12 +20,24 @@ struct AccountRegisterView: View {
     @State private var selection: Set<String> = []
     #endif
 
-    init(accountId: String, tree: AccountTreeModel, store: VaultDataStore, client: LdgrClient) {
+    /// `initialRange` opens the register on those dates, with sub-accounts
+    /// when the report line's figure includes them (spec 001-reports, US6).
+    init(
+        accountId: String, tree: AccountTreeModel, store: VaultDataStore, client: LdgrClient,
+        initialRange: (begin: Date, end: Date)? = nil, includeSubaccounts: Bool = true
+    ) {
         self.accountId = accountId
         self.tree = tree
         self.store = store
         self.client = client
-        _model = State(initialValue: RegisterModel(accountId: accountId))
+        let model = RegisterModel(accountId: accountId)
+        if let initialRange {
+            model.limitDates = true
+            model.beginDate = initialRange.begin
+            model.endDate = initialRange.end
+            model.includeSubaccounts = includeSubaccounts
+        }
+        _model = State(initialValue: model)
     }
 
     private var node: AccountNode? { tree.node(accountId: accountId) }

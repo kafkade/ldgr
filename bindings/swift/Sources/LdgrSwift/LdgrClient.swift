@@ -19,7 +19,7 @@
 ///         .init(accountId: expenseId, amount: "50.00", commodity: "USD"),
 ///     ]
 /// )
-/// let balances = try await client.balance()
+/// let sheet = try await client.balanceSheet(date: "2026-12-31")
 /// ```
 
 import Foundation
@@ -209,11 +209,6 @@ public struct LedgerSnapshot: Sendable {
     /// Defined and used commodity symbols (display precisions).
     public let commodities: [Commodity]
     public let transactions: [Transaction]
-    /// Empty when ``balanceError`` is set.
-    public let balances: [BalanceEntry]
-    /// Why the balance report couldn't be computed (amounts too large or too
-    /// precise to total exactly); the rest of the snapshot is still valid.
-    public let balanceError: String?
 }
 
 /// A node of the account hierarchy (``LdgrClient/accountTree(includeArchived:session:)``).
@@ -339,11 +334,152 @@ public struct RegisterPage: Sendable {
     public let total: UInt64
 }
 
-/// A single balance entry (account + amount + commodity).
-public struct BalanceEntry: Sendable {
-    public let account: String
-    public let amount: String
+// MARK: - Reports (R-10; specs/001-reports/contracts/ffi-reports.md)
+
+/// The amounts of a report line, section total or point. Amounts are exact
+/// decimal strings, display-signed (normal balance positive). Report
+/// problems are flags, never errors.
+public struct ReportValue: Sendable, Equatable {
+    /// Exact sums by commodity, zeros left out (inexact commodities too).
+    public let amounts: [CommodityAmount]
+    /// Commodities whose sum couldn't be represented exactly.
+    public let inexact: [String]
+    /// Commodities known to miss an amount that couldn't be read.
+    public let incomplete: [String]
+    /// An amount of unknown commodity couldn't be inferred or read.
+    public let isIncompleteUnknown: Bool
+    /// With a target: the exact sum of what could be converted.
+    public let converted: String?
+    /// A conversion or the converted sum couldn't be represented exactly.
+    public let isConvertedInexact: Bool
+    /// Amounts without a usable price, in their own commodity.
+    public let notConverted: [CommodityAmount]
+    /// With a target: ``converted`` leaves something out.
+    public let isPartial: Bool
+
+    /// Whether some amount is missing or inexact.
+    public var isFlagged: Bool {
+        !inexact.isEmpty || !incomplete.isEmpty || isIncompleteUnknown || isConvertedInexact
+    }
+}
+
+/// One account (or implicit parent) of a report section.
+public struct ReportLine: Sendable, Identifiable, Equatable {
+    /// The account id; an implicit parent's name (names of historical
+    /// accounts can repeat, ids can't).
+    public var id: String { accountId ?? name }
+    public let name: String
+    public let segment: String
+    public let depth: Int
+    /// `nil` for an implicit parent.
+    public let accountId: String?
+    public let type: AccountKind
+    public let isArchived: Bool
+    public let own: ReportValue
+    public let total: ReportValue
+}
+
+/// A report section: listed lines depth first, and the total of all its
+/// accounts (for balance sheet equity, including "Net income, not closed").
+public struct ReportSection: Sendable, Equatable {
+    public enum Kind: String, Sendable { case assets, liabilities, equity, income, expenses }
+    public let kind: Kind
+    public let lines: [ReportLine]
+    public let total: ReportValue
+}
+
+/// A price used for a conversion.
+public struct Valuation: Sendable, Equatable {
     public let commodity: String
+    public let target: String
+    public let price: String
+    public let priceDate: String
+}
+
+/// ``LdgrClient/balanceSheet(date:target:session:)``.
+public struct BalanceSheet: Sendable, Equatable {
+    public let date: String
+    public let target: String?
+    public let assets: ReportSection
+    public let liabilities: ReportSection
+    public let equity: ReportSection
+    /// Income and expenses up to the date, not closed to equity.
+    public let netIncomeNotClosed: ReportValue
+    public let netWorth: ReportValue
+    public let valuations: [Valuation]
+}
+
+/// ``LdgrClient/incomeStatement(begin:end:target:session:)``.
+public struct IncomeStatement: Sendable, Equatable {
+    public let beginDate: String
+    public let endDate: String
+    public let target: String?
+    public let income: ReportSection
+    public let expenses: ReportSection
+    public let netIncome: ReportValue
+    public let valuations: [Valuation]
+}
+
+/// Spacing of net worth points.
+public enum ReportInterval: String, Sendable, CaseIterable { case month, quarter, year }
+
+/// Net worth at one date.
+public struct NetWorthPoint: Sendable, Identifiable, Equatable {
+    public var id: String { date }
+    public let date: String
+    public let value: ReportValue
+    public let valuations: [Valuation]
+}
+
+/// ``LdgrClient/netWorthSeries(begin:end:interval:target:session:)``.
+public struct NetWorthSeries: Sendable, Equatable {
+    public let beginDate: String
+    public let endDate: String
+    public let interval: ReportInterval
+    public let target: String?
+    public let points: [NetWorthPoint]
+}
+
+// Ledger data never appears in descriptions, debug output or mirrors (N-12).
+extension ReportValue: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ReportValue(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension ReportLine: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ReportLine(depth: \(depth))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension ReportSection: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ReportSection(\(kind.rawValue))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension Valuation: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "Valuation(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension BalanceSheet: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "BalanceSheet(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension IncomeStatement: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "IncomeStatement(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension NetWorthPoint: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "NetWorthPoint(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension NetWorthSeries: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "NetWorthSeries(\(points.count) points)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
 /// A pending sync event in the outbox.
@@ -1219,38 +1355,121 @@ public actor LdgrClient {
         }
     }
 
-    /// Compute account balances. Totals are exact; a total that can't be
-    /// represented exactly throws ``LdgrClientError/invalidInput(_:)``.
-    public nonisolated func balance(
-        accountFilter: String? = nil,
-        beginDate: String? = nil,
-        endDate: String? = nil
-    ) async throws(LdgrClientError) -> [BalanceEntry] {
-        try await submit {
-            try Self.balances($0, accountFilter: accountFilter, beginDate: beginDate, endDate: endDate)
+    /// The balance sheet at `date` (civil `YYYY-MM-DD`, inclusive), optionally
+    /// valued in `target` with the latest price on or before the date (R-10).
+    public nonisolated func balanceSheet(
+        date: String, target: String? = nil, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> BalanceSheet {
+        try await submit(session: session) { vault in
+            let r = try vault.balanceSheet(date: date, target: target)
+            return BalanceSheet(
+                date: r.date,
+                target: r.target,
+                assets: Self.section(r.assets),
+                liabilities: Self.section(r.liabilities),
+                equity: Self.section(r.equity),
+                netIncomeNotClosed: Self.value(r.netIncomeNotClosed),
+                netWorth: Self.value(r.netWorth),
+                valuations: r.valuations.map(Self.valuation)
+            )
         }
     }
 
-    /// Name, accounts, transactions and balances read in one call on the
-    /// owner actor, so they describe the same state of the ledger. A balance
-    /// report that can't be totalled exactly doesn't fail the snapshot: see
-    /// ``LedgerSnapshot/balanceError``.
+    /// The income statement for `begin...end` (inclusive civil dates),
+    /// optionally valued in `target` at `end` (R-10).
+    public nonisolated func incomeStatement(
+        begin: String, end: String, target: String? = nil, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> IncomeStatement {
+        try await submit(session: session) { vault in
+            let r = try vault.incomeStatement(beginDate: begin, endDate: end, target: target)
+            return IncomeStatement(
+                beginDate: r.beginDate,
+                endDate: r.endDate,
+                target: r.target,
+                income: Self.section(r.income),
+                expenses: Self.section(r.expenses),
+                netIncome: Self.value(r.netIncome),
+                valuations: r.valuations.map(Self.valuation)
+            )
+        }
+    }
+
+    /// Net worth at each interval end within `begin...end`, and at `end`.
+    public nonisolated func netWorthSeries(
+        begin: String, end: String, interval: ReportInterval = .month,
+        target: String? = nil, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> NetWorthSeries {
+        try await submit(session: session) { vault in
+            let r = try vault.netWorthSeries(
+                beginDate: begin, endDate: end, interval: interval.rawValue, target: target
+            )
+            return NetWorthSeries(
+                beginDate: r.beginDate,
+                endDate: r.endDate,
+                interval: ReportInterval(rawValue: r.interval) ?? interval,
+                target: r.target,
+                points: r.points.map {
+                    NetWorthPoint(
+                        date: $0.date, value: Self.value($0.value),
+                        valuations: $0.valuations.map(Self.valuation)
+                    )
+                }
+            )
+        }
+    }
+
+    /// The earliest transaction's date, for "All time" ranges.
+    public nonisolated func firstTransactionDate(
+        session: UInt64? = nil
+    ) async throws(LdgrClientError) -> String? {
+        try await submit(session: session) { try $0.firstTransactionDate() }
+    }
+
+    private static func value(_ v: FfiReportValue) -> ReportValue {
+        ReportValue(
+            amounts: v.amounts.map { CommodityAmount(amount: $0.amount, commodity: $0.commodity) },
+            inexact: v.inexact,
+            incomplete: v.incomplete,
+            isIncompleteUnknown: v.incompleteUnknown,
+            converted: v.converted,
+            isConvertedInexact: v.convertedInexact,
+            notConverted: v.notConverted.map { CommodityAmount(amount: $0.amount, commodity: $0.commodity) },
+            isPartial: v.partial
+        )
+    }
+
+    private static func section(_ s: FfiReportSection) -> ReportSection {
+        ReportSection(
+            kind: ReportSection.Kind(rawValue: s.kind) ?? .assets,
+            lines: s.lines.map {
+                ReportLine(
+                    name: $0.name,
+                    segment: $0.segment,
+                    depth: Int($0.depth),
+                    accountId: $0.accountId,
+                    type: AccountKind(rawValue: $0.accountType) ?? .asset,
+                    isArchived: $0.archived,
+                    own: value($0.own),
+                    total: value($0.total)
+                )
+            },
+            total: value(s.total)
+        )
+    }
+
+    private static func valuation(_ v: FfiValuation) -> Valuation {
+        Valuation(commodity: v.commodity, target: v.target, price: v.price, priceDate: v.priceDate)
+    }
+
+    /// Name, accounts, commodities and transactions read in one call on the
+    /// owner actor, so they describe the same state of the ledger.
     public nonisolated func snapshot() async throws(LdgrClientError) -> LedgerSnapshot {
         try await submit { vault in
-            var balances: [BalanceEntry] = []
-            var balanceError: String?
-            do {
-                balances = try Self.balances(vault)
-            } catch LdgrError.InvalidInput(let message) {
-                balanceError = message
-            }
-            return LedgerSnapshot(
+            LedgerSnapshot(
                 vaultName: try vault.vaultName(),
                 accounts: try Self.accounts(vault, includeArchived: true),
                 commodities: try Self.commodities(vault),
-                transactions: try Self.transactions(vault),
-                balances: balances,
-                balanceError: balanceError
+                transactions: try Self.transactions(vault)
             )
         }
     }
@@ -1308,17 +1527,6 @@ public actor LdgrClient {
             accountBalance: ffi.accountBalance.map(amount),
             balanceIncomplete: ffi.balanceIncomplete
         )
-    }
-
-    private static func balances(
-        _ vault: LdgrVault,
-        accountFilter: String? = nil,
-        beginDate: String? = nil,
-        endDate: String? = nil
-    ) throws -> [BalanceEntry] {
-        try vault.balance(accountFilter: accountFilter, beginDate: beginDate, endDate: endDate).map {
-            BalanceEntry(account: $0.account, amount: $0.amount, commodity: $0.commodity)
-        }
     }
 
     // MARK: - Sync Operations

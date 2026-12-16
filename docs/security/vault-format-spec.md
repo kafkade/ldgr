@@ -58,7 +58,7 @@ All encryption uses **AES-256-GCM** with a 96-bit (12-byte) nonce and a 128-bit
 field is the AES-GCM output **with the 16-byte tag appended** (the convention of
 the RustCrypto `aes-gcm` crate). Therefore:
 
-```
+```text
 ct_len == len(plaintext_input_to_GCM) + 16
 ```
 
@@ -92,7 +92,7 @@ All keys are 256-bit (32-byte). Source: `crypto/keys.rs` (`KEY_LEN = 32`).
 
 ## 3. Key hierarchy
 
-```
+```text
             password (user secret)            salt (32 B, in header)
                  │                                   │
                  └──────────── Argon2id ─────────────┘
@@ -147,7 +147,7 @@ Rendered version: [key hierarchy diagram](./diagrams/key-hierarchy.svg)
 
 A vault file is: **fixed header** (51 bytes) + **variable header** + **body**.
 
-```
+```text
 ┌──────────────────────────────────────────────────────────────────┐
 │ FIXED HEADER (51 bytes)                                           │
 ├──────────────────────────────────────────────────────────────────┤
@@ -273,7 +273,7 @@ salt is the all-zero block of the hash length) and a 32-byte output:
 | `AuthKey` | `ldgr-auth-v1` | Server authentication (not stored in vault) |
 | `MEK` | `ldgr-enc-v1` | Wrapping/unwrapping the vault key |
 
-```
+```text
 MK  = Argon2id(password, salt, params)               // 32 bytes
 AuthKey = HKDF-SHA256(ikm=MK, salt=∅, info="ldgr-auth-v1", L=32)
 MEK     = HKDF-SHA256(ikm=MK, salt=∅, info="ldgr-enc-v1",  L=32)
@@ -380,7 +380,7 @@ ciphertext is then `bucket + 16` bytes.
 Constants: `LENGTH_PREFIX_LEN = 4`, buckets `[512, 2048, 8192, 32768]`,
 `LARGEST_BUCKET = 32768`.
 
-```
+```text
 function padded_size(payload_len):           # returns the target bucket size
     total = LENGTH_PREFIX_LEN + payload_len  # 4-byte prefix counts toward bucket
     for bucket in [512, 2048, 8192, 32768]:
@@ -402,7 +402,7 @@ function pad_to_bucket(payload):
 
 ### 9.2 Unpadding algorithm (decode)
 
-```
+```text
 function unpad(padded):
     if len(padded) < 4: error "too short for length prefix"
     len = u32_BE(padded[0..4])
@@ -469,7 +469,7 @@ cryptography.
 
 ### 11.1 Alphabet
 
-```
+```text
 0123456789ABCDEFGHJKMNPQRSTVWXYZ
 ```
 
@@ -481,7 +481,7 @@ Index 0 = `0` … index 31 = `Z`.
 Process the 256 bits most-significant-first, emitting one alphabet symbol per
 5-bit group:
 
-```
+```text
 buffer = 0; bits = 0; out = ""
 for byte in key_bytes (32 of them):
     buffer = (buffer << 8) | byte;  bits += 8
@@ -497,7 +497,7 @@ if bits > 0:
 For **display**, split the 52 characters into groups of 4 joined by `-`,
 producing 13 groups and 12 dashes (64 display characters total):
 
-```
+```text
 XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 ```
 
@@ -514,7 +514,7 @@ XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 3. **Accumulate** 5 bits per symbol, MSB-first, emitting a byte whenever ≥ 8
    bits are buffered:
 
-```
+```text
 buffer = 0; bits = 0; out = []
 for ch in sanitized (52 chars):
     v = value(ch)                 # 0..31
@@ -576,7 +576,7 @@ in the [diagrams index](./diagrams/README.md).
 
 ### 13.1 Parse (`data → header + items`)
 
-```
+```text
 1. validate_vault(data):
      require len(data) >= 51
      require data[0..4] == "LDGR"
@@ -613,7 +613,7 @@ Recovery unlocking instead computes `VK = unwrap(recovery_wrapped_vk, RK,
 
 ### 13.2 Serialize (`header + items → data`)
 
-```
+```text
 write "LDGR"
 write u16_LE(format_version=1)
 write u8(kdf_version=1)

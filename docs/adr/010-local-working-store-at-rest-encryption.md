@@ -44,7 +44,7 @@ all of them. This ADR records the **per-platform** model and why each choice is 
 
 All keyed platforms use the same subkey derivation, exposed by `ldgr-core`:
 
-```
+```text
 VaultKey ── HKDF-SHA256(info = "ldgr-sqlcipher-key-v1") ──▶ DatabaseKey (32 bytes)
 ```
 

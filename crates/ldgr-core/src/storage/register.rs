@@ -444,6 +444,15 @@ impl Totals {
         self.0.values().any(Option::is_none)
     }
 
+    /// The commodities whose sum was dropped, in order.
+    pub(crate) fn unavailable(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(_, v)| v.is_none())
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+
     /// Available non-zero sums, by commodity.
     pub(crate) fn nonzero(&self) -> Vec<(String, Decimal)> {
         self.0

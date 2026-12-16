@@ -62,18 +62,21 @@ ldgr is a local-first, encrypted-vault personal finance system that combines the
 **Decision**: The encrypted vault is the single source of truth. hledger journal format is the import/export interchange format, not the canonical store.
 
 **Rationale**:
+
 - Item-level encryption requires structured data — you can't encrypt individual transactions within a flat text file
 - SQLite queries on mobile/Watch are fast; re-parsing journal text on every operation is wasteful
 - Sync and merge on structured items with unique IDs is tractable; text-file merging is git-merge territory
 - hledger compatibility is maintained through high-fidelity import (with defined subset) and one-way export
 
 **Compatibility boundary** (refined after critique):
+
 - **Import**: Supports a documented strict subset of hledger syntax. Unsupported features (includes, automated transactions, periodic transactions, valuation expressions) cause a clear error at import time with guidance: *"This journal uses `include` directives. Flatten with `hledger print` first."*
 - **Export**: One-way export to hledger journal format for reporting. Users can pipe to hledger: `ldgr export --format hledger | hledger balance`. This is NOT bidirectional sync.
 - **Validation tool**: `ldgr validate journal.hledger` checks importability before committing to migration.
 - **Marketing**: ldgr is "hledger-compatible accounting" — not "hledger with encryption."
 
 **Consequences**:
+
 - Plain-text purists who want `vim` + `hledger` workflow won't adopt ldgr as their primary tool — and that's fine
 - Round-trip fidelity is lossy by design (include structure, comments, formatting are not preserved)
 - Import contract must be versioned and documented
@@ -89,6 +92,7 @@ ldgr is a local-first, encrypted-vault personal finance system that combines the
 **Decision**: Implement a Rust-native parser and reporting engine for a strict, documented subset of hledger's journal format. Use a parser combinator library (nom or winnow). Validate against hledger binary output in CI via differential testing.
 
 **Supported subset (v1.0)**:
+
 - Plain transactions with postings (date, payee/description, account, amount)
 - Amount-less postings (auto-balance)
 - Balance assertions (single-commodity)
@@ -100,6 +104,7 @@ ldgr is a local-first, encrypted-vault personal finance system that combines the
 - Multi-currency amounts
 
 **Explicitly NOT supported in v1.0** (documented, error on import):
+
 - `include` directives
 - Automated/periodic transactions (`=`, `~`)
 - Multiple commodities in balance assertions
@@ -109,14 +114,17 @@ ldgr is a local-first, encrypted-vault personal finance system that combines the
 - Timedot format
 
 **Validation strategy**:
+
 1. **CI**: Generate canonical test journals → parse with both ldgr and hledger → compare structured output
 2. **Differential fuzzing**: Property-based tests generating random valid journals in the supported subset
 3. **hledger test suite**: Run the subset of hledger's own tests that exercise supported features
 
 **Desktop hybrid path** (optional, not core):
+
 - On desktop where hledger binary is available, offer `ldgr import --via-hledger journal.hledger` which shells out to `hledger print --output-format=json` and imports the JSON. This handles edge cases the Rust parser doesn't cover yet.
 
 **Consequences**:
+
 - Scope is manageable (~3-4 months for core parser + reports, not 12+)
 - Mobile/WASM get full offline accounting without hledger dependency
 - Feature parity with hledger is a non-goal; ldgr is its own tool
@@ -146,7 +154,7 @@ ldgr is a local-first, encrypted-vault personal finance system that combines the
 
 Events are **transaction-atomic** — a single event captures the full state of a transaction (all postings). No partial updates.
 
-```
+```text
 Event {
   id: UUIDv7,              // time-ordered, globally unique
   device_id: DeviceID,     // originating device
@@ -173,6 +181,7 @@ Event {
 #### Event Batching
 
 Events are encrypted in **batches** (per-sync-session or daily chunks), not individually. This reduces:
+
 - Encryption overhead (fewer IVs, tags, key wraps)
 - File system pressure (hundreds of files → tens)
 - Sync enumeration cost
@@ -195,6 +204,7 @@ Batch format: `[event1, event2, ...event_n]` → serialize → encrypt with vaul
 5. New device derives MEK from master password, unwraps vault key, syncs
 
 **Consequences**:
+
 - No silent data loss from concurrent edits
 - Slightly more user friction on conflicts (manual review) — but this is correct for financial data
 - Batch encryption is less granular than per-event but dramatically more efficient
@@ -211,7 +221,8 @@ Batch format: `[event1, event2, ...event_n]` → serialize → encrypt with vaul
 **Decision**: **SQLite-canonical with versioned rows for audit history, plus a thin event sync layer.** This is simpler than full event sourcing but still supports conflict-free sync.
 
 **Architecture**:
-```
+
+```text
 ┌─────────────────────────────────────┐
 │         SQLite Database             │
 │                                     │
@@ -235,18 +246,21 @@ Batch format: `[event1, event2, ...event_n]` → serialize → encrypt with vaul
 ```
 
 **How sync works**:
+
 1. Local mutation → write to canonical tables + append event to sync outbox
 2. On sync push: encrypt outbox events → upload batches to blob store/server
 3. On sync pull: download new batches → decrypt → apply to canonical tables (with conflict detection)
 4. Conflicts: flag in `sync_conflicts` table → present to user
 
 **Why not full event sourcing**:
+
 - SQLite is the query layer AND the canonical store — no materialized view rebuild
 - History is preserved via versioned rows (`version` column + soft deletes) — not via event replay
 - Schema migrations are standard SQLite migrations, not event schema evolution
 - First sync uses snapshot (SQLite dump), not full event replay
 
 **Consequences**:
+
 - Much simpler implementation than event sourcing
 - SQLite is battle-tested on every platform (iOS, WASM via sql.js, desktop)
 - Audit trail via versioned rows, not event replay
@@ -341,7 +355,7 @@ writes, panic guard); see the lifecycle notes in `crates/ldgr-ffi/src/lib.rs`.
 
 #### Market Data: Platform-Native Fetch, Rust Processing
 
-```
+```text
 Swift/TS: fetch(url) → raw bytes
     ↓
 Rust core: parse(bytes) → QuoteData → store in vault
@@ -352,6 +366,7 @@ Swift/TS: render(QuoteData) → platform-native charts
 This avoids pulling reqwest into WASM (large dependency) and uses platform networking (URLSession caching, background fetch, system proxy, energy budgeting).
 
 **Consequences**:
+
 - Rust core is a pure computation library — no I/O, no networking, no platform dependencies
 - WASM bundle stays small via feature flags and lazy loading
 - Platform-native networking gets caching, proxy, and energy management for free
@@ -376,6 +391,7 @@ This avoids pulling reqwest into WASM (large dependency) and uses platform netwo
 | Sync server | AGPL-3.0 | Prevents closed-source SaaS forks of the sync server specifically |
 
 **Additional protections**:
+
 - **DCO (Developer Certificate of Origin)**: All contributions require `Signed-off-by` in commits (like Linux kernel). Lightweight, no CLA signing ceremony.
 - **Trademark**: Register "ldgr" as a trademark. Forks must use a different name. This prevents brand confusion even with permissive licensing.
 
@@ -384,6 +400,7 @@ This avoids pulling reqwest into WASM (large dependency) and uses platform netwo
 **Why Apache-2.0 over MIT**: Apache-2.0 includes an explicit patent grant, which matters for cryptographic code. The practical difference is small, but Apache-2.0 is the safer choice for a crypto-heavy project.
 
 **Consequences**:
+
 - Contributors face one license for 90% of the codebase (Apache-2.0)
 - AGPL is isolated to the sync server — contributors who avoid AGPL can still contribute to everything else
 - Trademark protects the brand regardless of licensing
@@ -395,7 +412,7 @@ This avoids pulling reqwest into WASM (large dependency) and uses platform netwo
 
 ### Component Diagram
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                       ldgr Ecosystem                        │
 │                                                             │
@@ -445,7 +462,7 @@ This avoids pulling reqwest into WASM (large dependency) and uses platform netwo
 
 ### Data Flow: Transaction Lifecycle
 
-```
+```text
 User creates transaction
     → ldgr-core validates double-entry balance
     → Encrypt transaction with item key (AES-256-GCM)
@@ -462,7 +479,7 @@ User creates transaction
 
 ### 4.1 Key Hierarchy
 
-```
+```text
 Master Password (user-memorized, never transmitted)
     │
     ▼
@@ -498,12 +515,13 @@ Master Key (MK) ── 256-bit
 | Output | 32 bytes | 32 bytes | 256-bit key |
 
 Parameters are stored in the vault header (unencrypted) and can be upgraded:
+
 - On password change, re-derive with stronger params
 - Version field in header signals which params to use
 
 ### 4.3 Vault File Format
 
-```
+```text
 ┌──────────────────────────────────────┐
 │ Magic bytes: "LDGR" (4 bytes)        │
 │ Format version: u16                  │
@@ -525,6 +543,7 @@ Parameters are stored in the vault header (unencrypted) and can be upgraded:
 ```
 
 **Size-bucket padding**: All encrypted payloads are padded to the nearest bucket before encryption:
+
 - ≤ 512 B → pad to 512 B
 - ≤ 2 KB → pad to 2 KB
 - ≤ 8 KB → pad to 8 KB
@@ -534,6 +553,7 @@ Parameters are stored in the vault header (unencrypted) and can be upgraded:
 This mitigates metadata leakage (observer can't determine transaction complexity from blob size).
 
 **Domain separation**: Each wrapping operation uses distinct AAD (Additional Authenticated Data):
+
 - `"ldgr-vault-wrap-v1"` for VK wrapping
 - `"ldgr-item-wrap-v1"` for IK wrapping
 - `"ldgr-recovery-wrap-v1"` for recovery key wrapping
@@ -573,6 +593,7 @@ This mitigates metadata leakage (observer can't determine transaction complexity
 **Parser**: nom-based (Rust parser combinator), targeting hledger journal format strict subset.
 
 **Core types**:
+
 ```rust
 struct Transaction {
     id: Uuid,
@@ -612,6 +633,7 @@ struct Amount {
 | Trial Balance | All accounts with debit/credit totals |
 
 **Query language**: Subset of hledger's query syntax:
+
 - `acct:Expenses` — filter by account
 - `desc:grocery` — filter by description
 - `date:2024` — filter by date/period
@@ -622,7 +644,8 @@ struct Amount {
 ### 5.2 Import & Reconciliation
 
 **Import pipeline**:
-```
+
+```text
 File (CSV/OFX/QFX/hledger)
     → Format detection (magic bytes / extension)
     → Parser (format-specific)
@@ -634,6 +657,7 @@ File (CSV/OFX/QFX/hledger)
 ```
 
 **CSV import**: Configurable column mapping stored as reusable profiles:
+
 ```toml
 [csv-profile.chase-checking]
 date_column = 0
@@ -645,6 +669,7 @@ default_account = "Assets:Checking:Chase"
 ```
 
 **Rules engine**: Pattern-based auto-categorization:
+
 ```toml
 [[rule]]
 payee_contains = "WHOLE FOODS"
@@ -658,6 +683,7 @@ account = "Expenses:Shopping:Online"
 ### 5.3 Investment Portfolio
 
 **Lot tracking**:
+
 ```rust
 struct Lot {
     id: Uuid,
@@ -673,6 +699,7 @@ struct Lot {
 **Cost basis methods**: FIFO, LIFO, Specific Identification, Average Cost — selectable per account or per disposal.
 
 **Performance metrics**:
+
 - Unrealized gain/loss: current market value - cost basis
 - Realized gain/loss: proceeds - cost basis (on sell/dispose)
 - Time-weighted return (TWR): eliminates cash flow timing effects
@@ -712,6 +739,7 @@ trait QuoteProvider: Send + Sync {
 **Caching**: SQLite-backed cache with configurable TTL (default: 15 min for intraday, 24 hr for daily).
 
 **CLI TUI** (ratatui):
+
 - Watchlist view: symbol, price, change, change %, sparkline
 - Portfolio view: holdings with market value, gain/loss, allocation %
 - Chart view: interactive line/candlestick charts with zoom (1D, 5D, 1M, 3M, 1Y, 5Y)
@@ -720,6 +748,7 @@ trait QuoteProvider: Send + Sync {
 ### 5.5 Loan Tracking
 
 **Loan model**:
+
 ```rust
 struct Loan {
     id: Uuid,
@@ -739,11 +768,13 @@ struct Loan {
 **Amortization**: Generate month-by-month schedule (principal, interest, balance).
 
 **What-if analysis**:
+
 - Extra payment scenarios: "pay $200/mo extra → save $X in interest, pay off Y months early"
 - Biweekly payments: half-payment every 2 weeks = 13 payments/year
 - Refinance comparison: new rate + closing costs vs remaining term
 
 **Accounting integration**: When a loan payment is imported, automatically split into:
+
 - `Liabilities:Mortgage:Principal` (debit)
 - `Expenses:Interest:Mortgage` (debit)
 - `Assets:Checking` (credit)
@@ -751,12 +782,14 @@ struct Loan {
 ### 5.6 Budgeting
 
 **Methods**:
+
 - **Envelope/category**: Allocate fixed amounts to expense categories
 - **Zero-based**: Every dollar of income is assigned a job
 - **Percentage-based**: 50/30/20 (needs/wants/savings) or custom ratios
 - **Custom**: User-defined rules
 
 **Recurring transaction detection** (rule-based):
+
 - Group transactions by normalized payee + approximate amount
 - Detect frequency (weekly, biweekly, monthly, quarterly, annual)
 - Present detected patterns to user for confirmation
@@ -767,6 +800,7 @@ struct Loan {
 **Goal types**: Savings target, debt payoff, investment milestone, emergency fund, retirement, custom.
 
 **Projections**:
+
 - Linear: "At $X/month, reach target by DATE"
 - Compound: "At Y% return, reach target by DATE"
 - What-if: "If you increase by $Z/month, reach target N months sooner"
@@ -776,6 +810,7 @@ struct Loan {
 ### 5.8 Net Worth
 
 **Aggregation**:
+
 - Sum all asset accounts (checking, savings, investments at market value, real estate at manual valuation)
 - Subtract all liability accounts (credit cards, loans at current balance)
 - Historical tracking: snapshot net worth daily/weekly (configurable)
@@ -820,6 +855,7 @@ async runtime. Six tables: `users`, `sessions`, `vaults`, `blobs`, `devices`,
 `relay_offers`.
 
 **Key design decisions**:
+
 - Blob writes use put-if-absent semantics (409 Conflict on duplicate path)
 - Content hashes (SHA-256) stored alongside blobs for integrity verification
 - Vault access is ownership-scoped: returns 404 (not 403) to avoid leaking vault existence
@@ -1091,7 +1127,7 @@ CREATE TABLE relay_offers (
 
 ### 7.1 CLI Commands
 
-```
+```text
 ldgr — Zero-knowledge bookkeeping
 
 VAULT
@@ -1169,6 +1205,7 @@ GLOBAL FLAGS
 ### 7.2 iOS/iPad App Structure
 
 **Navigation**: Tab bar (iPhone) / Sidebar (iPad)
+
 - **Dashboard**: Net worth, recent transactions, budget summary, goal progress
 - **Transactions**: List, search, filter, add/edit
 - **Accounts**: Account list with balances, drill into register
@@ -1197,7 +1234,7 @@ GLOBAL FLAGS
 
 **Data flow**:
 
-```
+```text
 VaultDataStore → WatchConnectivityManager → WCSession.updateApplicationContext
     → PhoneConnectivityManager → UserDefaults (App Group) → WidgetKit TimelineProvider
 ```
@@ -1236,7 +1273,7 @@ VaultDataStore → WatchConnectivityManager → WCSession.updateApplicationConte
 
 **Data flow**:
 
-```
+```text
 VaultDataStore → WidgetDataManager → UserDefaults (App Group) → WidgetKit TimelineProvider
                                    → App Intents (read-only)
 Lock event   → WidgetDataManager.clearOnLock() → removes cache → reloads timelines
@@ -1254,6 +1291,7 @@ Lock event   → WidgetDataManager.clearOnLock() → removes cache → reloads t
 **Architecture**: Next.js with app router. Static shell + client-side WASM for all vault operations.
 
 **Pages**:
+
 - `/` — Marketing/landing page (SSR)
 - `/app` — Dashboard (client-side, WASM)
 - `/app/transactions` — Transaction list
@@ -1270,7 +1308,7 @@ Lock event   → WidgetDataManager.clearOnLock() → removes cache → reloads t
 
 ## 8. Repository Structure
 
-```
+```text
 ldgr/
 ├── Cargo.toml                  # Workspace manifest
 ├── LICENSE                     # Apache-2.0
@@ -1473,6 +1511,7 @@ ldgr/
 **Goal**: Buildable monorepo with crypto module and basic vault operations.
 
 **Deliverables**:
+
 - Monorepo structure with CI/CD (GitHub Actions)
 - `ldgr-core` crate: crypto module (key hierarchy, Argon2id, AES-256-GCM, vault encrypt/decrypt)
 - Vault file format implementation (create, open, lock, unlock)
@@ -1491,6 +1530,7 @@ ldgr/
 **Goal**: Usable single-device ledger. A user can track their finances entirely via CLI.
 
 **Deliverables**:
+
 - hledger journal parser (strict subset v1.0)
 - Account management (`ldgr accounts`)
 - Transaction entry and editing (`ldgr add`, `ldgr edit`, `ldgr delete`)
@@ -1512,6 +1552,7 @@ ldgr/
 **Goal**: Full import pipeline and investment tracking.
 
 **Deliverables**:
+
 - OFX/QFX import support
 - Reconciliation workflow (`ldgr reconcile`)
 - Deduplication (fuzzy matching on import)
@@ -1531,6 +1572,7 @@ ldgr/
 **Goal**: Rich market data TUI and budgeting module.
 
 **Deliverables**:
+
 - Pluggable market data provider trait + Alpha Vantage, CoinGecko providers
 - CLI TUI: real-time watchlist, portfolio view, interactive charts (line, candlestick)
 - Standalone market tracker mode (`ldgr watch` works without vault)
@@ -1550,6 +1592,7 @@ ldgr/
 **Goal**: Cross-device sync and native Apple apps.
 
 **Deliverables**:
+
 - Sync engine: event generation, batch encryption, conflict detection
 - Blob store sync transport (Dropbox API, WebDAV, S3-compatible)
 - Conflict resolution UI (CLI: interactive merge, iOS: side-by-side diff)
@@ -1572,6 +1615,7 @@ ldgr/
 **Goal**: Web app and advanced financial tools.
 
 **Deliverables**:
+
 - WASM build of ldgr-core (feature-flagged, < 2 MB compressed)
 - Next.js web app: dashboard, transactions, investments, budget, market
 - Client-side-only vault operations (no server rendering of user data)
@@ -1591,6 +1635,7 @@ ldgr/
 **Goal**: Apple Watch, widgets, and community ecosystem.
 
 **Deliverables**:
+
 - ~~Apple Watch app: net worth glance, portfolio summary, budget remaining~~ ✅
 - ~~Watch complications: net worth, daily spend, portfolio gain/loss~~ ✅
 - ~~iOS Widgets: net worth, monthly spending, portfolio value~~ ✅

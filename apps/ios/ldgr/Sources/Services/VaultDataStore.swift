@@ -13,7 +13,6 @@ final class VaultDataStore {
     private(set) var commodities: [Commodity] = []
     private(set) var displayPrecisions = DisplayPrecisions()
     private(set) var transactions: [Transaction] = []
-    private(set) var balances: [BalanceEntry] = []
     private(set) var vaultName: String = ""
     private(set) var isLoading = false
     var errorMessage: String?
@@ -45,9 +44,7 @@ final class VaultDataStore {
             commodities = snapshot.commodities
             displayPrecisions = DisplayPrecisions(snapshot.commodities)
             transactions = snapshot.transactions
-            balances = snapshot.balances
-            // Balances that can't be totalled don't hide accounts or transactions.
-            errorMessage = snapshot.balanceError
+            errorMessage = nil
             revision += 1
         } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
             // Locked while loading: nothing to show.
@@ -68,33 +65,10 @@ final class VaultDataStore {
         accounts.first { $0.name == name }
     }
 
-    /// Map from account name → AccountKind for balance classification.
-    var accountTypesByName: [String: AccountKind] {
-        Dictionary(uniqueKeysWithValues: accounts.map { ($0.name, $0.type) })
-    }
-
     /// Transactions newest first, in the vault's stable register order (date,
     /// then creation order within a day).
     var sortedTransactions: [Transaction] {
         transactions
-    }
-
-    /// Net worth grouped by commodity: sum(assets) - sum(liabilities).
-    var netWorthByCommodity: [(commodity: String, amount: Decimal)] {
-        let types = accountTypesByName
-        var totals: [String: Decimal] = [:]
-
-        for entry in balances {
-            guard let kind = types[entry.account] else { continue }
-            guard kind == .asset || kind == .liability else { continue }
-
-            let amount = Decimal(string: entry.amount) ?? 0
-            let contribution = kind == .asset ? amount : -amount
-            totals[entry.commodity, default: 0] += contribution
-        }
-
-        return totals.map { (commodity: $0.key, amount: $0.value) }
-            .sorted { $0.commodity < $1.commodity }
     }
 
     /// Accounts that aren't archived (archived ones stay in ``accounts`` so

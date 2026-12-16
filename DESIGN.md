@@ -148,6 +148,7 @@ Spacing: 2xs 2px, xs 4px, sm 6px, md 8px, lg 12px, stack 14px, gutter 16px
 Radius: field-ring 6px, card 10px, full 9999px
 North Star: "The Departure Board".
 Rules:
+
 - The One Board Rule. A screen has at most one navy board, and it carries postings or departures, nothing else.
 - The Ember Means Attention Rule. Ember marks what needs the owner: an unbalanced strip, an error, a destructive action.
 - The Ember Text Rule. Ember words use Ember Text; the bright Ember is only ever the dot on navy.

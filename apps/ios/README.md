@@ -176,9 +176,8 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 | `Sources/Services/BiometricManager.swift` | Face ID / Touch ID capability detection |
 | `Sources/Views/VaultSetupView.swift` | Create vault flow with recovery key display |
 | `Sources/Views/UnlockView.swift` | Password + biometric unlock |
-| `Sources/Views/HomeView.swift` | Legacy single-screen view (superseded by tab views) |
 | `Sources/Views/MainTabView.swift` | Adaptive tab bar (iPhone) / sidebar (iPad) navigation |
-| `Sources/Views/Dashboard/DashboardView.swift` | Net worth, recent transactions, quick stats |
+| `Sources/Views/Reports/ReportsView.swift` | Balance sheet, income statement, net worth over time (R-10) |
 | `Sources/Views/Transactions/TransactionListView.swift` | Searchable/filterable transaction list; delete with confirmation |
 | `Sources/Views/Transactions/TransactionFormView.swift` | Add/edit sheet and the shared versioned save/delete |
 | `Sources/Views/Transactions/TransactionEditor.swift` | From → To or split postings, balance line, note and tags |
@@ -187,8 +186,6 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 | `Sources/Views/Transactions/LedgerTextField.swift` | Text field with corrections, predictions and substitutions off (N-03) |
 | `Sources/Views/Accounts/AccountListView.swift` | Accounts grouped by type with balances |
 | `Sources/Views/Accounts/AccountRegisterView.swift` | Transaction register for a single account |
-| `Sources/Views/Investments/InvestmentsView.swift` | Portfolio holdings and allocation chart |
-| `Sources/Views/Budget/BudgetView.swift` | Expense category progress bars (current month) |
 | `Sources/Services/VaultDataStore.swift` | Shared observable store for vault data across tabs |
 | `Sources/Views/SettingsView.swift` | Biometric toggle, auto-lock interval |
 

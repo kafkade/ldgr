@@ -12,7 +12,7 @@ struct MacRootView: View {
 
     @State private var store = VaultDataStore()
     @State private var syncManager = SyncManager()
-    @State private var selection: Section? = .dashboard
+    @State private var selection: Section? = .reports
     @State private var showNewTransaction = false
     /// The transaction inspector's edit survives switching sections.
     @State private var transactionInspector = TransactionInspectorModel()
@@ -23,21 +23,17 @@ struct MacRootView: View {
     /// Sidebar sections. Mirrors the iOS tabs so the view models and content
     /// views are shared verbatim.
     enum Section: String, CaseIterable, Identifiable {
-        case dashboard = "Dashboard"
+        case reports = "Reports"
         case transactions = "Transactions"
         case accounts = "Accounts"
-        case investments = "Investments"
-        case budget = "Budget"
 
         var id: String { rawValue }
 
         var icon: String {
             switch self {
-            case .dashboard: return "chart.bar.fill"
+            case .reports: return "chart.bar.doc.horizontal"
             case .transactions: return "list.bullet.rectangle"
             case .accounts: return "building.columns.fill"
-            case .investments: return "chart.pie.fill"
-            case .budget: return "gauge.with.dots.needle.67percent"
             }
         }
     }
@@ -47,7 +43,7 @@ struct MacRootView: View {
             sidebar
         } detail: {
             NavigationStack {
-                detail(for: selection ?? .dashboard)
+                detail(for: selection ?? .reports)
                     .toolbar { detailToolbar }
             }
         }
@@ -124,16 +120,12 @@ struct MacRootView: View {
     @ViewBuilder
     private func detail(for section: Section) -> some View {
         switch section {
-        case .dashboard:
-            DashboardView(store: store, client: client, appState: appState)
+        case .reports:
+            ReportsView(store: store, client: client)
         case .transactions:
             TransactionListView(store: store, client: client, inspector: transactionInspector)
         case .accounts:
             AccountListView(store: store, client: client)
-        case .investments:
-            InvestmentsView(store: store)
-        case .budget:
-            BudgetView(store: store, client: client)
         }
     }
 
