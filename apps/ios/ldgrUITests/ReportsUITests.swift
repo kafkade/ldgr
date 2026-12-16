@@ -176,7 +176,12 @@ final class ReportsUITests: LdgrUITestCase {
         var ignored: [String] = []
         func runAudit(_ report: String) throws {
             #if os(iOS)
+            // The floating tab bar and the scroll edge effect that fades
+            // content above it (about 40 pt on an iPhone 17 Pro Max): one bar
+            // height above the bar covers both.
             let bar = app.tabBars.firstMatch.frame
+            let overlay = CGRect(x: bar.minX, y: bar.minY - bar.height,
+                                 width: bar.width, height: bar.height * 2)
             #endif
             try app.performAccessibilityAudit { issue in
                 let element = issue.element.map {
@@ -184,12 +189,12 @@ final class ReportsUITests: LdgrUITestCase {
                 } ?? "no element"
                 let text = "\(report): \(issue.compactDescription) on \(element)"
                 #if os(iOS)
-                // Rows scrolled under the floating tab bar are measured
-                // against its blur, not the report's background. The bar's
+                // Rows under the tab bar or its edge effect are measured
+                // against the blur, not the report's background. The bar's
                 // own buttons still count.
-                if issue.auditType == .contrast, let found = issue.element, found.frame.intersects(bar),
+                if issue.auditType == .contrast, let found = issue.element, found.frame.intersects(overlay),
                    !(found.elementType == .button && self.app.tabBars.buttons[found.label].exists) {
-                    ignored.append(text + " (under the tab bar)")
+                    ignored.append(text + " (under the tab bar or its edge effect)")
                     return true
                 }
                 let review = issue.auditType == .textClipped || issue.auditType == .elementDetection
