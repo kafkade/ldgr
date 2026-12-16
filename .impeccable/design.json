@@ -327,7 +327,7 @@
       "ledger-muted": {
         "role": "neutral",
         "displayName": "Muted",
-        "canonical": "#6B7280",
+        "canonical": "#676E7C",
         "asset": "LedgerMuted (light)",
         "tonalRamp": [
           "#090B10",
@@ -481,7 +481,7 @@
       "refersTo": "amount-field",
       "description": "The entry sheet's amount: light tabular figure in ink, commodity beside it in muted body.",
       "html": "<div class=\"ds-amount-card\"><div class=\"ds-amount-label\">Amount</div><div class=\"ds-amount-line\"><input class=\"ds-amount-input\" value=\"86.42\" inputmode=\"decimal\" autocomplete=\"off\" autocorrect=\"off\" spellcheck=\"false\"><span class=\"ds-amount-commodity\">USD</span></div></div>",
-      "css": ".ds-amount-card { background: #FFFFFF; border-radius: 10px; padding: 9px 12px; text-align: center; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; } .ds-amount-label { font-size: 13px; color: #6B7280; } .ds-amount-line { display: flex; justify-content: center; align-items: baseline; gap: 6px; } .ds-amount-input { width: 5ch; border: none; background: none; text-align: right; font: inherit; font-size: 44px; font-weight: 300; font-variant-numeric: tabular-nums; color: #163B66; } .ds-amount-input:focus-visible { outline: 1.5px solid rgba(22,59,102,0.7); outline-offset: 4px; border-radius: 6px; } .ds-amount-commodity { font-size: 17px; color: #6B7280; }"
+      "css": ".ds-amount-card { background: #FFFFFF; border-radius: 10px; padding: 9px 12px; text-align: center; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; } .ds-amount-label { font-size: 13px; color: #676E7C; } .ds-amount-line { display: flex; justify-content: center; align-items: baseline; gap: 6px; } .ds-amount-input { width: 5ch; border: none; background: none; text-align: right; font: inherit; font-size: 44px; font-weight: 300; font-variant-numeric: tabular-nums; color: #163B66; } .ds-amount-input:focus-visible { outline: 1.5px solid rgba(22,59,102,0.7); outline-offset: 4px; border-radius: 6px; } .ds-amount-commodity { font-size: 17px; color: #676E7C; }"
     },
     {
       "name": "Detail Card",
@@ -489,7 +489,7 @@
       "refersTo": "card",
       "description": "White card of label/value rows with hairline dividers (Payee, Date, Status).",
       "html": "<div class=\"ds-card\"><div class=\"ds-card-row\"><span>Payee</span><span>Trader Joe's</span></div><div class=\"ds-card-row\"><span>Date</span><span>Dec 6, 2026</span></div><div class=\"ds-card-row\"><span>Status</span><span class=\"ds-card-value\">Unmarked</span></div></div>",
-      "css": ".ds-card { background: #FFFFFF; border: 1px solid rgba(0,0,0,0.05); border-radius: 10px; font-family: -apple-system, system-ui, sans-serif; font-size: 17px; color: #1C1B1A; max-width: 380px; } .ds-card-row { display: flex; justify-content: space-between; padding: 9px 12px; border-top: 1px solid rgba(60,60,67,0.18); } .ds-card-row:first-child { border-top: none; } .ds-card-value { color: #6B7280; }"
+      "css": ".ds-card { background: #FFFFFF; border: 1px solid rgba(0,0,0,0.05); border-radius: 10px; font-family: -apple-system, system-ui, sans-serif; font-size: 17px; color: #1C1B1A; max-width: 380px; } .ds-card-row { display: flex; justify-content: space-between; padding: 9px 12px; border-top: 1px solid rgba(60,60,67,0.18); } .ds-card-row:first-child { border-top: none; } .ds-card-value { color: #676E7C; }"
     },
     {
       "name": "Tag Chip",
@@ -513,7 +513,7 @@
       "refersTo": "list-row-amount",
       "description": "Payee, muted date and route (To ← From), amount trailing in ink, ungrouped, signed by direction (+ in, − out, unsigned between own accounts), never red or green.",
       "html": "<div class=\"ds-row\"><div><div class=\"ds-row-payee\">Trader Joe's</div><div class=\"ds-row-sub\">Dec 5 · Groceries ← Visa</div></div><div class=\"ds-row-amount\">−86.42 USD</div></div>",
-      "css": ".ds-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; background: #FFFFFF; padding: 11px 16px; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; border-radius: 10px; } .ds-row:hover { background: #F6F6F4; } .ds-row-payee { font-size: 17px; font-weight: 600; color: #1C1B1A; } .ds-row-sub { font-size: 13px; color: #6B7280; margin-top: 3px; } .ds-row-amount { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; color: #163B66; white-space: nowrap; }"
+      "css": ".ds-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; background: #FFFFFF; padding: 11px 16px; font-family: -apple-system, system-ui, sans-serif; max-width: 380px; border-radius: 10px; } .ds-row:hover { background: #F6F6F4; } .ds-row-payee { font-size: 17px; font-weight: 600; color: #1C1B1A; } .ds-row-sub { font-size: 13px; color: #676E7C; margin-top: 3px; } .ds-row-amount { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; color: #163B66; white-space: nowrap; }"
     },
     {
       "name": "Destructive Action",

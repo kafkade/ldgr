@@ -17,6 +17,16 @@ struct ReportsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 controls
                 content
+                #if DEBUG
+                if UITestHooks.exposesReportTimings {
+                    // Read by ReportsPerformanceUITests only; never in Release.
+                    Text(model.debugShown)
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .accessibilityIdentifier("reports.debug.shown")
+                }
+                #endif
             }
             .padding(16)
             .frame(maxWidth: 1100, alignment: .leading)

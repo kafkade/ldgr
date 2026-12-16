@@ -22,7 +22,7 @@ colors:
   ledger-paper: "#FFFCF0"
   ledger-ink: "#163B66"
   ledger-ink-dark: "#C9D8EA"
-  ledger-muted: "#6B7280"
+  ledger-muted: "#676E7C"
   ledger-muted-dark: "#9AA1AC"
   ledger-chip: "#E3ECF6"
   ledger-chip-dark: "#1E3A5C"
@@ -180,7 +180,7 @@ Navy and paper carry the system; grey holds the room; ember appears only when so
 - **Paper** (`ledger-paper`): all primary text on the board and strip (11:1 on the light board).
 - **Lock Ground** and **Lock Field** (`lock-ground`, `lock-field`): the unlock screen's navy and its field and disabled-button tone. Unlike the board assets they keep one value in both appearances, so the locked screen is the same navy whatever the system appearance (the screen asks for the dark scheme only for a light status bar, caret and system controls).
 - **On Accent** (`on-accent`, `on-accent-dark`): the label on an `AccentColor` fill (conflict resolution): paper in light, night on the dark-mode light blue. Not used on the transaction surfaces.
-- **Muted** (`ledger-muted`, `ledger-muted-dark`): list subtitles and the "Pending" mark (4.8:1 on white).
+- **Muted** (`ledger-muted`, `ledger-muted-dark`): list subtitles, the "Pending" mark and report headings (5.1:1 on white, 4.7:1 on Ledger Ground).
 - **Chip Tint** (`ledger-chip`, `ledger-chip-dark`): tag chip fill, with ink text (9.5:1 light, 8:1 dark).
 - Card fills are system colours, not assets: grouped cells on iPhone, `controlBackgroundColor` with a 50% `separatorColor` hairline on the Mac.
 

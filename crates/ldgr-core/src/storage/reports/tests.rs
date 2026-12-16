@@ -13,6 +13,7 @@ use crate::storage::schema::initialize;
 
 const SINGLE: &str = include_str!("../../../../../tests/reports/single_commodity.journal");
 const VALUATION: &str = include_str!("../../../../../tests/reports/valuation.journal");
+const TWO_YEARS: &str = include_str!("../../../../../tests/reports/two_years.journal");
 
 fn store(journal: &str) -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -259,6 +260,7 @@ fn balance_sheet_invariant() {
     for (journal, dates) in [
         (SINGLE, &single[..]),
         (VALUATION, &["2026-01-01", "2026-02-15", "2026-12-31"][..]),
+        (TWO_YEARS, &["2025-01-01", "2025-07-31", "2026-12-31"][..]),
     ] {
         let conn = store(journal);
         for date in dates {
@@ -468,21 +470,89 @@ fn net_worth_series_fixtures() {
     );
 }
 
+/// T044: 24 month ends; EUR has a price every month but July 2025, whose
+/// point carries June's 1.06 forward. Net worth at month k: USD 500 + 400k,
+/// EUR 200 + 50k (independently computed and cross-checked with hledger).
+#[test]
+fn net_worth_two_years_monthly() {
+    let expected = [
+        ("2025-01-31", "250 EUR, 900 USD", "1152.5", "2025-01-01"),
+        ("2025-02-28", "300 EUR, 1300 USD", "1606", "2025-02-01"),
+        ("2025-03-31", "350 EUR, 1700 USD", "2060.5", "2025-03-01"),
+        ("2025-04-30", "400 EUR, 2100 USD", "2516", "2025-04-01"),
+        ("2025-05-31", "450 EUR, 2500 USD", "2972.5", "2025-05-01"),
+        ("2025-06-30", "500 EUR, 2900 USD", "3430", "2025-06-01"),
+        ("2025-07-31", "550 EUR, 3300 USD", "3883", "2025-06-01"),
+        ("2025-08-31", "600 EUR, 3700 USD", "4348", "2025-08-01"),
+        ("2025-09-30", "650 EUR, 4100 USD", "4808.5", "2025-09-01"),
+        ("2025-10-31", "700 EUR, 4500 USD", "5270", "2025-10-01"),
+        ("2025-11-30", "750 EUR, 4900 USD", "5732.5", "2025-11-01"),
+        ("2025-12-31", "800 EUR, 5300 USD", "6196", "2025-12-01"),
+        ("2026-01-31", "850 EUR, 5700 USD", "6660.5", "2026-01-01"),
+        ("2026-02-28", "900 EUR, 6100 USD", "7126", "2026-02-01"),
+        ("2026-03-31", "950 EUR, 6500 USD", "7592.5", "2026-03-01"),
+        ("2026-04-30", "1000 EUR, 6900 USD", "8060", "2026-04-01"),
+        ("2026-05-31", "1050 EUR, 7300 USD", "8528.5", "2026-05-01"),
+        ("2026-06-30", "1100 EUR, 7700 USD", "8998", "2026-06-01"),
+        ("2026-07-31", "1150 EUR, 8100 USD", "9468.5", "2026-07-01"),
+        ("2026-08-31", "1200 EUR, 8500 USD", "9940", "2026-08-01"),
+        ("2026-09-30", "1250 EUR, 8900 USD", "10412.5", "2026-09-01"),
+        ("2026-10-31", "1300 EUR, 9300 USD", "10886", "2026-10-01"),
+        ("2026-11-30", "1350 EUR, 9700 USD", "11360.5", "2026-11-01"),
+        ("2026-12-31", "1400 EUR, 10100 USD", "11836", "2026-12-01"),
+    ];
+    let conn = store(TWO_YEARS);
+    let native = |p: &NetWorthPoint| format!("{} {}", p.date, val(&p.value));
+    let s = net_worth_series(
+        &conn,
+        "2025-01-01",
+        "2026-12-31",
+        Interval::Month,
+        None,
+        &never,
+    )
+    .unwrap();
+    let want: Vec<String> = expected
+        .iter()
+        .map(|e| format!("{} {}", e.0, e.1))
+        .collect();
+    assert_eq!(s.points.iter().map(native).collect::<Vec<_>>(), want);
+
+    let s = net_worth_series(
+        &conn,
+        "2025-01-01",
+        "2026-12-31",
+        Interval::Month,
+        Some("USD"),
+        &never,
+    )
+    .unwrap();
+    let want: Vec<String> = expected
+        .iter()
+        .map(|e| format!("{} {} = {}", e.0, e.1, e.2))
+        .collect();
+    assert_eq!(s.points.iter().map(native).collect::<Vec<_>>(), want);
+    for (p, e) in s.points.iter().zip(expected) {
+        let used: Vec<(&str, &str)> = p
+            .valuations
+            .iter()
+            .map(|v| (v.commodity.as_str(), v.price_date.as_str()))
+            .collect();
+        assert_eq!(used, [("EUR", e.3)], "{}", p.date);
+    }
+}
+
 #[test]
 fn net_worth_point_equals_balance_sheet() {
-    for journal in [SINGLE, VALUATION] {
+    for (journal, begin, end, count) in [
+        (SINGLE, "2025-11-01", "2026-04-10", 6),
+        (VALUATION, "2025-11-01", "2026-04-10", 6),
+        (TWO_YEARS, "2024-12-01", "2027-01-10", 26),
+    ] {
         let conn = store(journal);
         for target in [None, Some("USD")] {
-            let s = net_worth_series(
-                &conn,
-                "2025-11-01",
-                "2026-04-10",
-                Interval::Month,
-                target,
-                &never,
-            )
-            .unwrap();
-            assert_eq!(s.points.len(), 6);
+            let s = net_worth_series(&conn, begin, end, Interval::Month, target, &never).unwrap();
+            assert_eq!(s.points.len(), count);
             for p in &s.points {
                 let b = sheet(&conn, &p.date, target);
                 assert_eq!(p.value, b.net_worth, "{}", p.date);

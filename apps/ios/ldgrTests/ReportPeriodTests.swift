@@ -1,5 +1,6 @@
 import XCTest
 @testable import ldgr
+@testable import LdgrSwift
 
 /// Spec 001-reports D5: period and range presets are civil dates.
 final class ReportPeriodTests: XCTestCase {
@@ -53,5 +54,19 @@ final class ReportPeriodTests: XCTestCase {
         XCTAssertEqual(model.incomeRange(today: day("2026-12-15"))?.begin, "2026-03-31")
         model.incomePeriod = .lastMonth
         XCTAssertEqual(model.incomeRange(today: day("2026-12-15"))?.end, "2026-11-30")
+    }
+
+    /// FR-005, T057: an incomplete value is described in words (the flag
+    /// view's text and VoiceOver label), never as a number. The app can't
+    /// store such amounts, so the UI tests can't show one; this checks the
+    /// wording the flag view uses.
+    func testIncompleteValuesAreDescribedInWords() {
+        let incomplete = ReportValue(
+            amounts: [], inexact: [], incomplete: ["USD"], isIncompleteUnknown: true,
+            converted: nil, isConvertedInexact: false, notConverted: [], isPartial: false
+        )
+        XCTAssertTrue(incomplete.isFlagged)
+        XCTAssertEqual(ReportFormat.problems(incomplete),
+                       ["Incomplete: USD", "An amount couldn't be worked out"])
     }
 }

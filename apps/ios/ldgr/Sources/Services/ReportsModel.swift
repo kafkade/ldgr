@@ -64,6 +64,17 @@ final class ReportsModel {
     /// to its result for the N-09 measurement.
     private static let signposter = OSSignposter(subsystem: "com.kafkade.ldgr", category: "reports")
 
+    #if DEBUG
+    /// For `ReportsPerformanceUITests` (`LDGR_PERF=1`): the last report
+    /// committed to the view as "load|kind|target|begin|end|interval|points|ms",
+    /// where ms runs from the first request not yet answered (a load replaced
+    /// before it was shown doesn't restart it) to the main-queue turn after the
+    /// update that shows the report. No amounts or names.
+    private var debugRequested: ContinuousClock.Instant?
+    private var debugPending: (load: Int, request: String)?
+    private(set) var debugShown = ""
+    #endif
+
     /// Identity of the current request; a change reloads.
     var requestKey: String {
         [kind.rawValue, CivilDate.string(from: date), incomePeriod.rawValue,
@@ -126,12 +137,35 @@ final class ReportsModel {
     func markShown(load: Int? = nil, discarded: Bool = false) {
         guard let pending = pendingInterval, discarded || pending.load == load else { return }
         pendingInterval = nil
+        #if DEBUG
+        if !discarded, let debug = debugPending, debug.load == pending.load, let start = debugRequested {
+            debugRequested = nil
+            let elapsed = ContinuousClock.now - start
+            let ms = Double(elapsed.components.seconds) * 1000
+                + Double(elapsed.components.attoseconds) / 1e15
+            debugShown = "\(debug.load)|\(debug.request)|\(String(format: "%.1f", ms))"
+        }
+        debugPending = nil
+        #endif
         if discarded {
             Self.signposter.endInterval(pending.name, pending.state, "discarded")
         } else {
             Self.signposter.endInterval(pending.name, pending.state, "shown")
         }
     }
+
+    #if DEBUG
+    private static func describe(_ result: Result) -> String {
+        switch result {
+        case .balanceSheet(let s):
+            "balanceSheet|\(s.target ?? "-")|\(s.date)|\(s.date)|-|0"
+        case .incomeStatement(let s):
+            "incomeStatement|\(s.target ?? "-")|\(s.beginDate)|\(s.endDate)|-|0"
+        case .netWorth(let s):
+            "netWorth|\(s.target ?? "-")|\(s.beginDate)|\(s.endDate)|\(s.interval.rawValue)|\(s.points.count)"
+        }
+    }
+    #endif
 
     /// Compute the current report. A result for an outdated request, or from
     /// a session that has since ended, is discarded.
@@ -157,6 +191,9 @@ final class ReportsModel {
         }
         markShown(discarded: true)
         let state = Self.signposter.beginInterval(name)
+        #if DEBUG
+        if debugRequested == nil { debugRequested = .now }
+        #endif
         // Measurements (N-09) count only intervals that end "shown", which
         // the view reports once the new report is drawn.
         var shown = false
@@ -181,6 +218,9 @@ final class ReportsModel {
                     begin: worth!.begin, end: worth!.end, interval: interval, target: target, session: session))
             }
             guard mine == request, !Task.isCancelled, session != nil, client.session == session else { return }
+            #if DEBUG
+            debugPending = (mine, Self.describe(loaded))
+            #endif
             result = loaded
             errorMessage = nil
             shown = true

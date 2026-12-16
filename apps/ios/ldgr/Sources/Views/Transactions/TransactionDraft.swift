@@ -24,7 +24,13 @@ struct TransactionDraft: Equatable {
     enum Mode: Equatable { case simple, split }
 
     var payee = ""
-    var date = Date()
+    /// Now; a UI test can pin the day (`LDGR_TODAY`, Debug builds only).
+    var date: Date = {
+        #if DEBUG
+        if let pinned = UITestHooks.today, let date = CivilDate.date(from: pinned.string) { return date }
+        #endif
+        return Date()
+    }()
     /// Set once the user picks a date: until then an edit keeps the stored
     /// civil date (see `CivilDate.toSave`).
     var dateEdited = false

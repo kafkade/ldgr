@@ -3,8 +3,8 @@
 **Feature**: [spec.md](spec.md) · **Contracts**: [contracts/](contracts/) ·
 **Data model**: [data-model.md](data-model.md)
 
-How to prove the feature works once implemented. Test names are the ones the plan's
-Verification table refers to; they don't exist yet.
+How to prove the feature works. The plan's Verification table records each command's
+result and the tests that ran.
 
 ## Prerequisites
 
@@ -30,10 +30,14 @@ render with flags; the balance-sheet invariant holds per commodity.
 For fixtures inside the journal subset (`docs/journal-subset.md`), compare with hledger:
 
 ```sh
-hledger -f tests/reports/multi_commodity.journal bs -V --end 2026-07-01 --flat   # --end is exclusive
-hledger -f tests/reports/multi_commodity.journal is -b 2026-03-01 -e 2026-04-01 --flat
-hledger -f tests/reports/multi_commodity.journal bs -V -M -b 2025-01-01 -e 2027-01-01 --flat
+hledger -f tests/reports/single_commodity.journal bse --end 2026-02-01 --flat   # --end is exclusive
+hledger -f tests/reports/single_commodity.journal is -b 2026-03-01 -e 2026-04-01 --flat
+hledger -f tests/reports/valuation.journal bs -X USD --end 2026-02-16 --flat
+hledger -f tests/reports/two_years.journal bs -X USD -M -b 2025-01-01 -e 2027-01-01 --flat
 ```
+
+Each journal's header lists the commands it was checked with. The UI test fixtures in
+`apps/ios/ldgr/Sources/Services/UITestHooks.swift` were checked the same way.
 
 Expected: the same per-account figures as the expected-values files (hledger shows liabilities
 and income with the same display signs). Record differences, if any, in the fixture's header
@@ -87,8 +91,10 @@ TEST_RUNNER_LDGR_PERF=1 xcodebuild test -scheme ldgr -destination 'id=DEVICE_UDI
   -only-testing:ldgrUITests/ReportsPerformanceUITests -resultBundlePath /tmp/perf.xcresult
 ```
 
-Expected: the `report.*` signpost intervals each average under 1 s. Until this runs on both
-devices, SC-005 stays "Blocked: needs signed device run".
+Expected: every sample's in-app time (request to report drawn, the `report.*` signpost
+interval, plan Revision 12) is under 1 s; the test fails otherwise and prints each sample with
+the UI test's observed time beside it. `apps/ios/README.md` (Report performance) has the
+details. Until this runs on both devices, SC-005 stays "Blocked: needs signed device run".
 
 ## 6. Privacy and accessibility spot checks (FR-016, FR-018)
 

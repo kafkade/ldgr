@@ -96,7 +96,12 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | ---- | ------ |
 | `LDGR_DATA_DIR=<name>` | The vault lives in `<name>` inside the app's temporary directory; only a bare folder name is accepted. |
 | `LDGR_FIXTURE=demo` | On first launch, creates that vault with the fixture password and imports the demo journal (`UITestHooks.demoJournal`, expected balances in its comment), then leaves it locked. |
+| `LDGR_FIXTURE=reports\|flags` | The demo journal plus `reportsJournal` (EUR with a price, a fund without one, a parent account with its own postings) or `flagsJournal` (a total too large to represent exactly). |
+| `LDGR_FIXTURE=n09` | The N-09 ledger: 50,000 transactions and 150,000 postings over ten years (`n09Journal`, the shape of the Rust `report_performance_baseline`). |
+| `LDGR_TODAY=YYYY-MM-DD` | The day reports and new transactions treat as today. |
+| `LDGR_PERF=1` | Reports exposes `reports.debug.shown`: the last report drawn and its request-to-drawn time, no amounts. |
 | `LDGR_APPEARANCE=light\|dark` | Forces the colour scheme, for screenshots. |
+| `LDGR_WINDOW_SIZE=WxH` | Mac: the window's size at launch (`LdgrUITestCase` uses 1024×674, the hosted runners' screen). |
 | `LDGR_IMPORT_FIXTURE=csv` | Bank statement import opens `UITestHooks.importStatementCSV` instead of the system file picker. |
 | `LDGR_IMPORT_FIXTURE=journal\|journal-bad` | Journal import opens a valid or invalid `UITestHooks` journal instead of the system file picker. |
 
@@ -128,6 +133,28 @@ xcrun xcresulttool export attachments --path /tmp/shots.xcresult --output-path /
 ```
 
 On the Mac, screenshots (these and the failure ones) capture the app's window only.
+
+#### Report performance (N-09)
+
+`ReportsPerformanceUITests` times each report on the N-09 ledger: the balance sheet, a
+one-year income statement and ten years of monthly net worth, native and valued in USD.
+The native balance sheet is sampled cold after unlock (and after a relaunch); the others
+after a preset or currency change and while switching between reports. Each sample is
+timed in the app, from the first request not yet answered to the main-queue turn after
+the update that shows the report (diagnostic; not a frame-presented signal; the test
+fails at 1 s or more), and from the UI test's action until it sees the report (an upper
+bound dominated by XCUITest's own waits). The first launch imports the ledger. Build the XCFramework with
+`--release` first, so the Rust core is optimized as in a shipped build:
+
+```sh
+(cd ../../bindings/swift && ./build-xcframework.sh --release)
+TEST_RUNNER_LDGR_PERF=1 xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+  -destination "id=$DEVICE_UDID" -only-testing:ldgrUITests/ReportsPerformanceUITests \
+  -resultBundlePath /tmp/perf.xcresult
+xcrun xcresulttool export attachments --path /tmp/perf.xcresult --output-path /tmp/perf
+```
+
+The timings are printed as `N09 …` lines and attached as "N-09 report timings".
 
 ### App icon and accent colour
 

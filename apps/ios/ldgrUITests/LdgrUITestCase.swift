@@ -79,6 +79,18 @@ class LdgrUITestCase: XCTestCase {
         open(item)
     }
 
+    /// Pick a report from the Reports segmented control (toolbar on the Mac).
+    @MainActor
+    func chooseReport(iPhone: String, mac: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(iOS)
+        let segment = app.buttons[iPhone].firstMatch
+        #else
+        let segment = app.radioButtons[mac].exists ? app.radioButtons[mac].firstMatch : app.buttons[mac].firstMatch
+        #endif
+        try waitFor(segment, file: file, line: line)
+        open(segment)
+    }
+
     /// Wait for the unlocked app: its navigation is on screen.
     @MainActor
     func waitForMainScreen(file: StaticString = #filePath, line: UInt = #line) throws {

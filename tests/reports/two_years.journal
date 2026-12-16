@@ -1,0 +1,350 @@
+; 24 months (2025-01 to 2026-12), two commodities, monthly EUR -> USD prices.
+; No price on 2025-07-01: July's points carry June's 1.06 forward (latest on or before).
+; Expected values: crates/ldgr-core/src/storage/reports/tests.rs (net_worth_two_years_monthly).
+; Cross-checked 2026-12-15 with hledger 1.52 (net worth at each month end):
+;   hledger -f two_years.journal bs -M -b 2025-01-01 -e 2027-01-01 --flat
+;   hledger -f two_years.journal bs -X USD -M -b 2025-01-01 -e 2027-01-01 --flat
+; Same figures at all 24 points, native and valued in USD (hledger pads USD to
+; two decimals, e.g. 1152.50 for 1152.5).
+
+2025-01-01 Opening USD
+    Assets:Bank:Checking     500 USD
+    Equity:Opening
+
+2025-01-01 Opening EUR
+    Assets:Bank:Euro         200 EUR
+    Equity:Opening
+
+P 2025-01-01 EUR 1.01 USD
+
+2025-01-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-01-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-01-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-02-01 EUR 1.02 USD
+
+2025-02-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-02-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-02-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-03-01 EUR 1.03 USD
+
+2025-03-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-03-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-03-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-04-01 EUR 1.04 USD
+
+2025-04-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-04-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-04-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-05-01 EUR 1.05 USD
+
+2025-05-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-05-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-05-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-06-01 EUR 1.06 USD
+
+2025-06-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-06-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-06-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+2025-07-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-07-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-07-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-08-01 EUR 1.08 USD
+
+2025-08-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-08-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-08-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-09-01 EUR 1.09 USD
+
+2025-09-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-09-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-09-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-10-01 EUR 1.1 USD
+
+2025-10-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-10-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-10-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-11-01 EUR 1.11 USD
+
+2025-11-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-11-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-11-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2025-12-01 EUR 1.12 USD
+
+2025-12-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2025-12-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2025-12-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-01-01 EUR 1.13 USD
+
+2026-01-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-01-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-01-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-02-01 EUR 1.14 USD
+
+2026-02-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-02-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-02-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-03-01 EUR 1.15 USD
+
+2026-03-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-03-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-03-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-04-01 EUR 1.16 USD
+
+2026-04-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-04-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-04-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-05-01 EUR 1.17 USD
+
+2026-05-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-05-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-05-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-06-01 EUR 1.18 USD
+
+2026-06-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-06-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-06-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-07-01 EUR 1.19 USD
+
+2026-07-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-07-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-07-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-08-01 EUR 1.2 USD
+
+2026-08-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-08-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-08-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-09-01 EUR 1.21 USD
+
+2026-09-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-09-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-09-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-10-01 EUR 1.22 USD
+
+2026-10-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-10-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-10-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-11-01 EUR 1.23 USD
+
+2026-11-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-11-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-11-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
+
+P 2026-12-01 EUR 1.24 USD
+
+2026-12-10 Interest
+    Assets:Bank:Euro          50 EUR
+    Income:Interest
+
+2026-12-15 Salary
+    Assets:Bank:Checking    1000 USD
+    Income:Salary
+
+2026-12-20 Rent
+    Expenses:Rent            600 USD
+    Assets:Bank:Checking
