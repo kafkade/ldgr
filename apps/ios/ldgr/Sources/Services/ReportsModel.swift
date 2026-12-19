@@ -84,6 +84,12 @@ final class ReportsModel {
             .joined(separator: "|")
     }
 
+    /// The first transaction's date if the request depends on it ("All Time"
+    /// net worth), so other reports don't reload when it arrives.
+    var firstTransactionKey: String {
+        kind == .netWorth && netWorthRange == .allTime ? firstTransaction?.string ?? "-" : "-"
+    }
+
     /// The income statement's inclusive range, or `nil` when it's invalid.
     func incomeRange(today: CivilDay = .reportsToday) -> (begin: String, end: String)? {
         if let r = incomePeriod.range(today: today) { return (r.begin.string, r.end.string) }

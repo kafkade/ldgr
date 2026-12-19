@@ -186,6 +186,8 @@ final class TransactionDraftTests: XCTestCase {
         let (client, directory, txs) = try await vault(Self.journal)
         defer { client.close(); try? FileManager.default.removeItem(at: directory) }
         let store = VaultDataStore()
+        // As the transaction list does, which these writes come from.
+        store.beginUsingTransactions(client: client)
         await store.reload(client: client)
         let groceries = try XCTUnwrap(txs.first { $0.description == "Groceries" })
 
@@ -212,6 +214,46 @@ final class TransactionDraftTests: XCTestCase {
         let deleted = await TransactionWrites.delete(updated, client: client, store: store, session: client.session)
         XCTAssertNil(deleted)
         XCTAssertNil(store.transactions.first { $0.id == groceries.id })
+    }
+
+    /// Unlock reads no transactions (N-09); a screen that lists them loads
+    /// them, and a reload while none is shown leaves them for the next one.
+    @MainActor
+    func testTransactionsLoadOnlyWhileAScreenListsThem() async throws {
+        let (client, directory, txs) = try await vault(Self.journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        let store = VaultDataStore()
+        await store.reload(client: client)
+        XCTAssertFalse(store.accounts.isEmpty)
+        XCTAssertFalse(store.transactionsLoaded)
+        XCTAssertTrue(store.transactions.isEmpty)
+        XCTAssertEqual(store.revision, 0, "the first load doesn't make screens query again")
+
+        store.beginUsingTransactions(client: client)
+        XCTAssertTrue(store.isLoadingTransactions)
+        try await waitUntil { store.transactionsLoaded && !store.isLoadingTransactions }
+        XCTAssertEqual(store.transactions.map(\.id), txs.map(\.id))
+        store.endUsingTransactions()
+
+        store.beginUsingTransactions(client: client)
+        XCTAssertFalse(store.isLoadingTransactions, "current transactions aren't read again")
+        store.endUsingTransactions()
+
+        await store.reload(client: client)
+        XCTAssertEqual(store.revision, 1)
+        store.beginUsingTransactions(client: client)
+        XCTAssertTrue(store.isLoadingTransactions, "a reload with no list shown makes them stale")
+        try await waitUntil { !store.isLoadingTransactions }
+        store.endUsingTransactions()
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("timed out") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     /// The list's month groups are Gregorian civil months: their headers, and

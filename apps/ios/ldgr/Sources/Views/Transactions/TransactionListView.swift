@@ -59,12 +59,13 @@ struct TransactionListView: View {
             transactionSections(shown)
         }
         .overlay {
-            if store.isLoading && store.transactions.isEmpty {
+            if store.isLoadingTransactions && !store.transactionsLoaded {
                 ProgressView("Loading…")
             } else if shown.isEmpty {
                 emptyState
             }
         }
+        .usesTransactions(store: store, client: client)
         .scrollContentBackground(.hidden)
         .background(Color("LedgerGround"))
         #if os(macOS)

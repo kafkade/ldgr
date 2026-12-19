@@ -5118,6 +5118,13 @@ mod tests {
             start.elapsed(),
             nodes.len()
         );
+        let start = std::time::Instant::now();
+        let all = vault.list_transactions().unwrap();
+        println!(
+            "all transactions: {:?} ({} transactions)",
+            start.elapsed(),
+            all.len()
+        );
     }
 
     const REPORT_JOURNAL: &str = include_str!("../../../tests/reports/valuation.journal");
