@@ -40,7 +40,7 @@ struct ReportsView: View {
             await model.loadContext(client: client)
             await tree.load(client: client, session: client.session)
         }
-        .task(id: "\(model.requestKey)|\(store.revision)|\(client.session.map(String.init) ?? "-")|\(model.firstTransaction?.string ?? "-")") {
+        .task(id: "\(model.requestKey)|\(store.revision)|\(client.session.map(String.init) ?? "-")|\(model.firstTransactionKey)") {
             await model.load(client: client)
         }
         .onChange(of: model.shownLoad) { _, load in

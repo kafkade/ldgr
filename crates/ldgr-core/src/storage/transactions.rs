@@ -233,11 +233,13 @@ pub fn list_transactions(
         .query_map([], row_to_transaction_header)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    // One query for every transaction's tags, not one per transaction.
+    // One query each for every transaction's postings and tags, not one per
+    // transaction.
+    let mut all_postings = fetch_all_postings(conn)?;
     let mut all_tags = fetch_all_tags(conn)?;
     let mut result = Vec::with_capacity(headers.len());
     for txn in headers {
-        let postings = fetch_postings(conn, &txn.id)?;
+        let postings = all_postings.remove(&txn.id).unwrap_or_default();
         let tags = all_tags.remove(&txn.id).unwrap_or_default();
         result.push(Transaction {
             postings,
@@ -1183,35 +1185,51 @@ fn fetch_all_tags(
     Ok(all)
 }
 
+const POSTING_COLUMNS: &str = "id, transaction_id, account_id, amount_quantity, amount_commodity,
+     balance_assertion_quantity, balance_assertion_commodity, posting_order, created_at, version";
+
+fn row_to_posting(row: &rusqlite::Row<'_>) -> rusqlite::Result<Posting> {
+    Ok(Posting {
+        id: row.get(0)?,
+        transaction_id: row.get(1)?,
+        account_id: row.get(2)?,
+        amount_quantity: row.get(3)?,
+        amount_commodity: row.get(4)?,
+        balance_assertion_quantity: row.get(5)?,
+        balance_assertion_commodity: row.get(6)?,
+        posting_order: row.get(7)?,
+        created_at: row.get(8)?,
+        version: row.get(9)?,
+    })
+}
+
 /// Fetch all postings for a transaction, ordered by `posting_order`.
 fn fetch_postings(conn: &Connection, transaction_id: &str) -> Result<Vec<Posting>, StorageError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, transaction_id, account_id, amount_quantity, amount_commodity,
-                balance_assertion_quantity, balance_assertion_commodity,
-                posting_order, created_at, version
-         FROM postings
-         WHERE transaction_id = ?1
-         ORDER BY posting_order",
-    )?;
-
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {POSTING_COLUMNS} FROM postings WHERE transaction_id = ?1 ORDER BY posting_order"
+    ))?;
     let rows = stmt
-        .query_map([transaction_id], |row| {
-            Ok(Posting {
-                id: row.get(0)?,
-                transaction_id: row.get(1)?,
-                account_id: row.get(2)?,
-                amount_quantity: row.get(3)?,
-                amount_commodity: row.get(4)?,
-                balance_assertion_quantity: row.get(5)?,
-                balance_assertion_commodity: row.get(6)?,
-                posting_order: row.get(7)?,
-                created_at: row.get(8)?,
-                version: row.get(9)?,
-            })
-        })?
+        .query_map([transaction_id], row_to_posting)?
         .collect::<Result<Vec<_>, _>>()?;
-
     Ok(rows)
+}
+
+/// Every posting, grouped by transaction id, each group ordered by
+/// `posting_order`.
+fn fetch_all_postings(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<String, Vec<Posting>>, StorageError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {POSTING_COLUMNS} FROM postings ORDER BY transaction_id, posting_order"
+    ))?;
+    let mut all: std::collections::HashMap<String, Vec<Posting>> = std::collections::HashMap::new();
+    for posting in stmt.query_map([], row_to_posting)? {
+        let posting = posting?;
+        all.entry(posting.transaction_id.clone())
+            .or_default()
+            .push(posting);
+    }
+    Ok(all)
 }
 
 fn row_to_transaction_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<Transaction> {

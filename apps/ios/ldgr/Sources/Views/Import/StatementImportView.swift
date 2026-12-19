@@ -122,6 +122,8 @@ struct StatementImportView: View {
         .frame(minWidth: 620, minHeight: 560)
         #endif
         .privacySensitive()
+        // The usual currency of the chosen account comes from its postings.
+        .usesTransactions(store: store, client: client)
         .task { await model.start(client: client) }
         .onChange(of: showResult) { _, shown in
             if !shown, model.result != nil { dismiss() }

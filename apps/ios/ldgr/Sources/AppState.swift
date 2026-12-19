@@ -123,7 +123,10 @@ final class AppState {
     var deviceUnlockEnabled: Bool {
         get {
             access(keyPath: \.deviceUnlockEnabled)
-            return UserDefaults.standard.object(forKey: "deviceUnlockEnabled") as? Bool ?? true
+            // `bool(forKey:)` also reads a launch argument (`-deviceUnlockEnabled NO`),
+            // which arrives as a string.
+            let defaults = UserDefaults.standard
+            return defaults.object(forKey: "deviceUnlockEnabled") == nil || defaults.bool(forKey: "deviceUnlockEnabled")
         }
         set {
             withMutation(keyPath: \.deviceUnlockEnabled) {
