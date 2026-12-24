@@ -303,7 +303,12 @@ be added, renamed or made non-gating without an IaC change, but the aggregate's 
 when proposing workflow changes.
 
 The aggregate depends only on gating jobs for shipped code and fails closed: an applicable job
-that is skipped fails `CI`. Dormant jobs are named `Dormant: …` and are not in its `needs`.
+that is skipped fails `CI`. The Apple jobs apply to pull requests, the nightly run and manual runs,
+not to pushes to `main`: the branch rules require pull requests to be up to date, so a merge has
+been tested already. A pull request runs the key UI journeys and the UI test classes it edits; the
+whole suite runs nightly, with the label `full-ui`, or by hand, and must have passed on the
+release commit: see [`docs/ci-ui-tests.md`](docs/ci-ui-tests.md). A new UI test file must be named
+after its class (`ThingUITests.swift`), because CI selects it by that name. Dormant jobs are named `Dormant: …` and are not in its `needs`.
 Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
 
 Hosted macOS runners are capacity-constrained: a job never picked up by a runner is cancelled after

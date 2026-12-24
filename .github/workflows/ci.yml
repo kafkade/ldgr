@@ -5,13 +5,20 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Every check and the whole UI suite, at night (10:23 UTC) when main changed. Failures open an
+  # issue ("Nightly report" below). By hand, for a branch or a release commit:
+  # `gh workflow run ci.yml --ref <branch>`. See docs/ci-ui-tests.md.
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
 
 # Read-only token for every job unless a job asks for more (none writes).
 permissions:
   contents: read
 
+# By event too, so a push to main doesn't cancel a nightly or manual run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -24,7 +31,10 @@ env:
 jobs:
   # ── Change detection ──────────────────────────────────────────────────────────
   # Determines which component groups were modified so downstream jobs can skip
-  # irrelevant work on PRs. Push-to-main always runs everything.
+  # irrelevant work on PRs. Push-to-main runs everything except the Apple jobs:
+  # the branch rules require a PR to be up to date with main, so a merge leaves
+  # main with exactly the files its PR tested, and those jobs take most of an
+  # hour. The nightly run repeats everything, and saves the build caches PRs use.
   #
   # Gating jobs cover what the iPhone + Mac alpha ships (ADR-012 D-11,
   # docs/release-alpha.md N-07). Dormant surfaces (CLI, server, WASM bindings,
@@ -34,14 +44,19 @@ jobs:
     name: Detect changes
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
-      # Gating applicability, computed once (push -> true) and validated: each is
-      # exactly "true" or "false"; anything else is "invalid" and fails CI.
+      # Gating applicability, computed once and validated: each is exactly "true"
+      # or "false"; anything else is "invalid" and fails CI.
       run-rust: ${{ steps.apply.outputs.rust }}
       run-apple: ${{ steps.apply.outputs.apple }}
+      run-apple-jobs: ${{ steps.apply.outputs.apple-jobs }}
       run-docs: ${{ steps.apply.outputs.docs }}
+      # Which UI tests the Apple jobs run (.github/scripts/ui-test-plan.sh).
+      ui-ios: ${{ steps.ui.outputs.ui-ios }}
+      ui-macos: ${{ steps.ui.outputs.ui-macos }}
       dormant-rust: ${{ steps.filter.outputs.dormant-rust }}
       web: ${{ steps.filter.outputs.web }}
       infra: ${{ steps.filter.outputs.infra }}
@@ -50,16 +65,18 @@ jobs:
     steps:
       # Temporary fallback when GitHub's macOS runners are short of capacity (see
       # docs/ci-self-hosted-mac.md): with the repository variable MACOS_RUNNER set to a JSON
-      # list of runner labels, the macOS jobs run there instead. Only pushes to main and pull
+      # list of runner labels, the macOS jobs run there instead. Only manual runs and pull
       # requests from this repository's own branches go to it; a fork's pull request runs
-      # its code on GitHub's machines, never on the maintainer's Mac.
+      # its code on GitHub's machines, never on the maintainer's Mac. So does the nightly run:
+      # its Mac UI tests would take over the pointer and keyboard.
       - name: Choose the macOS runner
         id: runner
         env:
           MACOS_RUNNER: ${{ vars.MACOS_RUNNER }}
-          TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          EVENT: ${{ github.event_name }}
+          TRUSTED: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
-          if [ -z "$MACOS_RUNNER" ]; then
+          if [ -z "$MACOS_RUNNER" ] || [ "$EVENT" = push ] || [ "$EVENT" = schedule ]; then
             exit 0
           fi
           if ! labels=$(jq -ce 'select(type == "array" and length > 0 and all(.[]; type == "string"))' <<<"$MACOS_RUNNER"); then
@@ -75,7 +92,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
+        # Other events don't look at what changed.
+        if: github.event_name == 'pull_request'
         with:
+          list-files: json
           filters: |
             rust: &rust
               - 'crates/ldgr-core/**'
@@ -93,6 +113,9 @@ jobs:
               - 'apps/ios/**'
               - 'brand/assets/app-icon/**'
               - 'scripts/check-apple-artifacts.sh'
+            ui-tests:
+              - added|modified: 'apps/ios/ldgrUITests/**'
+              - added|modified: 'apps/ios/ldgr/Sources/Services/UITestHooks.swift'
             docs:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
@@ -115,16 +138,52 @@ jobs:
             echo "::error::rust-toolchain.toml pins '$PINNED' but ci.yml RUST_TOOLCHAIN is '$RUST_TOOLCHAIN'"
             exit 1
           fi
+      # Labels are read now rather than from the event, so adding one and rerunning
+      # all jobs is enough.
+      - name: Choose the UI tests
+        id: ui
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          UI_FILES: ${{ steps.filter.outputs.ui-tests_files }}
+          LOCAL_MAC: ${{ steps.runner.outputs.labels }}
+        run: |
+          set -euo pipefail
+          LABELS=""
+          if [ "$EVENT" = pull_request ]; then
+            LABELS=$(gh pr view "$PR" --json labels --jq '.labels[].name')
+          fi
+          export LABELS
+          .github/scripts/ui-test-plan.sh | tee -a "$GITHUB_OUTPUT"
+      # A nightly run of a commit that a nightly or manual run already passed has
+      # nothing new to test. (A push run doesn't count: it leaves out the Apple jobs.)
+      - name: Look for an earlier full run of this commit
+        id: earlier
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f status=success -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].html_url // ""')
+          if [ -n "$passed" ]; then
+            echo "::notice::main hasn't changed since the full run $passed; nothing to test."
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Compute gating applicability
         id: apply
         env:
           EVENT: ${{ github.event_name }}
+          PASSED: ${{ steps.earlier.outputs.passed }}
           RUST: ${{ steps.filter.outputs.rust }}
           APPLE: ${{ steps.filter.outputs.apple }}
           DOCS: ${{ steps.filter.outputs.docs }}
         run: |
           flag() {
-            if [ "$EVENT" = "push" ]; then echo true
+            if [ "$EVENT" != "pull_request" ]; then
+              if [ "$PASSED" = "true" ]; then echo false; else echo true; fi
             elif [ "$1" = "true" ] || [ "$1" = "false" ]; then echo "$1"
             else echo invalid
             fi
@@ -132,6 +191,9 @@ jobs:
           {
             echo "rust=$(flag "$RUST")"
             echo "apple=$(flag "$APPLE")"
+            if [ "$EVENT" = "push" ]; then echo "apple-jobs=false"
+            else echo "apple-jobs=$(flag "$APPLE")"
+            fi
             echo "docs=$(flag "$DOCS")"
           } >> "$GITHUB_OUTPUT"
 
@@ -263,12 +325,13 @@ jobs:
 
   # Two parallel jobs on hosted macOS runners, one per platform (as in
   # kafkade/toku). Each builds the full XCFramework, which every check and the
-  # Swift package need; the macOS job also runs the macOS leg of `test`.
+  # Swift package need; the macOS job also runs the macOS leg of `test`. Which UI
+  # tests they run depends on the event and the change (docs/ci-ui-tests.md).
 
   apple-macos:
     name: Apple (macOS)
     needs: changes
-    if: needs.changes.outputs.run-apple == 'true'
+    if: needs.changes.outputs.run-apple-jobs == 'true'
     # macos-latest is the macOS 26 image with Xcode 26 SDKs. Don't pin the
     # `macos-26` label: hosted capacity for it is constrained and jobs went
     # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
@@ -377,26 +440,13 @@ jobs:
       # (iCloud, App Groups and Keychain groups need a provisioning profile).
       - name: Test app (macOS)
         working-directory: apps/ios
+        env:
+          UI_TESTS: ${{ needs.changes.outputs.ui-macos }}
         run: |
-          set -euo pipefail
-          xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+          "$GITHUB_WORKSPACE/.github/scripts/test-app.sh" app-tests-macos \
             -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath "$RUNNER_TEMP/app-tests-macos" \
-            -resultBundlePath "$RUNNER_TEMP/app-tests-macos.xcresult" \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements \
-            | tee "$RUNNER_TEMP/app-tests-macos.log"
-          for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
-              "AppTests testHostUsesTemporaryVaultDirectory" \
-              "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
-              "AccountsUITests testDemoAccountBalancesAndRegister" \
-              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete" \
-              "ImportUITests testImportAStatementDecideAndReimport" \
-              "JournalImportUITests testPreviewAndImportAJournal" \
-              "JournalImportUITests testAJournalWithProblemsImportsNothing"; do
-            grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-macos.log" \
-              || { echo "::error::app test $test did not pass on macOS"; exit 1; }
-          done
+            LDGR_MACOS_ENTITLEMENTS=ldgr-macos/ldgr-macos-adhoc.entitlements
 
       # A failed UI test's screenshots and accessibility tree, for runner-only
       # failures (the macOS runner's screen is 1024×768).
@@ -411,7 +461,7 @@ jobs:
   apple-ios:
     name: Apple (iOS)
     needs: changes
-    if: needs.changes.outputs.run-apple == 'true'
+    if: needs.changes.outputs.run-apple-jobs == 'true'
     # macos-latest is the macOS 26 image with Xcode 26 SDKs. Don't pin the
     # `macos-26` label: hosted capacity for it is constrained and jobs went
     # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
@@ -549,25 +599,12 @@ jobs:
 
       - name: Test app (iOS Simulator)
         working-directory: apps/ios
+        env:
+          UI_TESTS: ${{ needs.changes.outputs.ui-ios }}
         run: |
-          set -euo pipefail
-          xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+          "$GITHUB_WORKSPACE/.github/scripts/test-app.sh" app-tests-ios \
             -destination "id=$SIM_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/app-tests-ios" \
-            -resultBundlePath "$RUNNER_TEMP/app-tests-ios.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            | tee "$RUNNER_TEMP/app-tests-ios.log"
-          for test in "AppTests testVaultLifecycleAndRelaunch" "AppTests testAppWorkingStoreEncryptedAtRest" \
-              "AppTests testHostUsesTemporaryVaultDirectory" \
-              "VaultUITests testCreateVaultThenUnlockAfterRelaunch" \
-              "AccountsUITests testDemoAccountBalancesAndRegister" \
-              "TransactionsUITests testAddFromToEditNoteAndTagThenDelete" \
-              "ImportUITests testImportAStatementDecideAndReimport" \
-              "JournalImportUITests testPreviewAndImportAJournal" \
-              "JournalImportUITests testAJournalWithProblemsImportsNothing"; do
-            grep -q "$test\]' passed" "$RUNNER_TEMP/app-tests-ios.log" \
-              || { echo "::error::app test $test did not pass on iOS"; exit 1; }
-          done
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
       # A failed UI test's screenshots and accessibility tree, for runner-only
       # failures (the macOS runner's screen is 1024×768).
@@ -718,7 +755,7 @@ jobs:
   # repos/ldgr/main.tf requires a check named `CI` — keep this name). Depends only
   # on gating jobs. Fails closed: change detection must succeed, every applicable
   # gating job must succeed, and a skip is accepted only when its applicability
-  # (computed in `changes`; push -> true) is exactly "false".
+  # (computed in `changes`) is exactly "false".
   ci:
     name: CI
     if: always()
@@ -730,6 +767,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           F_RUST: ${{ needs.changes.outputs.run-rust }}
           F_APPLE: ${{ needs.changes.outputs.run-apple }}
+          F_APPLE_JOBS: ${{ needs.changes.outputs.run-apple-jobs }}
           F_DOCS: ${{ needs.changes.outputs.run-docs }}
           R_TEST: ${{ needs.test.result }}
           R_CLIPPY: ${{ needs.clippy.result }}
@@ -774,7 +812,44 @@ jobs:
           check "WASM core build" "$F_RUST" "$R_WASM"
           check "MSRV" "$F_RUST" "$R_MSRV"
           check "Security audit" "$F_RUST" "$R_AUDIT"
-          check "Apple (macOS)" "$F_APPLE" "$R_APPLE_MACOS"
-          check "Apple (iOS)" "$F_APPLE" "$R_APPLE_IOS"
+          check "Apple (macOS)" "$F_APPLE_JOBS" "$R_APPLE_MACOS"
+          check "Apple (iOS)" "$F_APPLE_JOBS" "$R_APPLE_IOS"
           check "Markdown lint" "$F_DOCS" "$R_MDLINT"
           exit "$fail"
+
+  # Nobody watches the nightly run: a failure opens an issue (or adds to the open
+  # one), and the next night that passes closes it. Not a gate.
+  nightly-report:
+    name: Nightly report
+    if: always() && github.event_name == 'schedule'
+    needs: [ci, changes, apple-macos, apple-ios]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.ci.result }}
+          APPLE: "Apple (macOS): ${{ needs.apple-macos.result }}, Apple (iOS): ${{ needs.apple-ios.result }}"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          TITLE: "Nightly CI failed on main"
+        run: |
+          set -euo pipefail
+          issue=$(gh issue list --state open --label ci --limit 100 --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // \"\"")
+          if [ "$RESULT" = success ]; then
+            if [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "Passed on \`${GITHUB_SHA:0:7}\`: $RUN"
+            fi
+            exit 0
+          fi
+          body="The full run failed on \`${GITHUB_SHA:0:7}\` ($APPLE): $RUN
+
+          Pull requests run only some of the UI tests, so the cause can be any change merged since the last nightly run that passed. \"cancelled\" usually means that no Mac was free; those jobs are retried up to twice, and this issue closes by itself when a run passes. See docs/ci-ui-tests.md."
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label ci --body "$body"
+          fi
