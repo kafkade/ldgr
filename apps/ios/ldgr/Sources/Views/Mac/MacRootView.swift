@@ -19,6 +19,8 @@ struct MacRootView: View {
     @State private var showSettings = false
     @State private var importingJournal = false
     @State private var importingStatement = false
+    @State private var exporting = false
+    @State private var exportAfterSettings = false
 
     /// Sidebar sections. Mirrors the iOS tabs so the view models and content
     /// views are shared verbatim.
@@ -57,12 +59,23 @@ struct MacRootView: View {
         .sheet(isPresented: $showNewTransaction) {
             TransactionFormView(client: client, store: store, editingTransaction: nil)
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView(appState: appState, client: client, store: store, syncManager: syncManager)
+        // Export is presented from the window, not from inside Settings (see
+        // MainTabView).
+        .sheet(isPresented: $showSettings, onDismiss: {
+            if exportAfterSettings {
+                exportAfterSettings = false
+                exporting = true
+            }
+        }) {
+            SettingsView(
+                appState: appState, client: client, store: store, syncManager: syncManager,
+                startExport: { exportAfterSettings = true }
+            )
         }
         .statementImporter(isPresented: $importingStatement, client: client, store: store)
         .journalImporter(isPresented: $importingJournal, client: client, store: store)
         // Expose this window's actions to the macOS menu bar while it is key.
+        .exportFlow(isPresented: $exporting, client: client, store: store)
         .focusedSceneValue(\.ldgrWindowActions, windowActions)
     }
 
@@ -138,6 +151,8 @@ struct MacRootView: View {
                 Image(systemName: "gearshape")
             }
             .help("Sync & Settings")
+            .accessibilityLabel("Settings")
+            .accessibilityIdentifier("toolbar.settings")
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
@@ -156,6 +171,7 @@ struct MacRootView: View {
             newTransaction: { showNewTransaction = true },
             importStatement: { importingStatement = true },
             importJournal: { importingJournal = true },
+            export: { exporting = true },
             lock: { lockVault() },
             sync: { Task { await syncManager.sync(client: client) } },
             canSync: !syncManager.isSyncing && syncManager.isServerConfigured

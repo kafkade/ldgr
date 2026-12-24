@@ -7,11 +7,15 @@ struct SettingsView: View {
     let client: LdgrClient
     let store: VaultDataStore
     let syncManager: SyncManager
+    /// Start the export from the window, after Settings closes. Without it,
+    /// Settings presents the export itself.
+    var startExport: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var biometricEnabled: Bool = false
     @State private var vaultName: String?
     @State private var accountCount: Int?
+    @State private var exporting = false
 
     var body: some View {
         NavigationStack {
@@ -69,6 +73,24 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button {
+                        if let startExport {
+                            startExport()
+                            dismiss()
+                        } else {
+                            exporting = true
+                        }
+                    } label: {
+                        Label("Export…", systemImage: "square.and.arrow.up.on.square")
+                    }
+                    .accessibilityIdentifier("settings.export")
+                } header: {
+                    Text("Data")
+                } footer: {
+                    Text("Save an hledger journal or CSV of your ledger where you choose. The file isn't encrypted.")
+                }
+
+                Section {
                     NavigationLink {
                         SyncSettingsView(client: client, syncManager: syncManager)
                     } label: {
@@ -117,6 +139,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .exportFlow(isPresented: $exporting, client: client, store: store)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

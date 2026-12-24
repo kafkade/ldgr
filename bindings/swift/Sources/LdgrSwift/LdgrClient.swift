@@ -828,6 +828,12 @@ public actor LdgrClient {
         Task { await self.finishLock(ticket) }
     }
 
+    /// Cancel a running ``exportLedger(_:session:)`` without queueing behind
+    /// it; the export throws ``LdgrClientError/cancelled``. A no-op otherwise.
+    public nonisolated func cancelExport() {
+        vault.cancelExport()
+    }
+
     /// Lock and wait until the keys and connection are dropped.
     public func closeAndWait() {
         vault.finishLock(ticket: vault.requestLock())

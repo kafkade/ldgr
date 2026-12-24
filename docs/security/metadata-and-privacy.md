@@ -245,6 +245,20 @@ The ledger store's encryption does not cover every local record:
 - Journal import (R-09) uses the same in-memory reading and picker-copy
   cleanup. Assertion values appear only in the import preview, not in errors
   or logs. Committed data is stored in the encrypted vault.
+- Plaintext export (R-13, [spec 002](../../specs/002-export/spec.md),
+  [ADR-015](../adr/015-plaintext-export.md)) is one of ldgr's privacy
+  measures by design. It runs only when you choose **Export…**, after a
+  warning every time that the file won't be encrypted. The journal or CSV
+  is built in memory and goes only to the place you pick with the system's
+  save interface (Save to Files on iPhone, the save panel on the Mac); ldgr
+  never offers it to the share sheet or another app. On iPhone the picker
+  needs one staged copy: it lives in `Library/Caches/ExportStaging/`, readable
+  only while the device is unlocked (complete file protection), excluded from
+  backups, never in `Documents` (so Files doesn't list or thumbnail it), and
+  deleted when saving ends, on lock and at the next launch. The Mac writes
+  straight to the file you chose. Export contents never appear in logs. Once
+  saved, the file and any copy made where you saved it (for example iCloud
+  Drive) are outside ldgr's protection.
 - Native SQLCipher memory locking is not enabled; key material, decrypted pages
   and web/WASM plaintext buffers remain process-memory/swap concerns.
 

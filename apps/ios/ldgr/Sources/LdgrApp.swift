@@ -35,6 +35,11 @@ struct LdgrApp: App {
                     PrivacyOverlayView()
                         .transition(.opacity)
                 }
+                #if DEBUG
+                if UITestHooks.exposesExportDebug {
+                    ExportDebugMarker()
+                }
+                #endif
             }
             .animation(.easeInOut(duration: 0.15), value: showPrivacyOverlay)
             #if DEBUG
@@ -80,6 +85,7 @@ struct LdgrApp: App {
         guard client == nil else { return }
         LegacyCleanup.run()
         ImportStaging.purge()
+        ExportStaging.purge()
         do {
             let newClient = try LdgrClient(path: appState.vaultPath)
             #if DEBUG

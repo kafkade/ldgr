@@ -211,6 +211,7 @@ final class AppState {
         client?.cancelVaultCreation()
         client?.close()
         ImportStaging.purge()
+        ExportStaging.purge()
         errorMessage = nil
         if status == .unlocked || status == .unlocking {
             status = .locked

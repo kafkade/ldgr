@@ -1,0 +1,87 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1000px;height:1000px;background:#E9E9E6;font-family:-apple-system,"SF Pro Text",Helvetica,sans-serif;color:#1C1B1A;padding:24px 30px}
+h1{font-size:17px;color:#676E7C;font-weight:600;margin-bottom:14px;letter-spacing:.2px}
+.row{display:flex;gap:22px;zoom:.74}
+.cap{font-size:14px;color:#163B66;font-weight:700;margin:0 0 8px 6px}
+.phone{width:390px;height:820px;border-radius:44px;background:#1C1B1A;padding:10px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.screen{width:100%;height:100%;border-radius:36px;overflow:hidden;background:#F6F6F4;position:relative}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.28)}
+.sheet{position:absolute;left:0;right:0;bottom:0;top:46px;background:#F6F6F4;border-radius:14px 14px 0 0;padding:0 16px}
+.bar{display:flex;justify-content:space-between;align-items:center;height:52px;font-size:17px}
+.bar .t{font-weight:600}.bar a{color:#163B66;text-decoration:none}
+.status{height:44px;display:flex;justify-content:space-between;align-items:center;padding:0 28px;font-size:15px;font-weight:600}
+.alert{position:absolute;left:44px;right:44px;top:250px;background:rgba(250,250,248,.97);border-radius:14px;text-align:center;overflow:hidden}
+.alert .b{padding:18px 16px 16px}.alert h2{font-size:17px;margin-bottom:6px}.alert p{font-size:13px;line-height:1.35}
+.alert .btn{border-top:1px solid #D4D4D0;height:44px;line-height:44px;font-size:17px;color:#163B66}
+.alert .btn.p{font-weight:600}
+.lbl{font-size:13px;color:#676E7C;text-transform:uppercase;margin:16px 4px 6px;letter-spacing:.3px}
+.group{background:#FFFFFF;border-radius:10px;overflow:hidden}
+.cell{display:flex;justify-content:space-between;align-items:center;min-height:44px;padding:0 14px;font-size:16px;border-bottom:1px solid #ECECEA}
+.cell:last-child{border-bottom:none}
+.seg{display:flex;background:#E6E6E2;border-radius:8px;padding:2px;margin:2px 0}
+.seg span{flex:1;text-align:center;font-size:13px;padding:6px 0;border-radius:6px}
+.seg .on{background:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.foot{font-size:12px;color:#676E7C;margin:6px 4px 0;line-height:1.35}
+.chk{color:#163B66;font-weight:700}.mut{color:#676E7C}
+.toggle{width:46px;height:28px;border-radius:14px;background:#163B66;position:relative}
+.toggle:after{content:"";position:absolute;right:2px;top:2px;width:24px;height:24px;border-radius:12px;background:#fff}
+.toggle.off{background:#D9D9D5}.toggle.off:after{left:2px;right:auto}
+.primary{margin-top:18px;background:#163B66;color:#FFF;text-align:center;border-radius:12px;height:50px;line-height:50px;font-size:17px;font-weight:600}
+.board{background:#163B66;color:#FFFCF0;border-radius:12px;padding:12px 14px;margin-top:8px}
+.board .k{font-size:12px;color:#9FB6D0}.board .v{font-size:15px;font-weight:600;margin-top:2px}
+.rec{background:#fff;border-radius:10px;padding:10px 14px;margin-bottom:8px}
+.rec .n{font-size:15px;font-weight:600}.rec .c{font-size:12px;color:#676E7C}
+.grid{display:grid;grid-template-columns:1fr auto;row-gap:3px;font-size:14px;margin-top:6px}
+.grid .num{font-variant-numeric:tabular-nums;text-align:right;font-family:"SF Mono",Menlo,monospace;font-size:13px}
+.grid .tot{font-weight:700;border-top:1px solid #ECECEA;padding-top:3px}
+.note{display:flex;gap:8px;font-size:13px;background:#E3ECF6;color:#163B66;border-radius:10px;padding:10px 12px;margin-top:10px;line-height:1.35}
+</style></head><body>
+<h1>ldgr · Export (spec 002) · iPhone · Settings › Data › Export…</h1>
+<div class="row">
+<div><div class="cap">1 · Warning</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div style="padding:0 16px"><div class="bar"><span></span><span class="t">Settings</span><a>Done</a></div>
+  <div class="lbl">Data</div><div class="group"><div class="cell"><span style="color:#163B66">Export…</span><span class="mut">›</span></div></div>
+  <div class="foot">Save an hledger journal or CSV of your ledger. The file isn't encrypted.</div>
+  <div class="lbl">Security</div><div class="group"><div class="cell"><span>Face ID</span><span class="toggle"></span></div><div class="cell"><span>Auto-Lock</span><span class="mut">5 minutes ›</span></div></div>
+ </div>
+ <div class="dim"></div>
+ <div class="alert"><div class="b"><h2>Export without encryption?</h2><p>The file you export isn't encrypted. Anyone, or any app, that gets it can read every amount, account, payee, note and tag in it. Once it's saved, ldgr can't protect it or delete it.</p></div>
+ <div class="btn p">Continue</div><div class="btn">Cancel</div></div>
+</div></div></div>
+
+<div><div class="cap">2 · Options</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="sheet"><div class="bar"><a>Cancel</a><span class="t">Export</span><span style="width:50px"></span></div>
+  <div class="lbl">Format</div>
+  <div class="seg"><span class="on">hledger journal</span><span>CSV</span></div>
+  <div class="foot">Accounts, commodities, prices and transactions. hledger reads it; ldgr can import it again.</div>
+  <div class="lbl">What to export</div>
+  <div class="seg"><span>Everything</span><span class="on">Choose dates and accounts</span></div>
+  <div class="group" style="margin-top:8px"><div class="cell"><span>From</span><span class="mut" style="background:#ECECEA;border-radius:6px;padding:3px 8px;color:#1C1B1A">Dec 1, 2026</span></div><div class="cell"><span>To</span><span style="background:#ECECEA;border-radius:6px;padding:3px 8px">Dec 31, 2026</span></div></div>
+  <div class="lbl">Accounts</div>
+  <div class="group"><div class="cell"><span><span class="chk">✓</span>&nbsp; Assets:Bank</span><span></span></div>
+   <div class="cell" style="padding-left:40px;font-size:14px"><span class="mut">Include subaccounts</span><span class="toggle"></span></div>
+   <div class="cell"><span><span style="color:#fff">✓</span>&nbsp; Assets:Investments</span><span></span></div>
+   <div class="cell"><span><span class="chk">✓</span>&nbsp; Liabilities:Visa</span><span></span></div>
+   <div class="cell"><span><span style="color:#fff">✓</span>&nbsp; Expenses</span><span class="mut">›</span></div></div>
+  <div class="foot">With no account checked, every account is exported.</div>
+  <div class="primary">Prepare Export</div>
+ </div></div></div></div>
+
+<div><div class="cap">3 · Review</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="sheet"><div class="bar"><a>‹ Back</a><span class="t">Review</span><a>Cancel</a></div>
+  <div class="board"><div class="k">hledger journal · Dec 1 – Dec 31, 2026</div><div class="v">48 transactions · 3 accounts</div></div>
+  <div class="lbl">Reconciliation</div>
+  <div class="rec"><div class="n">Assets:Bank:Checking <span class="c">USD</span></div>
+   <div class="grid"><span>Opening</span><span class="num">5,000.00</span><span>Increases</span><span class="num">3,200.00</span><span>Decreases</span><span class="num">2,012.18</span><span class="tot">Closing</span><span class="num tot">6,187.82</span></div></div>
+  <div class="rec"><div class="n">Assets:Bank:Euro <span class="c">EUR</span></div>
+   <div class="grid"><span>Opening</span><span class="num">500.00</span><span class="tot">Closing</span><span class="num tot">500.00</span></div></div>
+  <div class="rec"><div class="n">Liabilities:Visa <span class="c">USD</span></div>
+   <div class="grid"><span>Opening</span><span class="num">−412.50</span><span>Increases</span><span class="num">412.50</span><span>Decreases</span><span class="num">688.04</span><span class="tot">Closing</span><span class="num tot">−688.04</span></div></div>
+  <div class="note"><span>ⓘ</span><span>Starts from these opening balances and checks these closing balances.</span></div>
+  <div class="primary" style="margin-top:12px">Save to Files…</div>
+ </div></div></div></div>
+</div></body></html>

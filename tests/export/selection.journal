@@ -1,0 +1,67 @@
+; Export fixture: selections and reconciliation (specs/002-export).
+; Assets:Bank:Checking: 1000.00 + 2500.00 - 500.00 = 3000.00 USD on 2025-12-31;
+; 3000.00 - 80.25 + 2600.00 = 5519.75 USD on 2026-12-31.
+; Assets:Bank:Savings: 500.00 on 2025-12-31; 501.25 on 2026-12-31.
+; Assets:Bank:Euro: 200.00 EUR on 2025-12-31; 50.00 EUR on 2026-12-31.
+; Liabilities:Card: -80.25 on 2025-12-31; -42.10 on 2026-12-31.
+
+commodity 1.00 USD
+commodity 1.00 EUR
+
+account Assets:Bank
+account Assets:Bank:Checking
+account Assets:Bank:Euro
+account Assets:Bank:Savings
+account Equity:Opening Balances
+account Expenses:Food
+account Expenses:Travel
+account Income:Interest
+account Income:Salary
+account Liabilities:Card
+
+P 2025-06-01 EUR 1.05 USD
+P 2025-12-15 EUR 1.07 USD
+P 2026-03-01 EUR 1.09 USD
+P 2027-01-02 EUR 1.11 USD
+
+2025-01-01 Opening balances
+    Assets:Bank:Checking                    1000.00 USD
+    Assets:Bank:Euro                         200.00 EUR
+    Equity:Opening Balances               -1000.00 USD
+    Equity:Opening Balances                -200.00 EUR
+
+2025-06-15 * Salary
+    Income:Salary                          -2500.00 USD
+    Assets:Bank:Checking
+
+2025-07-01 Transfer to savings
+    Assets:Bank:Savings                      500.00 USD
+    Assets:Bank:Checking
+
+2025-11-20 Groceries on the card
+    Expenses:Food                             80.25 USD
+    Liabilities:Card
+
+2026-01-01 * Card payment
+    Liabilities:Card                          80.25 USD = 0.00 USD
+    Assets:Bank:Checking                     -80.25 USD = 2919.75 USD
+
+2026-03-10 Trip to Lisbon  ; trip:lisbon
+    Expenses:Travel                          150.00 EUR
+    Assets:Bank:Euro
+
+2026-06-15 * Salary
+    Income:Salary                          -2600.00 USD
+    Assets:Bank:Checking
+
+2026-09-05 Groceries on the card
+    Expenses:Food                             42.10 USD
+    Liabilities:Card
+
+2026-12-31 Interest
+    Assets:Bank:Savings                        1.25 USD
+    Income:Interest
+
+2027-01-03 Groceries
+    Expenses:Food                             12.00 USD
+    Assets:Bank:Checking

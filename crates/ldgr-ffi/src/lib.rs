@@ -29,6 +29,7 @@ use ldgr_core::storage::account_tree;
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
 use ldgr_core::storage::commodities;
 use ldgr_core::storage::error::StorageError;
+use ldgr_core::storage::ledger_export;
 use ldgr_core::storage::opening_balances;
 use ldgr_core::storage::prices;
 use ldgr_core::storage::register;
@@ -432,6 +433,58 @@ pub struct FfiNetWorthSeries {
     pub points: Vec<FfiNetWorthPoint>,
 }
 
+// ── Export FFI Types ───────────────────────────────────────────────────────────
+
+pub struct FfiExportAccount {
+    pub account_id: String,
+    pub include_subaccounts: bool,
+}
+
+pub struct FfiExportRequest {
+    pub format: String,
+    pub begin_date: Option<String>,
+    pub end_date: Option<String>,
+    pub accounts: Vec<FfiExportAccount>,
+    pub export_date: String,
+}
+
+pub struct FfiReconciliationLine {
+    pub account_id: String,
+    pub account_name: String,
+    pub commodity: Option<String>,
+    pub opening: String,
+    pub increases: String,
+    pub decreases: String,
+    pub closing: String,
+}
+
+pub struct FfiExportProblem {
+    pub kind: String,
+    pub transaction_id: Option<String>,
+    pub date: Option<String>,
+    pub description: Option<String>,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub commodity: Option<String>,
+}
+
+pub struct FfiExportNotice {
+    pub kind: String,
+    pub count: u32,
+}
+
+pub struct FfiExport {
+    pub content: Option<Vec<u8>>,
+    pub problems: Vec<FfiExportProblem>,
+    pub notices: Vec<FfiExportNotice>,
+    pub reconciliation: Vec<FfiReconciliationLine>,
+    pub transactions: u32,
+    pub postings: u32,
+    pub first_date: Option<String>,
+    pub last_date: Option<String>,
+    pub counterpart: Option<String>,
+}
+
 macro_rules! redacted_ffi_debug {
     ($($t:ty),*) => {$(
         impl std::fmt::Debug for $t {
@@ -449,7 +502,11 @@ redacted_ffi_debug!(
     FfiBalanceSheet,
     FfiIncomeStatement,
     FfiNetWorthPoint,
-    FfiNetWorthSeries
+    FfiNetWorthSeries,
+    FfiExportRequest,
+    FfiReconciliationLine,
+    FfiExportProblem,
+    FfiExport
 );
 
 // ── Sync FFI Types ─────────────────────────────────────────────────────────────
@@ -1033,6 +1090,8 @@ pub struct LdgrVault {
     /// Bumped by cancel and lock so a `begin` still deriving keys can't store
     /// its attempt afterwards.
     creation_epoch: std::sync::atomic::AtomicU64,
+    /// Bumped by `cancel_export`; a running export that sees it change stops.
+    export_epoch: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     hooks: Mutex<std::collections::HashMap<&'static str, TestHook>>,
 }
@@ -1065,6 +1124,7 @@ impl LdgrVault {
                 pending: Mutex::new(None),
                 next_attempt: std::sync::atomic::AtomicU64::new(1),
                 creation_epoch: std::sync::atomic::AtomicU64::new(0),
+                export_epoch: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(test)]
                 hooks: Mutex::new(std::collections::HashMap::new()),
             })
@@ -2508,6 +2568,96 @@ impl LdgrVault {
             s.check()?;
             Ok(date)
         })
+    }
+
+    /// Build a plaintext export (R-13) from one snapshot of the ledger: the
+    /// file's bytes, or the problems that stop it, with the reconciliation of a
+    /// selection. Writes nothing; the app saves the bytes.
+    pub fn export_ledger(&self, request: FfiExportRequest) -> Result<FfiExport, LdgrError> {
+        use std::sync::atomic::Ordering;
+        self.with_store(|s| {
+            let epoch = self.export_epoch.load(Ordering::SeqCst);
+            let req = ledger_export::ExportRequest {
+                format: ledger_export::ExportFormat::parse(&request.format)?,
+                begin_date: request.begin_date,
+                end_date: request.end_date,
+                accounts: request
+                    .accounts
+                    .into_iter()
+                    .map(|a| ledger_export::ExportAccount {
+                        account_id: a.account_id,
+                        include_subaccounts: a.include_subaccounts,
+                    })
+                    .collect(),
+                export_date: request.export_date,
+            };
+            self.hook("export_started");
+            let stopped =
+                || s.check().is_err() || self.export_epoch.load(Ordering::SeqCst) != epoch;
+            let result = ledger_export::export_ledger(s.conn, &req, &stopped);
+            if self.export_epoch.load(Ordering::SeqCst) != epoch {
+                return Err(LdgrError::Cancelled);
+            }
+            let r = result?;
+            let out = FfiExport {
+                content: r.content,
+                problems: r
+                    .problems
+                    .into_iter()
+                    .map(|p| FfiExportProblem {
+                        kind: p.kind.as_str().into(),
+                        transaction_id: p.transaction_id,
+                        date: p.date,
+                        description: p.description,
+                        account_id: p.account_id,
+                        account_name: p.account_name,
+                        commodity: p.commodity,
+                    })
+                    .collect(),
+                notices: r
+                    .notices
+                    .into_iter()
+                    .map(|n| FfiExportNotice {
+                        kind: n.kind.as_str().into(),
+                        count: n.count,
+                    })
+                    .collect(),
+                reconciliation: r
+                    .reconciliation
+                    .into_iter()
+                    .map(|l| FfiReconciliationLine {
+                        account_id: l.account_id,
+                        account_name: l.account_name,
+                        commodity: l.commodity,
+                        opening: l.opening.to_string(),
+                        increases: l.increases.to_string(),
+                        decreases: l.decreases.to_string(),
+                        closing: l.closing.to_string(),
+                    })
+                    .collect(),
+                transactions: r.transactions,
+                postings: r.postings,
+                first_date: r.first_date,
+                last_date: r.last_date,
+                counterpart: r.counterpart,
+            };
+            self.hook("export_mapped");
+            // Nothing is returned once a lock or a cancel was requested.
+            s.check()?;
+            if self.export_epoch.load(Ordering::SeqCst) != epoch {
+                return Err(LdgrError::Cancelled);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Cancel a running [`Self::export_ledger`] without waiting; it returns
+    /// `Cancelled`. A no-op when no export is running.
+    pub fn cancel_export(&self) {
+        let _ = catch_ldgr_panic(|| {
+            self.export_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
     }
 
     // ── Sync Methods ───────────────────────────────────────────────────────────
@@ -5124,6 +5274,304 @@ mod tests {
             "all transactions: {:?} ({} transactions)",
             start.elapsed(),
             all.len()
+        );
+    }
+
+    // ── Export (spec 002) ──────────────────────────────────────────────────────
+
+    const EXPORT_JOURNAL: &str = include_str!("../../../tests/export/selection.journal");
+
+    fn export_request(format: &str) -> FfiExportRequest {
+        FfiExportRequest {
+            format: format.into(),
+            begin_date: None,
+            end_date: None,
+            accounts: Vec::new(),
+            export_date: "2026-12-22".into(),
+        }
+    }
+
+    fn export_vault() -> (tempfile::TempDir, Arc<LdgrVault>) {
+        let (dir, vault) = unlocked_vault();
+        vault.import_journal(EXPORT_JOURNAL.into()).unwrap();
+        (dir, vault)
+    }
+
+    fn account_named(vault: &LdgrVault, name: &str) -> String {
+        vault
+            .list_accounts(true)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == name)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn export_whole_journal_crosses_the_ffi() {
+        let (_dir, vault) = export_vault();
+        let out = vault.export_ledger(export_request("journal")).unwrap();
+        let text = String::from_utf8(out.content.unwrap()).unwrap();
+        assert!(text.starts_with("; Exported from ldgr"));
+        assert!(text.contains("2026-01-01 * Card payment"));
+        assert_eq!((out.transactions, out.postings), (10, 22));
+        assert_eq!(out.first_date.as_deref(), Some("2025-01-01"));
+        assert_eq!(out.last_date.as_deref(), Some("2027-01-03"));
+        assert!(out.problems.is_empty() && out.notices.is_empty());
+        assert!(out.reconciliation.is_empty() && out.counterpart.is_none());
+        // It imports into a new vault.
+        let (_other, fresh) = unlocked_vault();
+        assert_eq!(
+            fresh.import_journal(text).unwrap().transactions_imported,
+            10
+        );
+    }
+
+    #[test]
+    fn export_csv_crosses_the_ffi() {
+        let (_dir, vault) = export_vault();
+        let out = vault.export_ledger(export_request("csv")).unwrap();
+        let bytes = out.content.unwrap();
+        assert!(bytes.starts_with(b"\xef\xbb\xbftype,transaction_id,"));
+        assert_eq!(
+            String::from_utf8(bytes).unwrap().matches("\r\n").count(),
+            23
+        );
+    }
+
+    #[test]
+    fn export_selection_crosses_the_ffi() {
+        let (_dir, vault) = export_vault();
+        let bank = account_named(&vault, "Assets:Bank");
+        let out = vault
+            .export_ledger(FfiExportRequest {
+                begin_date: Some("2026-01-01".into()),
+                end_date: Some("2026-12-31".into()),
+                accounts: vec![FfiExportAccount {
+                    account_id: bank,
+                    include_subaccounts: true,
+                }],
+                ..export_request("journal")
+            })
+            .unwrap();
+        let checking = out
+            .reconciliation
+            .iter()
+            .find(|l| l.account_name == "Assets:Bank:Checking")
+            .unwrap();
+        assert_eq!(
+            (
+                checking.commodity.as_deref(),
+                checking.opening.as_str(),
+                checking.increases.as_str(),
+                checking.decreases.as_str(),
+                checking.closing.as_str()
+            ),
+            (Some("USD"), "3000.00", "2600.00", "80.25", "5519.75")
+        );
+        assert_eq!(out.counterpart.as_deref(), Some("Equity:Opening Balances"));
+        assert_eq!(out.notices.len(), 1);
+        assert_eq!(out.notices[0].kind, "assertion-outside-selection");
+        assert_eq!(out.notices[0].count, 1);
+    }
+
+    #[test]
+    fn export_problems_have_no_content() {
+        let (_dir, vault) = export_vault();
+        let food = account_named(&vault, "Expenses:Food");
+        let checking = account_named(&vault, "Assets:Bank:Checking");
+        let id = vault
+            .add_transaction(
+                "2026-12-28".into(),
+                "ACME; REF 4471".into(),
+                "unmarked".into(),
+                vec![posting(&food, "1.00"), posting(&checking, "-1.00")],
+                super::FfiTransactionNotes {
+                    note: None,
+                    tags: Vec::new(),
+                },
+            )
+            .unwrap();
+        let out = vault.export_ledger(export_request("journal")).unwrap();
+        assert!(out.content.is_none());
+        assert_eq!(out.problems.len(), 1);
+        let p = &out.problems[0];
+        assert_eq!(p.kind, "description");
+        assert_eq!(p.transaction_id.as_deref(), Some(id.as_str()));
+        assert_eq!(p.description.as_deref(), Some("ACME; REF 4471"));
+        // The CSV holds it.
+        assert!(
+            vault
+                .export_ledger(export_request("csv"))
+                .unwrap()
+                .content
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn export_refuses_invalid_input() {
+        let (_dir, vault) = export_vault();
+        for request in [
+            export_request("pdf"),
+            FfiExportRequest {
+                begin_date: Some("2026-13-01".into()),
+                ..export_request("journal")
+            },
+            FfiExportRequest {
+                begin_date: Some("2026-12-31".into()),
+                end_date: Some("2026-01-01".into()),
+                ..export_request("journal")
+            },
+            FfiExportRequest {
+                accounts: vec![FfiExportAccount {
+                    account_id: "nope".into(),
+                    include_subaccounts: false,
+                }],
+                ..export_request("journal")
+            },
+        ] {
+            assert!(matches!(
+                vault.export_ledger(request),
+                Err(LdgrError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn export_errors_carry_no_ledger_text() {
+        let (_dir, vault) = export_vault();
+        let errors = [
+            vault.export_ledger(FfiExportRequest {
+                accounts: vec![FfiExportAccount {
+                    account_id: "Assets:Bank".into(),
+                    include_subaccounts: false,
+                }],
+                ..export_request("journal")
+            }),
+            vault.export_ledger(FfiExportRequest {
+                begin_date: Some("2026-12-31".into()),
+                end_date: Some("2026-01-01".into()),
+                ..export_request("journal")
+            }),
+        ];
+        for e in errors {
+            let Err(LdgrError::InvalidInput(m)) = e else {
+                panic!("expected InvalidInput")
+            };
+            for secret in ["Bank", "Card", "Salary", "USD"] {
+                assert!(!m.contains(secret), "{m}");
+            }
+        }
+    }
+
+    #[test]
+    fn export_cancelled_on_lock() {
+        let (_dir, vault) = export_vault();
+        let (reached, resume) = pause_at(&vault, "export_started");
+        let v = Arc::clone(&vault);
+        let export = std::thread::spawn(move || v.export_ledger(export_request("journal")));
+        reached.recv_timeout(WAIT).unwrap();
+        let ticket = vault.request_lock();
+        resume.send(()).unwrap();
+        assert!(matches!(export.join().unwrap(), Err(LdgrError::Cancelled)));
+        vault.finish_lock(ticket);
+    }
+
+    #[test]
+    fn cancel_export_stops_a_running_export() {
+        let (_dir, vault) = export_vault();
+        let (reached, resume) = pause_at(&vault, "export_started");
+        let v = Arc::clone(&vault);
+        let export = std::thread::spawn(move || v.export_ledger(export_request("journal")));
+        reached.recv_timeout(WAIT).unwrap();
+        vault.cancel_export();
+        resume.send(()).unwrap();
+        assert!(matches!(export.join().unwrap(), Err(LdgrError::Cancelled)));
+        // The vault stays open, and the next export runs.
+        assert!(vault.is_unlocked());
+        assert!(
+            vault
+                .export_ledger(export_request("csv"))
+                .unwrap()
+                .content
+                .is_some()
+        );
+        // A cancel with nothing running changes nothing.
+        vault.cancel_export();
+        assert!(vault.export_ledger(export_request("csv")).is_ok());
+    }
+
+    #[test]
+    fn export_after_a_lock_request_returns_nothing() {
+        let (_dir, vault) = export_vault();
+        let (reached, resume) = pause_at(&vault, "export_mapped");
+        let v = Arc::clone(&vault);
+        let export = std::thread::spawn(move || v.export_ledger(export_request("journal")));
+        reached.recv_timeout(WAIT).unwrap();
+        let ticket = vault.request_lock();
+        resume.send(()).unwrap();
+        assert!(matches!(export.join().unwrap(), Err(LdgrError::Cancelled)));
+        vault.finish_lock(ticket);
+    }
+
+    /// N-09 export baseline (run with `--release --ignored --nocapture`):
+    /// 50,000 transactions, 150,000 postings, as a journal, as CSV, and one
+    /// account over one year.
+    #[test]
+    #[ignore = "performance measurement"]
+    fn export_performance_baseline() {
+        use std::fmt::Write as _;
+        let (_dir, vault) = unlocked_vault();
+        let mut journal = String::new();
+        for year in 2016..2026 {
+            for month in 1..=12 {
+                let _ = writeln!(journal, "P {year}-{month:02}-01 EUR 1.{month:02} USD");
+            }
+        }
+        journal.push('\n');
+        for i in 0..50_000u32 {
+            let day = 1 + i % 28;
+            let month = 1 + (i / 28) % 12;
+            let year = 2016 + i / 5000;
+            let (account, commodity) = match i % 2 {
+                0 => ("Assets:Checking", "USD"),
+                _ => ("Assets:Euro", "EUR"),
+            };
+            let _ = write!(
+                journal,
+                "{year}-{month:02}-{day:02} * Payee {i}  ; note {i}, trip:t{}\n    Expenses:Food  {}.{:02} {commodity}\n    Expenses:Misc  1 {commodity}\n    {account}\n\n",
+                i % 7,
+                i % 200,
+                i % 100
+            );
+        }
+        vault.import_journal(journal).unwrap();
+        let checking = account_named(&vault, "Assets:Checking");
+        let time = |label: &str, request: FfiExportRequest| {
+            let start = std::time::Instant::now();
+            let out = vault.export_ledger(request).unwrap();
+            let size = out.content.as_ref().map_or(0, Vec::len);
+            println!(
+                "{label}: {:?} ({} transactions, {} postings, {size} bytes)",
+                start.elapsed(),
+                out.transactions,
+                out.postings
+            );
+        };
+        time("journal", export_request("journal"));
+        time("csv", export_request("csv"));
+        time(
+            "one account, one year",
+            FfiExportRequest {
+                begin_date: Some("2025-01-01".into()),
+                end_date: Some("2025-12-31".into()),
+                accounts: vec![FfiExportAccount {
+                    account_id: checking,
+                    include_subaccounts: false,
+                }],
+                ..export_request("journal")
+            },
         );
     }
 

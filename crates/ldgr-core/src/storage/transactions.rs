@@ -1168,7 +1168,7 @@ fn fetch_tags(conn: &Connection, transaction_id: &str) -> Result<Vec<Tag>, Stora
 }
 
 /// Every transaction's tags, by transaction id, in key order.
-fn fetch_all_tags(
+pub(crate) fn fetch_all_tags(
     conn: &Connection,
 ) -> Result<std::collections::HashMap<String, Vec<Tag>>, StorageError> {
     let mut stmt = conn.prepare(

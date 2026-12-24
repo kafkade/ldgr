@@ -104,6 +104,12 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | `LDGR_WINDOW_SIZE=WxH` | Mac: the window's size at launch (`LdgrUITestCase` uses 1024×674, the hosted runners' screen). |
 | `LDGR_IMPORT_FIXTURE=csv` | Bank statement import opens `UITestHooks.importStatementCSV` instead of the system file picker. |
 | `LDGR_IMPORT_FIXTURE=journal\|journal-bad` | Journal import opens a valid or invalid `UITestHooks` journal instead of the system file picker. |
+| `LDGR_FIXTURE=export-problem` | The demo journal plus a transaction whose description contains `;`, which an exported journal can't hold. |
+| `LDGR_EXPORT_DIR=<name>` | Export's Save skips the system picker or save panel: the iPhone stages the file and copies it to `<name>` in the app's temporary directory; the Mac writes it there. |
+| `LDGR_EXPORT_FAIL=1` | With `LDGR_EXPORT_DIR`, that write fails (a file stands where the folder should be). |
+| `LDGR_EXPORT_HOLD=1` | iPhone: Save stages the file and stops before the picker (the forced-quit cleanup test). |
+| `LDGR_EXPORT_SLOW=1` | Preparing an export waits 5 s first, so a test can cancel it. |
+| `LDGR_EXPORT_DEBUG=1` | Shows `export.debug.staging`: files in the export staging folder, and bytes and names saved under `LDGR_EXPORT_DIR`; no ledger data. |
 
 `LdgrUITestCase.makeApp` sets both, turns device unlock off and pins auto-lock so a run
 never depends on earlier ones. Its helpers hide the platform differences (tap or click, tab
@@ -117,12 +123,17 @@ Covered so far: vault creation with the recovery key typed back, relaunch and pa
 unlock (J1), the demo ledger's account balances and a register (J2, J4), and adding a
 transaction From → To, a note and tag, the Mac inspector's unsaved-change prompt and a
 confirmed delete (J3), and importing a checking statement over the demo ledger with a
-possible duplicate decided, then finding nothing new on a second import (J5). Biometrics,
+possible duplicate decided, then finding nothing new on a second import (J5), and the
+plaintext export (J12, `ExportUITests`): the warning every time, journal and CSV saved,
+problems that stop a journal, a selection's reconciliation, and an empty staging folder
+after cancel, lock, a failed write and a forced quit, plus an accessibility audit of each
+step. Biometrics,
 Keychain custody and CloudKit need provisioned builds (#385) and stay out of these tests.
 
 #### Screenshots for design review
 
-`ScreenshotsUITests` captures the transaction screens in light, dark and large text
+`ScreenshotsUITests` captures the transaction, unlock, import, report and export screens in
+light, dark and large text
 (Dynamic Type applies on iOS only) as test attachments. It is skipped unless asked for:
 
 ```sh
