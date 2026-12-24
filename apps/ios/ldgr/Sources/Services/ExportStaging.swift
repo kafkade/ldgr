@@ -9,7 +9,9 @@ import Foundation
 /// readable only while the device is unlocked — and deleted as soon as the
 /// picker finishes. ``purge()`` empties the folder at launch, on lock and
 /// when an export ends, so a forced quit is cleaned up at the next launch.
-/// The Mac writes straight to the file the owner chose and stages nothing.
+/// The Mac writes straight to the file the owner chose and stages nothing:
+/// ``stage(_:named:)`` exists on iPhone only, and ``purge()`` is a no-op there
+/// unless an older build left a folder behind.
 enum ExportStaging {
     enum StagingError: LocalizedError {
         case unwritable
@@ -24,6 +26,7 @@ enum ExportStaging {
         return caches.appendingPathComponent("ExportStaging", isDirectory: true)
     }
 
+    #if os(iOS)
     /// Write `data` as `name` in the staging folder, protected and excluded
     /// from backups. Any earlier staged file is removed first.
     static func stage(_ data: Data, named name: String) throws -> URL {
@@ -33,11 +36,7 @@ enum ExportStaging {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try excludeFromBackup(&dir)
             var file = dir.appendingPathComponent(name, isDirectory: false)
-            #if os(iOS)
             try data.write(to: file, options: [.completeFileProtection, .withoutOverwriting])
-            #else
-            try data.write(to: file, options: [.withoutOverwriting])
-            #endif
             try excludeFromBackup(&file)
             return file
         } catch {
@@ -45,6 +44,7 @@ enum ExportStaging {
             throw StagingError.unwritable
         }
     }
+    #endif
 
     /// Remove every staged file. Nothing else is touched.
     static func purge() {
@@ -56,9 +56,11 @@ enum ExportStaging {
         (try? FileManager.default.contentsOfDirectory(atPath: folder.path).count) ?? 0
     }
 
+    #if os(iOS)
     private static func excludeFromBackup(_ url: inout URL) throws {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
     }
+    #endif
 }

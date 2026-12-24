@@ -3,11 +3,22 @@ import LdgrSwift
 @testable import ldgr
 
 /// The export's staging folder (spec 002 FR-009, FR-010; data-model
-/// "Staging folder").
+/// "Staging folder (iPhone)"). The Mac writes to the chosen file and stages
+/// nothing; there `purge()` only removes what an older build left.
 final class ExportStagingTests: XCTestCase {
     override func tearDown() {
         ExportStaging.purge()
     }
+
+    #if os(macOS)
+    func testPurgeRemovesALeftoverFolder() throws {
+        try FileManager.default.createDirectory(at: ExportStaging.folder, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: ExportStaging.folder.appendingPathComponent("a.csv"))
+        XCTAssertEqual(ExportStaging.stagedCount(), 1)
+        ExportStaging.purge()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ExportStaging.folder.path))
+    }
+    #else
 
     func testStagedFileIsProtectedAndExcludedFromBackup() throws {
         let url = try ExportStaging.stage(Data("journal".utf8), named: "Demo 2026-12-22.journal")
@@ -40,6 +51,7 @@ final class ExportStagingTests: XCTestCase {
         XCTAssertEqual(ExportStaging.stagedCount(), 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ExportStaging.folder.path))
     }
+    #endif
 }
 
 /// The export flow's options and wording (spec 002 FR-003, FR-017, FR-018).
