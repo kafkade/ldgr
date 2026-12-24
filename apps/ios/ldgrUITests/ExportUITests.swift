@@ -68,8 +68,11 @@ final class ExportUITests: LdgrUITestCase {
         try prepare()
         try waitFor(element("export.review.summary"), toShow: "1 problem stops the export")
         // Each problem row reads as one element: the entry, then the reason.
+        // Read, not clicked: wait for it to exist rather than scroll until
+        // it's hittable. On a 1024×768 runner the row sits below the sheet's
+        // fold, and each futile scroll took a full accessibility snapshot.
         let problem = element("export.problem.0")
-        try reveal(problem)
+        try waitFor(problem)
         XCTAssertTrue(shown(problem).contains("ACME; REF 4471"), shown(problem))
         XCTAssertTrue(shown(problem).contains("The description contains a semicolon (;)."), shown(problem))
         XCTAssertFalse(button("export.save").exists, "a journal with problems can't be saved")
@@ -119,8 +122,9 @@ final class ExportUITests: LdgrUITestCase {
         try reveal(bank)
         open(bank)
         try prepare()
+        // Read, not clicked (see testProblemsBlockSaving).
         let line = element("export.line.Assets:Bank:Checking.USD")
-        try reveal(line)
+        try waitFor(line)
         let spoken = shown(line)
         // Checking in the demo ledger: 3358.15 + 3412.00 in, 1950.00 out.
         XCTAssertTrue(spoken.contains("opening 0"), spoken)
