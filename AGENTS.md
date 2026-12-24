@@ -311,6 +311,8 @@ Hosted macOS runners are capacity-constrained: a job never picked up by a runner
 also runs the macOS Rust tests) and `Apple (iOS)`, as in kafkade/toku; don't add more. Each uploads
 its `.xcresult` when it fails. `.github/workflows/ci-retry.yml` (not a required check) reruns the failed jobs of the latest
 CI run for a branch, up to twice, only when a job was cancelled because no runner acquired it.
+During a longer shortage both Apple jobs can run on the maintainer's Mac (repository variable
+`MACOS_RUNNER`; never for forks): see [`docs/ci-self-hosted-mac.md`](docs/ci-self-hosted-mac.md).
 
 ## PR Title Format
 
