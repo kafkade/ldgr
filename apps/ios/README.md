@@ -79,6 +79,8 @@ the signed app's container.
 
 CI builds Mac, iOS Simulator and unsigned iOS-device apps, checks their SQLCipher
 linkage and dormant containment, and runs package, app and UI tests on both platforms.
+Pull requests run only some of the UI tests: see
+[`docs/ci-ui-tests.md`](../../docs/ci-ui-tests.md).
 CI's iOS tests are unsigned and its Mac tests ad-hoc signed with the sandbox-only
 entitlements; neither tests Keychain, biometrics or CloudKit access. Those require
 provisioned builds (#358/#385); entitlement configuration alone does not enable sync or
