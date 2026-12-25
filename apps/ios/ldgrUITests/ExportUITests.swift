@@ -162,6 +162,14 @@ final class ExportUITests: LdgrUITestCase {
                         ignored.append(text + " (under the navigation bar's edge effect)")
                         return true
                     }
+                    // The bar's own buttons are system Liquid Glass capsules: the
+                    // iOS 27 audit reports dark-on-light "Cancel" and "Prepare" as
+                    // failing contrast (26.5 doesn't). Their colors aren't the app's.
+                    if issue.auditType == .contrast, let found = issue.element,
+                       found.elementType == .button, found.frame.intersects(bar) {
+                        ignored.append(text + " (a system button on the navigation bar)")
+                        return true
+                    }
                     // Every export text uses a text style; the large-text
                     // screenshots (`ScreenshotsUITests`) check the layout.
                     let review = issue.auditType == .textClipped || issue.auditType == .elementDetection

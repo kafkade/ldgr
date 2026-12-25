@@ -213,8 +213,10 @@ class LdgrUITestCase: XCTestCase {
             return
         }
         // A secure field's value is one bullet per character: retype once if
-        // keys were dropped, and fail with the count if they still are.
-        if typedCount(field) != text.count {
+        // keys were dropped, and fail with the count if they still are. On
+        // iOS 27 the bullets lag the typing, so wait for them before judging:
+        // an early read saw 9 of 35 and the retype left 61.
+        if !poll(timeout: 3, { self.typedCount(field) == text.count }) {
             try focusForTyping(field, file: file, line: line)
             let count = typedCount(field)
             if count > 0 {
@@ -223,9 +225,8 @@ class LdgrUITestCase: XCTestCase {
             }
             field.typeText(text)
         }
-        let typed = typedCount(field)
-        if typed != text.count {
-            throw failure("Typed \(text.count) characters into \(identifier), it has \(typed)",
+        if !poll(timeout: 3, { self.typedCount(field) == text.count }) {
+            throw failure("Typed \(text.count) characters into \(identifier), it has \(typedCount(field))",
                           file: file, line: line)
         }
     }

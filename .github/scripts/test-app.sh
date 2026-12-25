@@ -45,6 +45,11 @@ case "$UI_TESTS" in
 esac
 
 echo "UI tests: $UI_TESTS"
+# The job checked this when it started, but building takes minutes, in which another project's
+# tests can start (Dec 24, 2026: two overlapping runs lost testmanagerd in the same second).
+if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
+  "$(dirname "${BASH_SOURCE[0]}")/wait-for-xcodebuild.sh"
+fi
 xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
   -derivedDataPath "$out" -resultBundlePath "$out.xcresult" \
   ${select[@]+"${select[@]}"} "$@" | tee "$out.log"
