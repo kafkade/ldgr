@@ -204,6 +204,8 @@ final class ReportsUITests: LdgrUITestCase {
                 if review {
                     ignored.append(text + " (for the VoiceOver pass)")
                 } else {
+                    // For .github/scripts/run-audits.py.
+                    print("AUDIT FINDING: \(text.replacingOccurrences(of: "\n", with: " "))")
                     issues.append(text)
                 }
                 return true

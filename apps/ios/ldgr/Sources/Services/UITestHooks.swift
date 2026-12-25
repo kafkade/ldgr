@@ -31,6 +31,19 @@ import SwiftUI
 /// - `LDGR_IMPORT_FIXTURE=csv`: "Import Statement…" opens `importStatementCSV`
 ///   instead of the system file picker; `journal` and `journal-bad` make
 ///   "Import hledger Journal…" open `importJournal` or `importJournalBad`.
+/// - `LDGR_FIXTURE=export-problem`: the demo ledger plus one transaction
+///   whose description contains `;`, which a journal can't hold.
+/// - `LDGR_EXPORT_DIR`: a bare folder name. Export's Save skips the system
+///   picker or save panel: the iPhone stages the file and copies it to that
+///   folder in the app's temporary directory, the Mac writes it there.
+/// - `LDGR_EXPORT_FAIL=1`: with `LDGR_EXPORT_DIR`, that write fails.
+/// - `LDGR_EXPORT_HOLD=1` (iPhone): Save stages the file and stops, without
+///   presenting the picker (the forced-quit cleanup test).
+/// - `LDGR_EXPORT_SLOW=1`: preparing an export waits 5 s first, so a test
+///   can cancel it.
+/// - `LDGR_EXPORT_DEBUG=1`: a 1 pt `export.debug.staging` element at the
+///   window's root reads `staged:<files in the staging folder>
+///   saved:<bytes saved under LDGR_EXPORT_DIR> names:<their names>`.
 enum UITestHooks {
     static let dataDirectoryKey = "LDGR_DATA_DIR"
     static let fixtureKey = "LDGR_FIXTURE"
@@ -55,6 +68,69 @@ enum UITestHooks {
             }
         }
         #endif
+    }
+
+    // MARK: Export (spec 002)
+
+    /// Where Save writes instead of the system UI (`LDGR_EXPORT_DIR`).
+    static var exportDirectory: URL? {
+        guard let name = environment["LDGR_EXPORT_DIR"] else { return nil }
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
+            preconditionFailure("LDGR_EXPORT_DIR must be a bare folder name, not \(name)")
+        }
+        return FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    }
+
+    static var holdsExport: Bool { environment["LDGR_EXPORT_HOLD"] == "1" }
+    static var slowsExport: Bool { environment["LDGR_EXPORT_SLOW"] == "1" }
+    static var exposesExportDebug: Bool { environment["LDGR_EXPORT_DEBUG"] == "1" }
+    private static var exportFails: Bool { environment["LDGR_EXPORT_FAIL"] == "1" }
+
+    /// Save as the real path would, into `directory`: the iPhone stages the
+    /// file first and always removes the staged copy. `nil` on success, else
+    /// the message shown.
+    static func saveExport(_ data: Data, named name: String, in directory: URL) -> String? {
+        let fm = FileManager.default
+        #if os(iOS)
+        let staged: URL
+        do { staged = try ExportStaging.stage(data, named: name) } catch { return error.localizedDescription }
+        defer { ExportStaging.purge() }
+        #endif
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            var target = directory
+            if exportFails {
+                // A file where a folder is expected: the write really fails.
+                target = directory.appendingPathComponent("blocked")
+                fm.createFile(atPath: target.path, contents: Data())
+            }
+            let destination = target.appendingPathComponent(name)
+            try? fm.removeItem(at: destination)
+            #if os(iOS)
+            try fm.copyItem(at: staged, to: destination)
+            return nil
+            #else
+            return MacExportWriter.write(data, to: destination)
+            #endif
+        } catch {
+            return "The file couldn't be saved: \(error.localizedDescription)"
+        }
+    }
+
+    /// Total bytes and names of the files saved under `LDGR_EXPORT_DIR`.
+    static func savedExports() -> (bytes: Int, names: [String]) {
+        guard let dir = exportDirectory,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return (0, []) }
+        var bytes = 0
+        var saved: [String] = []
+        for name in names.sorted() where name != "blocked" {
+            let values = try? dir.appendingPathComponent(name)
+                .resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values?.isRegularFile == true else { continue }
+            bytes += values?.fileSize ?? 0
+            saved.append(name)
+        }
+        return (bytes, saved)
     }
 
     /// Whether Reports exposes its load timings (`LDGR_PERF=1`).
@@ -162,6 +238,7 @@ enum UITestHooks {
         case "reports": (journal, transactions) = (demoJournal + reportsJournal, 8)
         case "flags": (journal, transactions) = (demoJournal + flagsJournal, 6)
         case "n09": (journal, transactions) = (n09Journal(), 50_000)
+        case "export-problem": (journal, transactions) = (demoJournal, 4)
         default: preconditionFailure("Unknown \(fixtureKey): \(fixture)")
         }
         guard case .empty = try await client.storeState() else { return }
@@ -171,6 +248,17 @@ enum UITestHooks {
         // A partial fixture would make every later assertion misleading.
         precondition(summary.transactionsImported == transactions,
                      "\(fixtureKey)=\(fixture) imported \(summary.transactionsImported) transactions")
+        if fixture == "export-problem" {
+            let accounts = try await client.listAccounts()
+            let id = { (name: String) in accounts.first { $0.name == name }?.id ?? "" }
+            _ = try await client.addTransaction(
+                date: "2026-12-06", description: "ACME; REF 4471", status: .unmarked,
+                postings: [
+                    NewPosting(accountId: id("Expenses:Groceries"), amount: "12.00", commodity: "USD"),
+                    NewPosting(accountId: id("Assets:Bank:Checking"), amount: "-12.00", commodity: "USD"),
+                ]
+            )
+        }
         await client.closeAndWait()
     }
 
@@ -295,5 +383,22 @@ enum UITestHooks {
             Liabilities:Visa
 
         """
+}
+/// For `ExportUITests` (`LDGR_EXPORT_DEBUG=1`): files in the export staging
+/// folder and bytes saved under `LDGR_EXPORT_DIR`, refreshed twice a second.
+/// No ledger data.
+struct ExportDebugMarker: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let saved = UITestHooks.savedExports()
+            Text(verbatim: "staged:\(ExportStaging.stagedCount()) saved:\(saved.bytes) names:\(saved.names.joined(separator: "|"))")
+                .font(.system(size: 1))
+                .foregroundStyle(.clear)
+                .frame(width: 1, height: 1)
+                .accessibilityIdentifier("export.debug.staging")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
 }
 #endif

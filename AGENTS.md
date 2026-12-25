@@ -307,7 +307,9 @@ that is skipped fails `CI`. The Apple jobs apply to pull requests, the nightly r
 not to pushes to `main`: the branch rules require pull requests to be up to date, so a merge has
 been tested already. A pull request runs the key UI journeys and the UI test classes it edits; the
 whole suite runs nightly, with the label `full-ui`, or by hand, and must have passed on the
-release commit: see [`docs/ci-ui-tests.md`](docs/ci-ui-tests.md). A new UI test file must be named
+release commit: see [`docs/ci-ui-tests.md`](docs/ci-ui-tests.md). Apple's accessibility audits never
+run on a pull request without that label, and never block one, because their verdicts vary from run
+to run; at night their findings open an issue of their own. A new UI test file must be named
 after its class (`ThingUITests.swift`), because CI selects it by that name. Dormant jobs are named `Dormant: …` and are not in its `needs`.
 Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
 

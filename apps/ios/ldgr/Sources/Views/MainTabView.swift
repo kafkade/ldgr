@@ -12,6 +12,8 @@ struct MainTabView: View {
     @State private var syncManager = SyncManager()
     @State private var selectedTab: Tab = .reports
     @State private var showSettings = false
+    @State private var exporting = false
+    @State private var exportAfterSettings = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -39,9 +41,20 @@ struct MainTabView: View {
             }
         }
         .environment(\.displayPrecisions, store.displayPrecisions)
-        .sheet(isPresented: $showSettings) {
-            SettingsView(appState: appState, client: client, store: store, syncManager: syncManager)
+        // Export is presented from here once Settings has closed
+        // (`contracts/export-ui.md`), not stacked on the Settings sheet.
+        .sheet(isPresented: $showSettings, onDismiss: {
+            if exportAfterSettings {
+                exportAfterSettings = false
+                exporting = true
+            }
+        }) {
+            SettingsView(
+                appState: appState, client: client, store: store, syncManager: syncManager,
+                startExport: { exportAfterSettings = true }
+            )
         }
+        .exportFlow(isPresented: $exporting, client: client, store: store)
         .task {
             await store.reload(client: client)
             await syncManager.configure(client: client)
@@ -145,5 +158,7 @@ struct MainTabView: View {
         } label: {
             Image(systemName: "gearshape")
         }
+        .accessibilityLabel("Settings")
+        .accessibilityIdentifier("toolbar.settings")
     }
 }

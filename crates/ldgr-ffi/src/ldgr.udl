@@ -271,6 +271,57 @@ dictionary FfiNetWorthSeries {
     sequence<FfiNetWorthPoint> points;
 };
 
+// Plaintext export (R-13; specs/002-export/contracts/ffi-export.md).
+dictionary FfiExportAccount {
+    string account_id;
+    boolean include_subaccounts;
+};
+
+dictionary FfiExportRequest {
+    string format;
+    string? begin_date;
+    string? end_date;
+    sequence<FfiExportAccount> accounts;
+    string export_date;
+};
+
+dictionary FfiReconciliationLine {
+    string account_id;
+    string account_name;
+    string? commodity;
+    string opening;
+    string increases;
+    string decreases;
+    string closing;
+};
+
+dictionary FfiExportProblem {
+    string kind;
+    string? transaction_id;
+    string? date;
+    string? description;
+    string? account_id;
+    string? account_name;
+    string? commodity;
+};
+
+dictionary FfiExportNotice {
+    string kind;
+    u32 count;
+};
+
+dictionary FfiExport {
+    bytes? content;
+    sequence<FfiExportProblem> problems;
+    sequence<FfiExportNotice> notices;
+    sequence<FfiReconciliationLine> reconciliation;
+    u32 transactions;
+    u32 postings;
+    string? first_date;
+    string? last_date;
+    string? counterpart;
+};
+
 dictionary FfiSyncEvent {
     string id;
     string device_id;
@@ -648,6 +699,14 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     string? first_transaction_date();
+
+    /// Build a plaintext export from one snapshot of the ledger (R-13). Never
+    /// writes a file.
+    [Throws=LdgrError]
+    FfiExport export_ledger(FfiExportRequest request);
+
+    /// Cancel a running export_ledger without waiting; no-op otherwise.
+    void cancel_export();
 
     [Throws=LdgrError]
     FfiSyncStatus sync_status();

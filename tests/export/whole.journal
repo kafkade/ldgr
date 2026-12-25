@@ -1,0 +1,65 @@
+; Export fixture: whole-ledger round trip (specs/002-export).
+; Checking: 5000.00 + 3200.00 - 1950.00 - 62.18 - 45.50 = 6142.32 USD.
+
+commodity 1.00 USD
+commodity 1.00 EUR
+commodity 1 FUND
+commodity $1.00
+
+account Assets:Bank:Checking
+account Assets:Bank:Euro
+account Assets:Cash
+account Assets:Investments:Index Fund
+account Assets:Old Savings
+account Equity:Opening Balances
+account Expenses:Food
+account Expenses:Housing
+account Expenses:Misc
+account Income:Salary
+account Liabilities:Visa
+
+P 2026-11-01 EUR 1.08 USD
+P 2026-12-01 EUR 1.10 USD
+P 2026-12-01 FUND 105.25 USD
+
+2026-11-01 * Opening balances
+    Assets:Bank:Checking                    5000.00 USD
+    Assets:Bank:Euro                         500.00 EUR
+    Assets:Investments:Index Fund                42 FUND
+    Assets:Cash                              $20.00
+    Equity:Opening Balances               -5000.00 USD
+    Equity:Opening Balances                -500.00 EUR
+    Equity:Opening Balances                    -42 FUND
+    Equity:Opening Balances                 $-20.00
+
+2026-11-15 * (FITID-20261115-1) Employer payroll  ; November salary, kind:payroll
+    Income:Salary                          -3200.00 USD
+    Assets:Bank:Checking
+
+2026-12-03 ! (FITID-20261203-1) RENT PAYMENT
+    Expenses:Housing                        1950.00 USD
+    Assets:Bank:Checking
+
+2026-12-07 Whole Foods Market  ; trip:lisbon
+    Expenses:Food                             62.18 USD
+    Assets:Bank:Checking                     -62.18 USD = 6187.82 USD
+
+2026-12-10 Corner Cafe on the card
+    Expenses:Food                             45.50 USD
+    Liabilities:Visa
+
+2026-12-20 * Card payment  ; paid in full
+    Liabilities:Visa                          45.50 USD
+    Assets:Bank:Checking  = 6142.32 USD
+
+2026-12-24 Christmas market
+    Expenses:Food                             20.00 EUR
+    Assets:Bank:Euro
+
+2026-12-26 Coffee
+    Expenses:Food                             $4.50
+    Assets:Cash
+
+2026-12-27 Amount without a commodity
+    Expenses:Misc                                 1
+    Assets:Cash                                  -1

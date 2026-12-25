@@ -1,8 +1,8 @@
-// Hand-written; not generated. Generated report records carry ledger data
+// Hand-written; not generated. Generated report and export records carry ledger data
 // (account names, amounts, commodities), so their descriptions and mirrors
 // omit it: `print`, `String(reflecting:)` and `dump` show the type only
-// (release-alpha N-03, N-12). Keep this list in step with the report
-// dictionaries in `crates/ldgr-ffi/src/ldgr.udl`.
+// (release-alpha N-03, N-12). Keep this list in step with the report and
+// export dictionaries in `crates/ldgr-ffi/src/ldgr.udl`.
 
 extension FfiAmount: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { "FfiAmount(…)" }
@@ -54,6 +54,31 @@ extension FfiNetWorthPoint: CustomStringConvertible, CustomDebugStringConvertibl
 
 extension FfiNetWorthSeries: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { "FfiNetWorthSeries(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiExportRequest: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiExportRequest(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiReconciliationLine: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiReconciliationLine(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+// `description` is a field here (the transaction's), so only the debug
+// description and mirror are replaced; `String(describing:)` uses them.
+extension FfiExportProblem: CustomDebugStringConvertible, CustomReflectable {
+    public var debugDescription: String { "FfiExportProblem(…)" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiExport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiExport(…)" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

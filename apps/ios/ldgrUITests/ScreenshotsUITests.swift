@@ -1,8 +1,9 @@
 import XCTest
 
-/// Screenshots of the transaction, unlock, import and report screens for design review, kept as test
-/// attachments. Opt-in: run with `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export
-/// them with `xcrun xcresulttool export attachments`.
+/// Screenshots of the transaction, unlock, import, report and export screens
+/// for design review, kept as test attachments. Opt-in: run with
+/// `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export them with
+/// `xcrun xcresulttool export attachments`.
 final class ScreenshotsUITests: LdgrUITestCase {
     private enum Look: String, CaseIterable {
         case light, dark, large
@@ -69,6 +70,49 @@ final class ScreenshotsUITests: LdgrUITestCase {
             #endif
             try waitFor(element("reports.netWorth.chart"))
             shot("reports-networth", look)
+        }
+    }
+
+    /// Plaintext export (J11): options, the selection and its review.
+    @MainActor
+    func testExportScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-export", fixture: "demo")
+            app.launchEnvironment["LDGR_TODAY"] = "2026-12-31"
+            launch(look)
+            defer { app.terminate() }
+            try unlock(password: Self.fixturePassword)
+            #if os(iOS)
+            open(app.buttons["toolbar.settings"].firstMatch)
+            #else
+            open(app.windows.buttons["toolbar.settings"].firstMatch)
+            #endif
+            let export = element("settings.export")
+            try reveal(export)
+            open(export)
+            let proceed = dialogButton("Continue")
+            try waitFor(proceed)
+            shot("export-warning", look)
+            open(proceed)
+            try waitFor(element("export.format"))
+            shot("export-options", look)
+            #if os(iOS)
+            open(app.buttons["Choose dates and accounts"].firstMatch)
+            #else
+            let scope = app.radioButtons["Choose dates and accounts"]
+            open(scope.exists ? scope.firstMatch : app.buttons["Choose dates and accounts"].firstMatch)
+            #endif
+            let bank = element("export.account.Assets:Bank:Checking")
+            try reveal(bank)
+            open(bank)
+            shot("export-selection", look)
+            #if os(iOS)
+            open(app.buttons["export.prepare"].firstMatch)
+            #else
+            open(app.windows.buttons["export.prepare"].firstMatch)
+            #endif
+            try waitFor(element("export.review.summary"))
+            shot("export-review", look)
         }
     }
 

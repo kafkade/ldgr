@@ -18,6 +18,8 @@ struct LdgrWindowActions {
     var importStatement: () -> Void
     /// Pick an hledger journal to preview and import (R-09).
     var importJournal: () -> Void
+    /// Export the ledger as an hledger journal or CSV, after the warning (R-13).
+    var export: () -> Void
     /// Lock the vault (closes the client, returns to the unlock screen).
     var lock: () -> Void
     /// Kick off a sync cycle.
@@ -39,7 +41,7 @@ extension FocusedValues {
 }
 
 /// macOS menu commands: a customized **File** menu (New Transaction, Import
-/// Statement, Import hledger Journal, New Window) plus a dedicated **Vault** menu (Sync Now, Lock Vault).
+/// Statement, Import hledger Journal, Export, New Window) plus a dedicated **Vault** menu (Sync Now, Lock Vault).
 struct LdgrCommands: Commands {
     @FocusedValue(\.ldgrWindowActions) private var actions
     @Environment(\.openWindow) private var openWindow
@@ -58,6 +60,10 @@ struct LdgrCommands: Commands {
 
             Button("Import hledger Journal…") { actions?.importJournal() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+
+            Button("Export…") { actions?.export() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(actions == nil)
 
             Divider()

@@ -11,6 +11,8 @@
 #
 # Output: `ui-ios=<plan>` and `ui-macos=<plan>`. A plan is `full`, `none`, or a list of
 # `Class` and `Class/testMethod` in the ldgrUITests target, for test-app.sh.
+# `audits=true` or `false`: whether to run the accessibility audits too (run-audits.py), which are
+# in no plan. Their verdicts vary from run to run, so not even editing their class runs them.
 set -euo pipefail
 
 # One pass through what the app is for: create a vault and unlock it, read accounts and a
@@ -40,13 +42,16 @@ plan() {
 }
 
 if [ "$EVENT" != pull_request ]; then
+  echo "audits=true"
   plan full "$EVENT"
   exit 0
 fi
 if grep -qx "full-ui" <<<"${LABELS:-}"; then
+  echo "audits=true"
   plan full "label full-ui"
   exit 0
 fi
+echo "audits=false"
 
 edited=()
 files=$(jq -r '.[]' <<<"${UI_FILES:-[]}")

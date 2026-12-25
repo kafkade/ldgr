@@ -273,11 +273,45 @@ ldgr import flat.journal
 
 ### Exporting to hledger
 
-```sh
-# One-way export for use with hledger reporting
-ldgr export --format hledger > report.journal
-hledger balance -f report.journal
-```
+In the iPhone and Mac app, **Settings › Export…** (on the Mac also **File ›
+Export…**, ⇧⌘E) writes an hledger journal or a CSV after a warning that the
+file isn't encrypted ([spec 002](../specs/002-export/spec.md),
+[ADR-015](adr/015-plaintext-export.md)). Export is one-way: the vault stays
+the source of truth, and changes to the file don't flow back.
 
-Note: export is one-way. The vault is the source of truth. Formatting,
-comments, and file structure from the original import are not preserved.
+The whole-ledger journal holds `commodity` directives with each commodity's
+display precision (`commodity 1.00 USD`, `commodity 1. JPY`), an `account`
+directive for every account (archived ones marked `; archived in ldgr`), every
+`P` price, and every transaction in date order with its status, bank code,
+description, note and tags, postings in their stored order, exact amounts
+(never rounded), omitted amounts left out, and balance assertions. It stays
+within this subset: ldgr imports it back into an empty vault unchanged, and
+hledger 1.52 reads it with the same balances.
+
+A file is produced only when everything can be written exactly. A description
+or note with `;` or a line break, one that starts with `*`, `!` or `(…)`, a
+bank code with `)`, an amount that can't be read, a transaction that doesn't
+balance, account names that differ only by case, or two prices for one pair
+on one day stops the export, and the app lists what to fix.
+
+A balance assertion that no longer holds (an earlier transaction was edited
+after the import that checked it) is written as a comment, `; ldgr: balance
+assertion no longer holds (= 95 USD)`, and shown as a notice.
+
+Choosing dates and accounts writes a partial journal that is still correct in
+hledger: an `Opening balances (ldgr export)` transaction on the first day sets
+each selected account's starting balance against `Equity:Opening Balances`
+(or `Equity:Opening Balances (export)` when that account is selected), the
+range's transactions that touch a selected account follow whole, and a
+`Closing balances (ldgr export)` transaction on the last day asserts each
+selected account's closing balance with zero amounts. Prices are those in the
+range plus the latest earlier one for each pair. Assertions on accounts
+outside the selection are written as comments.
+
+Not preserved: archived flags (marked in a comment), commodity names, price
+sources, payee rules, CSV import profiles, sync state, ids, version history,
+and assertions written as comments. Importing a partial journal adds its
+opening and closing transactions as ordinary transactions.
+
+The dormant CLI's `ldgr export --format hledger` predates this and doesn't
+write declarations or prices.

@@ -9,7 +9,7 @@
 
 **Zero-knowledge bookkeeping.**
 
-An open-source, privacy-first personal finance system: double-entry bookkeeping with hledger-compatible import and export, protected by AES-256-GCM envelope encryption. Your financial data is encrypted on your device before it is stored or synced, so sync providers and servers hold only ciphertext; what they can still observe (such as sync timing and sizes) is documented in the [privacy inventory](docs/security/metadata-and-privacy.md). Plaintext leaves ldgr only when you explicitly import or export a file ([ADR-012](docs/adr/012-iphone-mac-first-product-direction.md)).
+An open-source, privacy-first personal finance system: double-entry bookkeeping with hledger-compatible import and export, protected by AES-256-GCM envelope encryption. Your financial data is encrypted on your device before it is stored or synced, so sync providers and servers hold only ciphertext; what they can still observe (such as sync timing and sizes) is documented in the [privacy inventory](docs/security/metadata-and-privacy.md). Plaintext leaves ldgr only when you explicitly import or export a file ([ADR-012](docs/adr/012-iphone-mac-first-product-direction.md)): an export is shown a warning first, goes only to the place you pick with the system's save interface (never the share sheet), and leaves no copy in the app ([ADR-015](docs/adr/015-plaintext-export.md)).
 
 ## Status
 

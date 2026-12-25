@@ -19,7 +19,12 @@ expected=(
   "AppTests testAppWorkingStoreEncryptedAtRest]' passed"
   "AppTests testHostUsesTemporaryVaultDirectory]' passed"
 )
-select=()
+# The accessibility audits run on their own (run-audits.py): their verdicts vary, so they mustn't
+# decide whether this passes. Every finding on the Mac is advisory, so there CI doesn't run them.
+select=(
+  -skip-testing:ldgrUITests/ExportUITests/testExportPassesAccessibilityAudit
+  -skip-testing:ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit
+)
 case "$UI_TESTS" in
   "") echo "::error::UI_TESTS is empty: no plan for the UI tests"; exit 1 ;;
   full)
@@ -45,9 +50,14 @@ case "$UI_TESTS" in
 esac
 
 echo "UI tests: $UI_TESTS"
+# The job checked this when it started, but building takes minutes, in which another project's
+# tests can start (Dec 24, 2026: two overlapping runs lost testmanagerd in the same second).
+if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
+  "$(dirname "${BASH_SOURCE[0]}")/wait-for-xcodebuild.sh"
+fi
 xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
   -derivedDataPath "$out" -resultBundlePath "$out.xcresult" \
-  ${select[@]+"${select[@]}"} "$@" | tee "$out.log"
+  "${select[@]}" "$@" | tee "$out.log"
 
 missing=0
 for line in "${expected[@]}"; do

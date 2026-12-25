@@ -25,7 +25,8 @@ change.
   hand runs all of them, on the Mac too.
 - The iOS tests use the simulator named in `MACOS_RUNNER_SIMULATOR`, so other projects' tests
   don't interrupt them. When it's unset they take the newest iPhone, as on hosted runners.
-- Before the Apple jobs build, `.github/scripts/wait-for-xcodebuild.sh` waits up to 30 minutes for
+- Before the Apple jobs build, and again right before the app tests,
+  `.github/scripts/wait-for-xcodebuild.sh` waits up to 30 minutes for
   other projects' `xcodebuild test` runs. Concurrent UI test runs fail each other.
 - The Rust build cache is skipped on the Mac: it would prune the runner's cargo registry and
   upload its builds for GitHub's runners to restore.

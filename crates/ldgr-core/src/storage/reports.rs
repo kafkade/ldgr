@@ -49,14 +49,13 @@ use rust_decimal::Decimal;
 use super::accounts::{self, Account, AccountType, ListOptions};
 use super::commodities;
 use super::error::StorageError;
-use super::register::{StoredPosting, Totals, resolve_postings, text};
+use super::register::{StoredPosting, Totals, text};
+use super::scan::{DateFilter, check, parse_civil, read_snapshot, scan};
 use crate::accounting::balancing::ResolvedAmount;
 use crate::accounting::quantity;
 
 /// The most points a net worth series may have.
 pub const MAX_POINTS: usize = 1200;
-
-const CANCELLED: &str = "cancelled because the vault was locked";
 
 /// One segment of a hierarchy key: the name as shown, and for a historical
 /// (soft-deleted) account's own node, its id. The id keeps historical
@@ -479,70 +478,6 @@ fn fold(
     }
 }
 
-enum DateFilter<'a> {
-    UpTo(&'a str),
-    Between(&'a str, &'a str),
-}
-
-/// Call `f` with each non-deleted transaction's date, postings and resolved
-/// amounts, in register order.
-fn scan(
-    conn: &Connection,
-    filter: &DateFilter<'_>,
-    cancelled: &dyn Fn() -> bool,
-    mut f: impl FnMut(&str, &[StoredPosting], Vec<Option<ResolvedAmount>>) -> Result<(), StorageError>,
-) -> Result<(), StorageError> {
-    let condition = match filter {
-        DateFilter::UpTo(_) => "t.date <= ?1",
-        DateFilter::Between(..) => "t.date >= ?1 AND t.date <= ?2",
-    };
-    let sql = format!(
-        "SELECT t.id, t.date, NULL, NULL, NULL,
-                p.id, p.account_id, p.amount_quantity, p.amount_commodity
-         FROM transactions t JOIN postings p ON p.transaction_id = t.id
-         WHERE t.deleted = 0 AND {condition}
-         ORDER BY t.date, t.id, p.posting_order"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = match filter {
-        DateFilter::UpTo(end) => stmt.query([end])?,
-        DateFilter::Between(begin, end) => stmt.query([begin, end])?,
-    };
-    let mut current: Option<(String, String)> = None;
-    let mut postings: Vec<StoredPosting> = Vec::new();
-    let mut read = 0usize;
-    loop {
-        let row = rows.next()?;
-        let same = match (row, &current) {
-            (Some(r), Some((id, _))) => text(r, 0)? == Some(id.as_str()),
-            _ => false,
-        };
-        if !same && let Some((_, date)) = current.take() {
-            let resolved = resolve_postings(&postings);
-            f(&date, &postings, resolved)?;
-            postings.clear();
-        }
-        let Some(row) = row else { break };
-        read += 1;
-        if read.is_multiple_of(4096) {
-            check(cancelled)?;
-        }
-        if current.is_none() {
-            current = Some((row.get(0)?, row.get(1)?));
-        }
-        postings.push(StoredPosting::from_row(row)?);
-    }
-    check(cancelled)
-}
-
-fn check(cancelled: &dyn Fn() -> bool) -> Result<(), StorageError> {
-    if cancelled() {
-        Err(StorageError::Conflict(CANCELLED.into()))
-    } else {
-        Ok(())
-    }
-}
-
 // ── Reduction ──────────────────────────────────────────────────────────────────
 
 struct Built {
@@ -916,17 +851,6 @@ impl Valuer<'_> {
 
 // ── Input ──────────────────────────────────────────────────────────────────────
 
-/// One read transaction for the whole report, so accounts, prices and
-/// postings describe the same state. A caller already inside a transaction
-/// keeps it (its reads are already consistent).
-fn read_snapshot(conn: &Connection) -> Result<Option<rusqlite::Transaction<'_>>, StorageError> {
-    Ok(if conn.is_autocommit() {
-        Some(conn.unchecked_transaction()?)
-    } else {
-        None
-    })
-}
-
 /// Every account, soft-deleted ones included: postings of live transactions
 /// may still reference them (see [`hierarchy`]).
 fn all_accounts(conn: &Connection) -> Result<Vec<Account>, StorageError> {
@@ -936,23 +860,6 @@ fn all_accounts(conn: &Connection) -> Result<Vec<Account>, StorageError> {
             include_deleted: true,
         },
     )
-}
-
-/// A civil `YYYY-MM-DD` date naming a real day.
-fn parse_civil(date: &str) -> Result<NaiveDate, StorageError> {
-    let shaped = date.len() == 10
-        && date.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        });
-    shaped
-        .then(|| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-        .flatten()
-        .ok_or_else(|| {
-            StorageError::InvalidInput(format!(
-                "invalid date: {date} (expected a calendar date as YYYY-MM-DD)"
-            ))
-        })
 }
 
 fn check_range(begin: &str, end: &str) -> Result<(), StorageError> {

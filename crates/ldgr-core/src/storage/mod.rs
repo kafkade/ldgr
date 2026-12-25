@@ -26,6 +26,8 @@ pub mod import_rules;
 #[cfg(feature = "sqlite")]
 pub mod journal_import;
 #[cfg(feature = "sqlite")]
+pub mod ledger_export;
+#[cfg(feature = "sqlite")]
 pub mod opening_balances;
 #[cfg(feature = "sqlite")]
 pub mod prices;
@@ -33,6 +35,8 @@ pub mod prices;
 pub mod register;
 #[cfg(feature = "sqlite")]
 pub mod reports;
+#[cfg(feature = "sqlite")]
+mod scan;
 #[cfg(feature = "sqlite")]
 pub mod schema;
 #[cfg(feature = "sqlite")]

@@ -212,20 +212,27 @@ class LdgrUITestCase: XCTestCase {
             }
             return
         }
-        // A secure field's value is one bullet per character: retype once if
-        // keys were dropped, and fail with the count if they still are.
-        if typedCount(field) != text.count {
+        // A secure field's value is one bullet per character. Typing into it
+        // can drop keys (on iOS 27 simulators, 7 of 35 in about one run in
+        // six), and a batch of deletes can lose keys too, so a retype on top
+        // of a partial clear left 44 or 52. When the count is off, empty the
+        // field, checking it's empty, then type one key at a time, checking
+        // each one lands.
+        if !poll(timeout: 2, { self.typedCount(field) == text.count }) {
             try focusForTyping(field, file: file, line: line)
-            let count = typedCount(field)
-            if count > 0 {
-                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count))
-                try focusForTyping(field, file: file, line: line)
+            for _ in 0..<5 where typedCount(field) > 0 {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typedCount(field)))
+                _ = poll(timeout: 1) { self.typedCount(field) == 0 }
             }
-            field.typeText(text)
+            for (index, character) in text.enumerated() {
+                for _ in 0..<3 where typedCount(field) == index {
+                    field.typeText(String(character))
+                    _ = poll(timeout: 1) { self.typedCount(field) > index }
+                }
+            }
         }
-        let typed = typedCount(field)
-        if typed != text.count {
-            throw failure("Typed \(text.count) characters into \(identifier), it has \(typed)",
+        if !poll(timeout: 2, { self.typedCount(field) == text.count }) {
+            throw failure("Typed \(text.count) characters into \(identifier), it has \(typedCount(field))",
                           file: file, line: line)
         }
     }

@@ -1,0 +1,56 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1000px;height:1000px;background:#E9E9E6;font-family:-apple-system,"SF Pro Text",Helvetica,sans-serif;color:#1C1B1A;padding:18px 20px}
+h1{font-size:14px;color:#676E7C;font-weight:600;margin-bottom:10px}
+.cap{font-size:12px;color:#163B66;font-weight:700;margin:0 0 6px 4px}
+.win{background:#F6F6F4;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.22);overflow:hidden;position:relative}
+.tb{height:38px;background:#ECECE9;display:flex;align-items:center;padding:0 12px;gap:7px;border-bottom:1px solid #DADAD6}
+.tb i{width:12px;height:12px;border-radius:6px;display:inline-block}
+.side{position:absolute;left:0;top:38px;bottom:0;width:190px;background:#E4E4E0;padding:12px 10px;font-size:13px}
+.side div{padding:5px 8px;border-radius:6px;margin-bottom:2px}.side .on{background:#D2D9E3}
+.dim{position:absolute;inset:38px 0 0 0;background:rgba(0,0,0,.12)}
+.sheet{position:absolute;left:50%;transform:translateX(-50%);top:38px;width:640px;background:#FBFBF9;border-radius:0 0 12px 12px;box-shadow:0 12px 28px rgba(0,0,0,.25);padding:18px 22px 16px}
+.sheet h2{font-size:16px;margin-bottom:2px}.sub{font-size:12px;color:#676E7C;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:right;color:#676E7C;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.3px;padding:4px 6px;border-bottom:1px solid #DADAD6}
+th:first-child,td:first-child{text-align:left}
+td{padding:6px;border-bottom:1px solid #ECECEA;text-align:right;font-family:"SF Mono",Menlo,monospace;font-size:12px}
+td:first-child{font-family:-apple-system,Helvetica,sans-serif;font-size:12.5px}
+td .c{color:#676E7C;font-size:11px;margin-left:4px}
+td.b{font-weight:700}
+.note{display:flex;gap:6px;font-size:12px;background:#E3ECF6;color:#163B66;border-radius:8px;padding:8px 10px;margin-top:12px}
+.warn{display:flex;gap:6px;font-size:12px;background:#F6EBE3;color:#7A3B12;border-radius:8px;padding:8px 10px;margin-top:8px}
+.btns{display:flex;justify-content:space-between;margin-top:14px}
+.btn{font-size:13px;padding:5px 14px;border-radius:6px;background:#fff;border:1px solid #CFCFCA}
+.btn.p{background:#163B66;color:#fff;border-color:#163B66;font-weight:600}
+.prob{font-size:12.5px;border-bottom:1px solid #ECECEA;padding:7px 2px;display:flex;gap:10px}
+.prob .d{color:#676E7C;width:84px;font-variant-numeric:tabular-nums}.prob .r{color:#AF3029;font-size:12px}
+</style></head><body>
+<h1>ldgr · Export (spec 002) · Mac · File › Export… (⇧⌘E) — review step, then the two outcomes</h1>
+<div class="cap">A · Review, ready to save</div>
+<div class="win" style="height:440px">
+ <div class="tb"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i><span style="margin-left:220px;font-size:13px;font-weight:600">Transactions</span></div>
+ <div class="side"><div>Reports</div><div class="on">Transactions</div><div>Accounts</div></div>
+ <div class="dim"></div>
+ <div class="sheet"><h2>Review Export</h2><div class="sub">hledger journal · Dec 1 – Dec 31, 2026 · 48 transactions · 3 accounts</div>
+  <table><tr><th>Account</th><th>Opening</th><th>Increases</th><th>Decreases</th><th>Closing</th></tr>
+  <tr><td>Assets:Bank:Checking<span class="c">USD</span></td><td>5,000.00</td><td>3,200.00</td><td>2,012.18</td><td class="b">6,187.82</td></tr>
+  <tr><td>Assets:Bank:Euro<span class="c">EUR</span></td><td>500.00</td><td>0.00</td><td>0.00</td><td class="b">500.00</td></tr>
+  <tr><td>Liabilities:Visa<span class="c">USD</span></td><td>−412.50</td><td>412.50</td><td>688.04</td><td class="b">−688.04</td></tr></table>
+  <div class="note">ⓘ&nbsp;The file starts from these opening balances and checks these closing balances.</div>
+  <div class="warn">⚠︎&nbsp;1 balance assertion no longer holds. It's kept as a comment in the file.</div>
+  <div class="btns"><span class="btn">Back</span><span><span class="btn">Cancel</span>&nbsp;&nbsp;<span class="btn p">Save…</span></span></div>
+ </div>
+</div>
+<div class="cap" style="margin-top:16px">B · Problems: nothing can be saved until they're fixed</div>
+<div class="win" style="height:330px">
+ <div class="tb"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+ <div class="side"><div>Reports</div><div class="on">Transactions</div><div>Accounts</div></div>
+ <div class="dim"></div>
+ <div class="sheet"><h2>Can't Export Yet</h2><div class="sub">These transactions can't be written exactly. Edit them, then try again.</div>
+  <div class="prob"><span class="d">Mar 4, 2024</span><span><b>ACME; REF 4471</b><br><span class="r">The description contains a semicolon (;).</span></span></div>
+  <div class="prob"><span class="d">Jul 19, 2025</span><span><b>Card refund</b><br><span class="r">The bank's transaction id contains a closing parenthesis.</span></span></div>
+  <div class="btns"><span class="btn">Back</span><span class="btn p">Done</span></div>
+ </div>
+</div>
+</body></html>

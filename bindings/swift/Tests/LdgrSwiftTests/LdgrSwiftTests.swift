@@ -520,6 +520,117 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertTrue(sheet.assets.total.isFlagged)
     }
 
+    // MARK: - Export (spec 002)
+
+    private static let exportJournal = """
+        account Assets:Bank
+        account Assets:Bank:Checking
+        account Assets:Bank:Savings
+        account Expenses:Food
+
+        2025-12-01 Opening
+            Assets:Bank:Checking   1000.00 USD
+            Equity:Opening        -1000.00 USD
+
+        2026-01-05 Groceries  ; trip:lisbon
+            Expenses:Food   25.50 USD
+            Assets:Bank:Checking
+
+        2026-02-01 Savings
+            Assets:Bank:Savings   100.00 USD
+            Assets:Bank:Checking
+        """
+
+    func testExportLedgerJournal() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.importJournal(source: Self.exportJournal)
+        let export = try await client.exportLedger(ExportRequest(format: .journal, exportDate: "2026-12-22"))
+        let text = try XCTUnwrap(export.content.flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertTrue(text.contains("2026-01-05 Groceries  ; trip:lisbon"))
+        XCTAssertEqual(export.transactions, 3)
+        XCTAssertEqual(export.postings, 6)
+        XCTAssertEqual(export.firstDate, "2025-12-01")
+        XCTAssertEqual(export.lastDate, "2026-02-01")
+        XCTAssertTrue(export.problems.isEmpty)
+        XCTAssertTrue(export.reconciliation.isEmpty)
+        XCTAssertFalse(String(describing: export).contains("Groceries"))
+
+        let csv = try await client.exportLedger(ExportRequest(format: .csv, exportDate: "2026-12-22"))
+        XCTAssertEqual(csv.content?.prefix(3), Data([0xEF, 0xBB, 0xBF]))
+    }
+
+    func testExportLedgerSelection() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.importJournal(source: Self.exportJournal)
+        let accounts = try await client.listAccounts()
+        let bank = try XCTUnwrap(accounts.first { $0.name == "Assets:Bank" })
+        let export = try await client.exportLedger(ExportRequest(
+            format: .journal, beginDate: "2026-01-01", endDate: "2026-12-31",
+            accounts: [ExportAccount(accountId: bank.id, includeSubaccounts: true)], exportDate: "2026-12-22"
+        ))
+        XCTAssertEqual(export.reconciliation.map(\.accountName), [
+            "Assets:Bank", "Assets:Bank:Checking", "Assets:Bank:Savings",
+        ])
+        let checking = export.reconciliation[1]
+        XCTAssertEqual(
+            [checking.commodity, checking.opening, checking.increases, checking.decreases, checking.closing],
+            ["USD", "1000.00", "0", "125.50", "874.50"]
+        )
+        XCTAssertNil(export.reconciliation[0].commodity)
+        XCTAssertEqual(export.counterpart, "Equity:Opening Balances")
+        XCTAssertFalse(String(describing: checking).contains("874.50"))
+    }
+
+    func testExportLedgerProblemsAndInvalidInput() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.importJournal(source: Self.exportJournal)
+        let accounts = try await client.listAccounts()
+        let food = try XCTUnwrap(accounts.first { $0.name == "Expenses:Food" })
+        let checking = try XCTUnwrap(accounts.first { $0.name == "Assets:Bank:Checking" })
+        _ = try await client.addTransaction(
+            date: "2026-03-01", description: "ACME; REF", status: .unmarked,
+            postings: [
+                NewPosting(accountId: food.id, amount: "1.00", commodity: "USD"),
+                NewPosting(accountId: checking.id, amount: "-1.00", commodity: "USD"),
+            ]
+        )
+        let export = try await client.exportLedger(ExportRequest(format: .journal, exportDate: "2026-12-22"))
+        XCTAssertNil(export.content)
+        XCTAssertEqual(export.problems.map(\.kind), [.description])
+        XCTAssertEqual(export.problems.first?.description, "ACME; REF")
+        XCTAssertEqual(String(describing: export.problems[0]), "ExportProblem(description)")
+
+        do {
+            _ = try await client.exportLedger(ExportRequest(
+                format: .journal, beginDate: "2026-12-31", endDate: "2026-01-01", exportDate: "2026-12-22"
+            ))
+            XCTFail("expected invalidInput")
+        } catch .invalidInput {
+        }
+    }
+
+    func testCancelExportIsNonblocking() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.importJournal(source: Self.exportJournal)
+        // Nothing running: a no-op, and the next export runs.
+        client.cancelExport()
+        let export = try await client.exportLedger(ExportRequest(format: .csv, exportDate: "2026-12-22"))
+        XCTAssertNotNil(export.content)
+    }
+
+    func testExportRawFFIRecordsAreRedacted() {
+        let line = FfiReconciliationLine(
+            accountId: "a", accountName: "Assets:Bank", commodity: "USD", opening: "1", increases: "2",
+            decreases: "3", closing: "0"
+        )
+        XCTAssertEqual(String(describing: line), "FfiReconciliationLine(…)")
+        XCTAssertFalse(String(reflecting: line).contains("Assets"))
+    }
+
     func testReportBalanceSheetIncomeStatementAndNetWorth() async throws {
         let (client, dir) = try await makeVault()
         defer { try? FileManager.default.removeItem(at: dir) }
