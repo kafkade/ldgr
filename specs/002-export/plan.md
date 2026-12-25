@@ -313,6 +313,11 @@ updated to match.
     tab bar in `ReportsUITests`.
 12. **Problem rows have identifiers** `export.problem.<n>`; each reads as one element on both
     platforms, so the test checks the row's label rather than its individual texts (Mac).
+13. **The export audit runs on iPhone only.** On the Mac every audit finding was advisory, so
+    the audit checked nothing there, and it grew testmanagerd from about 1 GB to 4.4 GB for
+    minutes (measured locally; 21–24 MB without it). On 7 GB hosted runners the next tests then
+    ran under memory pressure that killed Automation Mode and lost the app (three CI runs, each
+    at `testReconciliationShown`).
 
 ## Approval
 

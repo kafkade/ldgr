@@ -135,6 +135,11 @@ final class ExportUITests: LdgrUITestCase {
 
     // MARK: Accessibility
 
+    // iPhone only. On the Mac every finding was advisory, so the audit checked
+    // nothing there, and it took testmanagerd from about 1 GB to 4 GB for
+    // minutes: on a 7 GB hosted runner the next tests hit memory pressure that
+    // killed Automation Mode and lost the app.
+    #if os(iOS)
     @MainActor
     func testExportPassesAccessibilityAudit() throws {
         app.launch()
@@ -143,52 +148,36 @@ final class ExportUITests: LdgrUITestCase {
         var ignored: [String] = []
         func audit(_ step: String) throws {
             let before = issues.count
-            #if os(iOS)
             // The scroll edge effect under the sheet's navigation bar (as
             // under the tab bar in `ReportsUITests`): one bar height below it.
             let bar = app.navigationBars.firstMatch.frame
             let edge = CGRect(x: bar.minX, y: bar.maxY, width: bar.width, height: bar.height)
-            #endif
-            let run = {
-                try self.app.performAccessibilityAudit { issue in
-                    let element = issue.element.map {
-                        "\($0.identifier) \"\(self.shown($0))\" at \($0.frame)"
-                    } ?? "no element"
-                    let text = "\(step): \(issue.compactDescription) on \(element)"
-                    #if os(iOS)
-                    if issue.auditType == .contrast, issue.element?.frame.intersects(edge) ?? true {
-                        // Without an element the hit can't be placed; in the
-                        // runs that name one, it's the top header in the band.
-                        ignored.append(text + " (under the navigation bar's edge effect)")
-                        return true
-                    }
-                    // The bar's own buttons are system Liquid Glass capsules: the
-                    // iOS 27 audit reports dark-on-light "Cancel" and "Prepare" as
-                    // failing contrast (26.5 doesn't). Their colors aren't the app's.
-                    if issue.auditType == .contrast, let found = issue.element,
-                       found.elementType == .button, found.frame.intersects(bar) {
-                        ignored.append(text + " (a system button on the navigation bar)")
-                        return true
-                    }
-                    // Every export text uses a text style; the large-text
-                    // screenshots (`ScreenshotsUITests`) check the layout.
-                    let review = issue.auditType == .textClipped || issue.auditType == .elementDetection
-                        || issue.auditType == .dynamicType
-                    #else
-                    let review = true
-                    #endif
-                    if review { ignored.append(text + " (for the VoiceOver pass)") } else { issues.append(text) }
+            try app.performAccessibilityAudit { issue in
+                let element = issue.element.map {
+                    "\($0.identifier) \"\(self.shown($0))\" at \($0.frame)"
+                } ?? "no element"
+                let text = "\(step): \(issue.compactDescription) on \(element)"
+                if issue.auditType == .contrast, issue.element?.frame.intersects(edge) ?? true {
+                    // Without an element the hit can't be placed; in the
+                    // runs that name one, it's the top header in the band.
+                    ignored.append(text + " (under the navigation bar's edge effect)")
                     return true
                 }
+                // The bar's own buttons are system Liquid Glass capsules: the
+                // iOS 27 audit reports dark-on-light "Cancel" and "Prepare" as
+                // failing contrast (26.5 doesn't). Their colors aren't the app's.
+                if issue.auditType == .contrast, let found = issue.element,
+                   found.elementType == .button, found.frame.intersects(bar) {
+                    ignored.append(text + " (a system button on the navigation bar)")
+                    return true
+                }
+                // Every export text uses a text style; the large-text
+                // screenshots (`ScreenshotsUITests`) check the layout.
+                let review = issue.auditType == .textClipped || issue.auditType == .elementDetection
+                    || issue.auditType == .dynamicType
+                if review { ignored.append(text + " (for the VoiceOver pass)") } else { issues.append(text) }
+                return true
             }
-            #if os(macOS)
-            // Advisory on the Mac, where the audit sometimes times out.
-            do { try run() } catch {
-                ignored.append("\(step): the audit didn't complete (\(error.localizedDescription))")
-            }
-            #else
-            try run()
-            #endif
             if issues.count > before {
                 let shot = XCTAttachment(screenshot: app.screenshot())
                 shot.name = "Audit: \(step)"
@@ -213,6 +202,7 @@ final class ExportUITests: LdgrUITestCase {
         }
         XCTAssertTrue(issues.isEmpty, issues.joined(separator: "\n"))
     }
+    #endif
 
     // MARK: Cleanup (US3)
 
