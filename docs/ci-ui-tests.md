@@ -4,19 +4,42 @@ The UI tests drive the app through its screens on a simulator and on the Mac. On
 they take about 30 of the Apple jobs' 57 minutes, while all the other app tests take about 7. So a
 pull request runs only some of them, and the whole suite runs at night.
 
-| When | Apple builds and other tests | UI tests |
-| --- | --- | --- |
-| Pull request that touches shipped code | Yes | Key journeys, and every test class it adds or edits |
-| Pull request that changes what all UI tests share (`LdgrUITestCase.swift`, `UITestHooks.swift`) | Yes | All |
-| Pull request labelled `full-ui` | Yes | All |
-| Merge to `main` | No | No |
-| Every night, if `main` changed | Yes | All |
-| By hand | Yes | All |
+| When | Apple builds and other tests | UI tests | Accessibility audits |
+| --- | --- | --- | --- |
+| Pull request that touches shipped code | Yes | Key journeys, and every test class it adds or edits | No |
+| Pull request that changes what all UI tests share (`LdgrUITestCase.swift`, `UITestHooks.swift`) | Yes | All | No |
+| Pull request labelled `full-ui` | Yes | All | Yes |
+| Merge to `main` | No | No | No |
+| Every night, if `main` changed | Yes | All | Yes |
+| By hand | Yes | All | Yes |
 
 The key journeys are listed in
 [`.github/scripts/ui-test-plan.sh`](../.github/scripts/ui-test-plan.sh), which makes this choice:
 create a vault and unlock it, read accounts and a register, and add, edit and delete a
 transaction. Every run says which UI tests it chose, in a notice on *Detect changes*.
+
+## Accessibility audits
+
+`testReportsPassAccessibilityAudit` and `testExportPassesAccessibilityAudit` run Apple's accessibility audit
+(`performAccessibilityAudit`). It's worth having, but its verdicts vary from run to run with no
+code change, so it never decides whether a pull request can merge: no pull request runs it, not
+even one that edits it, unless it's labelled `full-ui`, and then a finding shows as a red
+*Accessibility audits* check that doesn't block. They run on the iPhone
+only: on the Mac every finding is advisory, and the audit took so much memory that later tests
+failed. To see the Mac's findings, run the first one in Xcode.
+
+[`run-audits.py`](../.github/scripts/run-audits.py) runs them after the other tests, runs those
+that fail once more, and counts only the findings both attempts report. The others show as
+warnings on the run. At night a finding opens its own issue, *Nightly accessibility audit failed on
+main*, which lists each screen and element and closes when the audits pass. *Nightly CI failed on
+main* never mentions them.
+
+When a finding is real, fix it and pin the fix with an exact check in a UI test (that cards don't
+overlap, or that text grows with the text size): those give the same answer every time, and run on
+pull requests that edit them. When a system control causes it, allow that one report, with the reason.
+
+A new audit test must be left out of the other tests in `test-app.sh`, added to the *Accessibility
+audits* step in `ci.yml`, and print its findings as `AUDIT FINDING: <screen>: <issue>`.
 
 ## Run all of them on a branch
 
@@ -43,7 +66,7 @@ that commit's branch or tag, or find the run that already covered it:
 gh run list --workflow ci.yml --commit <sha> --status success
 ```
 
-It has to be a `schedule` or `workflow_dispatch` run. A `push` run leaves the Apple jobs out.
+It has to be a `schedule` or `workflow_dispatch` run. Audit findings fail such a run too. A `push` run leaves the Apple jobs out.
 
 ## When the nightly run fails
 

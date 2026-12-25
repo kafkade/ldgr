@@ -175,7 +175,13 @@ final class ExportUITests: LdgrUITestCase {
                 // screenshots (`ScreenshotsUITests`) check the layout.
                 let review = issue.auditType == .textClipped || issue.auditType == .elementDetection
                     || issue.auditType == .dynamicType
-                if review { ignored.append(text + " (for the VoiceOver pass)") } else { issues.append(text) }
+                if review {
+                    ignored.append(text + " (for the VoiceOver pass)")
+                } else {
+                    // For .github/scripts/run-audits.py.
+                    print("AUDIT FINDING: \(text.replacingOccurrences(of: "\n", with: " "))")
+                    issues.append(text)
+                }
                 return true
             }
             if issues.count > before {

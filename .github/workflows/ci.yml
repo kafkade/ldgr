@@ -57,6 +57,8 @@ jobs:
       # Which UI tests the Apple jobs run (.github/scripts/ui-test-plan.sh).
       ui-ios: ${{ steps.ui.outputs.ui-ios }}
       ui-macos: ${{ steps.ui.outputs.ui-macos }}
+      # Whether the iOS job runs the accessibility audits too.
+      audits: ${{ steps.ui.outputs.audits }}
       dormant-rust: ${{ steps.filter.outputs.dormant-rust }}
       web: ${{ steps.filter.outputs.web }}
       infra: ${{ steps.filter.outputs.infra }}
@@ -466,7 +468,11 @@ jobs:
     # `macos-26` label: hosted capacity for it is constrained and jobs went
     # unassigned. The next step fails fast if the image ever lacks the 26 SDKs.
     runs-on: ${{ fromJSON(needs.changes.outputs.local-mac || '"macos-latest"') }}
-    timeout-minutes: 60
+    # A full run on hosted runners stays under an hour; the rest is for the audits, twice.
+    timeout-minutes: 80
+    outputs:
+      audits: ${{ steps.audits.outputs.result }}
+      audit-findings: ${{ steps.audits.outputs.findings }}
     steps:
       - uses: actions/checkout@v7
 
@@ -614,6 +620,31 @@ jobs:
         with:
           name: ldgr-ios-xcresult
           path: ${{ runner.temp }}/app-tests-ios.xcresult
+          retention-days: 7
+
+      # Never fails this job: their verdicts vary from run to run, so *Accessibility audits*
+      # reports them (docs/ci-ui-tests.md).
+      - name: Accessibility audits
+        id: audits
+        if: ${{ !cancelled() && needs.changes.outputs.audits == 'true' }}
+        continue-on-error: true
+        working-directory: apps/ios
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            "$GITHUB_WORKSPACE/.github/scripts/wait-for-xcodebuild.sh"
+          fi
+          "$GITHUB_WORKSPACE/.github/scripts/run-audits.py" --out "$RUNNER_TEMP/audits-ios" \
+            --tests "ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit ldgrUITests/ExportUITests/testExportPassesAccessibilityAudit" -- \
+            xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+            -derivedDataPath "$RUNNER_TEMP/app-tests-ios" -destination "id=$SIM_UDID" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Upload the audits' results
+        if: ${{ !cancelled() && steps.audits.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ldgr-ios-audits
+          path: ${{ runner.temp }}/audits-ios
           retention-days: 7
 
   # ── Documentation ─────────────────────────────────────────────────────────────
@@ -853,3 +884,27 @@ jobs:
           else
             gh issue create --title "$TITLE" --label ci --body "$body"
           fi
+
+  # What the accessibility audits found, apart from the other tests: a failure marks the run
+  # (and so a release commit) but isn't in the aggregate's needs, and has its own nightly issue.
+  accessibility:
+    name: Accessibility audits
+    if: ${{ !cancelled() && needs.changes.outputs.audits == 'true' }}
+    needs: [changes, apple-ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Report them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          IOS_JOB: ${{ needs.apple-ios.result }}
+          IOS_RESULT: ${{ needs.apple-ios.outputs.audits }}
+          IOS_FINDINGS: ${{ needs.apple-ios.outputs.audit-findings }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: .github/scripts/report-audits.sh
