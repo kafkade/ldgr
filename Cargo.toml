@@ -30,7 +30,7 @@ keywords = ["personal-finance", "accounting", "encryption", "hledger", "bookkeep
 
 [workspace.dependencies]
 # Rehearsal only: this branch is never merged.
-kafkade-rehearsal = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.0.1", version = "0.0.1" }
+kafkade-rehearsal = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.0.2", version = "0.0.2" }
 # Crypto (RustCrypto)
 aes-gcm = "0.11"
 argon2 = "0.6"
