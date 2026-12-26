@@ -20,6 +20,8 @@ name = "ldgr_ffi"
 server-sync = ["dep:async-trait", "dep:futures"]
 
 [dependencies]
+# Rehearsal only: this branch is never merged.
+kafkade-rehearsal = { workspace = true }
 ldgr-core = { path = "../ldgr-core", features = ["full", "passphrase"] }
 uniffi.workspace = true
 async-trait = { workspace = true, optional = true }

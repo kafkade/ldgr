@@ -10,6 +10,10 @@ options:
   generateEmptyDirectories: true
 
 packages:
+  # Rehearsal only: this branch is never merged.
+  KafkadeKit:
+    url: https://github.com/kafkade/kafkade-core
+    exactVersion: 0.0.1
   LdgrSwift:
     path: ../../bindings/swift
 
@@ -60,6 +64,8 @@ targets:
         "COMBINE_HIDPI_IMAGES[sdk=macosx*]": YES
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "$(inherited) @executable_path/../Frameworks"
     dependencies:
+      - package: KafkadeKit
+        product: KafkadeRehearsal
       - package: LdgrSwift
         product: LdgrSwift
     scheme:
