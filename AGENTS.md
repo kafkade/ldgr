@@ -378,5 +378,6 @@ multi-component changes include the primary component: `feat(crypto): add vault 
 ## Reference Documents
 
 - [docs/release-alpha.md](docs/release-alpha.md) — alpha scope (governs)
+- [Roadmap issue #390](https://github.com/kafkade/ldgr/issues/390) — current order of work; session handoffs go at the top
 - [docs/roadmap.md](docs/roadmap.md) — long-term phases (history; superseded on scope)
 - [docs/ldgr-architecture.md](docs/ldgr-architecture.md) — full system design

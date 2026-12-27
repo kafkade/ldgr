@@ -1,7 +1,7 @@
 # Alpha release scope — source of truth
 
 **Status:** Approved 2026-12-01 (owner). Product direction: [ADR-012](adr/012-iphone-mac-first-product-direction.md).
-GitHub milestone: *Alpha — ldgr iPhone + Mac (personal)*; tracking epic #390.
+GitHub milestone: *Alpha — ldgr iPhone + Mac (personal)*; order of work in the [roadmap issue](https://github.com/kafkade/ldgr/issues/390).
 **Amended:** 2026-12-26 by [ADR-016](adr/016-adopt-shared-kafkade-vault-format.md): ldgr adopts kafkade-core's
 shared [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected
 policy (J1, J8, J11, the stages, R-01, R-12, R-17, N-01, N-12). None of the shared code is built yet.

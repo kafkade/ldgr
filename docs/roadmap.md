@@ -6,6 +6,9 @@
 > [ADR-012](adr/012-iphone-mac-first-product-direction.md) and [release-alpha.md](release-alpha.md),
 > which govern scope and platform priority wherever this roadmap disagrees. The phases below are
 > kept as history and long-term vision; CLI, server, web, watch and market-data work is dormant.
+>
+> **Current order of work:** the [roadmap issue](https://github.com/kafkade/ldgr/issues/390), which lists the
+> open issues by priority, with any session handoff at the top.
 
 Each phase produces a usable, shippable product increment. Phases are sequential — each builds on the previous — but individual issues within a phase may be worked in parallel.
 
