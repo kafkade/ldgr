@@ -1,0 +1,60 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1320px;height:640px;background:#E9E9E6;font-family:-apple-system,"SF Pro Text",Helvetica,sans-serif;color:#1C1B1A;padding:24px 30px}
+h1{font-size:17px;color:#676E7C;font-weight:600;margin-bottom:14px}
+.row{display:flex;gap:26px}
+.cap{font-size:14px;color:#163B66;font-weight:700;margin:0 0 8px 4px}.cap .n{color:#D14D41}
+.win{border-radius:12px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.2);background:#F6F6F4;position:relative}
+.tb{height:30px;background:#ECECE9;display:flex;align-items:center;padding:0 12px;gap:7px;font-size:13px;color:#676E7C;border-bottom:1px solid #DADAD6}
+.tb i{width:12px;height:12px;border-radius:6px;display:inline-block}
+.lock{background:#12325A;color:#FFFCF0;text-align:center;overflow:hidden}
+.glyph{width:52px;height:52px;border-radius:13px;background:#163B66;border:2px solid #FFFCF0;margin:60px auto 0;position:relative}
+.glyph:before{content:"";position:absolute;left:11px;top:16px;width:10px;height:10px;border-radius:5px;background:#D14D41}
+.glyph:after{content:"";position:absolute;left:26px;top:18px;width:15px;height:3px;background:#FFFCF0;box-shadow:0 6px 0 #FFFCF0}
+.wm{font-size:26px;font-weight:700;margin-top:14px}.sub{font-size:13px;color:#9FB6D0;margin-top:6px}
+.lf{width:300px;margin:28px auto 0;height:32px;border-radius:7px;background:rgba(255,252,240,.1);border:1px solid rgba(255,252,240,.25);text-align:left;padding:0 10px;line-height:30px;color:#9FB6D0;font-size:13px}
+.lb{width:300px;margin:10px auto 0;height:32px;border-radius:7px;background:#FFFCF0;color:#12325A;line-height:32px;font-size:13px;font-weight:600}
+.ll{margin-top:16px;font-size:13px;color:#9FB6D0;text-decoration:underline;text-underline-offset:3px}
+.new{outline:2px dashed #D14D41;outline-offset:3px;border-radius:6px}
+.form{padding:18px 28px;font-size:13px}
+.sec{font-weight:600;color:#676E7C;font-size:12px;margin:14px 0 6px}
+.r{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid #E4E4E0}
+.btn{background:#fff;border:1px solid #CFCFCB;border-radius:6px;padding:3px 12px;font-size:13px}
+.sw{width:32px;height:18px;border-radius:9px;background:#163B66;position:relative}.sw:after{content:"";position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:7px;background:#fff}
+.dim{position:absolute;inset:30px 0 0 0;background:rgba(0,0,0,.18)}
+.sheet{position:absolute;left:90px;right:90px;top:30px;background:#F6F6F4;border-radius:0 0 10px 10px;box-shadow:0 10px 24px rgba(0,0,0,.25);padding:18px 22px;font-size:13px}
+.sheet h3{font-size:15px;margin-bottom:10px}
+.f{display:flex;align-items:center;gap:10px;margin:7px 0}.f span{width:130px;text-align:right;color:#444}
+.f div{flex:1;height:24px;background:#fff;border:1px solid #CFCFCB;border-radius:5px;padding:0 8px;line-height:22px;letter-spacing:2px}
+.acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.def{background:#163B66;color:#fff;border-color:#163B66}
+.foot{font-size:11px;color:#676E7C;margin:6px 0 0 140px;line-height:1.35}
+</style></head><body>
+<h1>ldgr · Shared vault pilot (spec 003) · Mac · new elements outlined in ember</h1>
+<div class="row">
+<div><div class="cap"><span class="n">1</span> · Unlock window</div>
+<div class="win" style="width:560px;height:520px"><div class="tb"><i style="background:#EC6A5E"></i><i style="background:#F4BF4F"></i><i style="background:#61C554"></i><span style="margin-left:180px">ldgr</span></div>
+ <div class="lock" style="height:490px"><div class="glyph"></div><div class="wm">ldgr</div><div class="sub">Locked. Enter your master password.</div>
+ <div class="lf">Master password</div><div class="lb">Unlock</div>
+ <div style="margin-top:14px;font-size:13px">Unlock with Touch ID</div>
+ <div class="ll new" style="display:inline-block;padding:2px 6px">Use Recovery Code</div></div></div></div>
+
+<div><div class="cap"><span class="n">2</span> · Settings › Security, with Change Master Password…</div>
+<div class="win" style="width:680px;height:520px"><div class="tb"><i style="background:#EC6A5E"></i><i style="background:#F4BF4F"></i><i style="background:#61C554"></i><span style="margin-left:260px">Settings</span></div>
+ <div class="form"><div class="sec">Security</div>
+  <div class="r"><span>Touch ID</span><span class="sw"></span></div>
+  <div class="r"><span>Auto-Lock</span><span class="btn">5 minutes ⌄</span></div>
+  <div class="r new"><span>Master password</span><span class="btn">Change Master Password…</span></div>
+  <div class="r new"><span>Recovery code</span><span class="btn">New Recovery Code…</span></div>
+  <div style="color:#676E7C;font-size:11px;margin-top:6px">Locking closes the vault and clears what's on screen. The master password always works.</div>
+  <div class="sec">Data</div><div class="r"><span>Export</span><span class="btn">Export…</span></div></div>
+ <div class="dim"></div>
+ <div class="sheet new"><h3>Change Master Password</h3>
+  <div class="f"><span>Current password</span><div>••••••••••••</div></div>
+  <div class="f"><span>New password</span><div>••••••••••••••••</div></div>
+  <div class="f"><span>Confirm</span><div>••••••••••••••••</div></div>
+  <div class="foot">Strong: at least 12 characters, hard to guess. Your recovery code doesn't change, and Touch ID keeps working.</div>
+  <div class="acts"><span class="btn">Cancel</span><span class="btn def">Save</span></div></div>
+</div></div>
+</div>
+</body></html>

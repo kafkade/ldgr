@@ -1,0 +1,141 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1320px;height:1300px;background:#E9E9E6;font-family:-apple-system,"SF Pro Text",Helvetica,sans-serif;color:#1C1B1A;padding:24px 30px}
+h1{font-size:17px;color:#676E7C;font-weight:600;margin-bottom:14px;letter-spacing:.2px}
+.row{display:flex;gap:22px;zoom:.74;margin-bottom:26px}
+.cap{font-size:14px;color:#163B66;font-weight:700;margin:0 0 8px 6px}
+.cap .n{color:#D14D41}
+.phone{width:390px;height:780px;border-radius:44px;background:#1C1B1A;padding:10px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.screen{width:100%;height:100%;border-radius:36px;overflow:hidden;background:#F6F6F4;position:relative}
+.screen.lock{background:#12325A;color:#FFFCF0}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.28)}
+.sheet{position:absolute;left:0;right:0;bottom:0;top:46px;background:#F6F6F4;border-radius:14px 14px 0 0;padding:0 16px}
+.bar{display:flex;justify-content:space-between;align-items:center;height:52px;font-size:17px}
+.bar .t{font-weight:600}.bar a{color:#163B66;text-decoration:none}
+.status{height:44px;display:flex;justify-content:space-between;align-items:center;padding:0 28px;font-size:15px;font-weight:600}
+.lbl{font-size:13px;color:#676E7C;text-transform:uppercase;margin:16px 4px 6px;letter-spacing:.3px}
+.group{background:#FFFFFF;border-radius:10px;overflow:hidden}
+.cell{display:flex;justify-content:space-between;align-items:center;min-height:44px;padding:0 14px;font-size:16px;border-bottom:1px solid #ECECEA}
+.cell:last-child{border-bottom:none}
+.cell.link span:first-child{color:#163B66}
+.foot{font-size:12px;color:#676E7C;margin:6px 4px 0;line-height:1.35}
+.mut{color:#676E7C}
+.toggle{width:46px;height:28px;border-radius:14px;background:#163B66;position:relative}
+.toggle:after{content:"";position:absolute;right:2px;top:2px;width:24px;height:24px;border-radius:12px;background:#fff}
+.toggle.off{background:#D9D9D5}.toggle.off:after{left:2px;right:auto}
+.primary{margin-top:18px;background:#163B66;color:#FFF;text-align:center;border-radius:12px;height:50px;line-height:50px;font-size:17px;font-weight:600}
+.primary.off{background:#C9CED6}
+.body{font-size:15px;line-height:1.4;margin:6px 4px 0}
+.code{background:#fff;border-radius:12px;padding:16px 10px;margin-top:14px;text-align:center;font-family:"SF Mono",Menlo,monospace;font-size:21px;letter-spacing:1.5px;line-height:1.7;font-weight:600;color:#163B66}
+.field{background:#fff;border-radius:10px;height:46px;display:flex;align-items:center;padding:0 14px;font-size:16px;margin-top:8px;border:1px solid #E1E1DD}
+.field.err{border-color:#D14D41}
+.field .ph{color:#A3A8B0}
+.dots{letter-spacing:3px}
+.count{font-size:12px;color:#676E7C;margin:6px 4px 0;text-align:right}
+.error{font-size:13px;color:#B23A2F;margin:8px 4px 0;line-height:1.35}
+.note{display:flex;gap:8px;font-size:13px;background:#E3ECF6;color:#163B66;border-radius:10px;padding:10px 12px;margin-top:12px;line-height:1.38}
+.warn{background:#FBEAE7;color:#8E2C22}
+.glyph{width:64px;height:64px;border-radius:16px;background:#163B66;border:2px solid #FFFCF0;margin:120px auto 0;position:relative}
+.glyph:before{content:"";position:absolute;left:14px;top:20px;width:12px;height:12px;border-radius:6px;background:#D14D41}
+.glyph:after{content:"";position:absolute;left:32px;top:22px;width:18px;height:3px;background:#FFFCF0;box-shadow:0 7px 0 #FFFCF0}
+.wm{text-align:center;font-size:30px;font-weight:700;margin-top:18px;letter-spacing:.5px}
+.sub{text-align:center;font-size:14px;color:#9FB6D0;margin-top:8px}
+.lockfield{margin:36px 28px 0;height:46px;border-radius:10px;background:rgba(255,252,240,.1);border:1px solid rgba(255,252,240,.25);display:flex;align-items:center;padding:0 14px;color:#9FB6D0;font-size:16px}
+.lockbtn{margin:14px 28px 0;height:50px;border-radius:12px;background:#FFFCF0;color:#12325A;text-align:center;line-height:50px;font-size:17px;font-weight:600}
+.lockbio{margin:22px 28px 0;text-align:center;color:#FFFCF0;font-size:15px}
+.locklink{margin:16px 28px 0;text-align:center;color:#9FB6D0;font-size:15px;text-decoration:underline;text-underline-offset:3px}
+.new{outline:2px dashed #D14D41;outline-offset:3px;border-radius:8px}
+.alert{position:absolute;left:44px;right:44px;top:250px;background:rgba(250,250,248,.97);border-radius:14px;text-align:center;overflow:hidden;color:#1C1B1A}
+.alert .b{padding:18px 16px 16px}.alert h2{font-size:17px;margin-bottom:6px}.alert p{font-size:13px;line-height:1.35}
+.alert .btn{border-top:1px solid #D4D4D0;height:44px;line-height:44px;font-size:17px;color:#163B66}
+.alert .btn.p{font-weight:600}.alert .btn.d{color:#B23A2F}
+.legend{font-size:13px;color:#676E7C;margin:-6px 0 0 2px}
+</style></head><body>
+<h1>ldgr · Shared vault pilot (spec 003) · iPhone · new or changed elements outlined in ember</h1>
+<div class="row">
+
+<div><div class="cap"><span class="n">1</span> · Creation: recovery code</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div style="padding:0 16px"><div class="bar"><a>Cancel</a><span class="t">Recovery Code</span><span style="width:50px"></span></div>
+  <div class="body">If you forget your master password, this code is the only way back into your vault. Write it on paper and keep it somewhere safe.</div>
+  <div class="code new">7QK2M&nbsp;&nbsp;R4XHT&nbsp;&nbsp;9BWDN<br>EF3PA&nbsp;&nbsp;Z6YCV&nbsp;&nbsp;1GJ8S</div>
+  <div class="foot">30 characters. Nobody, including ldgr, can reset your password or this code for you.</div>
+  <div class="group" style="margin-top:18px"><div class="cell"><span>I've written it down</span><span class="toggle"></span></div></div>
+  <div class="primary">Continue</div>
+ </div></div></div></div>
+
+<div><div class="cap"><span class="n">2</span> · Creation: confirm, with a typo</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div style="padding:0 16px"><div class="bar"><a>‹ Back</a><span class="t">Recovery Code</span><span style="width:50px"></span></div>
+  <div class="body">Type the recovery code from your paper. Spaces and dashes don't matter.</div>
+  <div class="field err"><span class="dots">••••• ••••• ••••• ••••• ••••• •••••</span></div>
+  <div class="count new">30 of 30 characters</div>
+  <div class="error new">That has a typo. Check each character against your paper.</div>
+  <div class="primary">Confirm and Create Vault</div>
+  <div style="text-align:center;color:#163B66;margin-top:16px;font-size:15px">Show the Code Again</div>
+ </div></div></div></div>
+
+<div><div class="cap"><span class="n">3</span> · Unlock</div><div class="phone"><div class="screen lock">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="glyph"></div><div class="wm">ldgr</div>
+ <div class="sub">Locked. Enter your master password.</div>
+ <div class="lockfield">Master password</div>
+ <div class="lockbtn">Unlock</div>
+ <div class="lockbio">Unlock with Face ID</div>
+ <div class="locklink new">Use Recovery Code</div>
+</div></div></div>
+
+<div><div class="cap"><span class="n">4</span> · Recovery: enter the code</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="sheet"><div class="bar"><a>Cancel</a><span class="t">Recovery Code</span><span style="width:50px"></span></div>
+  <div class="body">Type the recovery code you wrote down when you created this vault.</div>
+  <div class="field err new"><span class="dots">••••• ••••• ••••• ••••• ••••• •••••</span></div>
+  <div class="error">This code doesn't open this vault.</div>
+  <div class="primary">Open Vault</div>
+  <div class="foot" style="margin-top:14px">Other messages: "That has a typo…", "A recovery code has 30 characters.", "This code needs a newer version of ldgr."</div>
+ </div></div></div></div>
+</div>
+
+<div class="row">
+<div><div class="cap"><span class="n">5</span> · Recovery: new master password</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div style="padding:0 16px" class="new"><div class="bar"><span style="width:50px"></span><span class="t">New Master Password</span><span style="width:50px"></span></div>
+  <div class="body">Your recovery code opened the vault. Choose a new master password to continue.</div>
+  <div class="field"><span class="dots">••••••••••••••••</span></div>
+  <div class="field"><span class="dots">••••••••••••••••</span></div>
+  <div class="foot">Strong: at least 12 characters, hard to guess.</div>
+  <div class="primary">Save and Continue</div>
+  <div class="foot" style="margin-top:12px">Until you save, your old password still opens the vault. Your recovery code doesn't change.</div>
+ </div></div></div></div>
+
+<div><div class="cap"><span class="n">6</span> · Settings › Security</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div style="padding:0 16px"><div class="bar"><span></span><span class="t">Settings</span><a>Done</a></div>
+  <div class="lbl">Security</div>
+  <div class="group"><div class="cell"><span>Face ID</span><span class="toggle"></span></div>
+   <div class="cell"><span>Lock When Leaving</span><span class="mut">Immediately ›</span></div>
+   <div class="cell"><span>Auto-Lock</span><span class="mut">5 minutes ›</span></div>
+   <div class="cell link new"><span>Change Master Password…</span><span class="mut">›</span></div>
+   <div class="cell link new"><span>New Recovery Code…</span><span class="mut">›</span></div></div>
+  <div class="foot">Locking closes the vault and clears what's on screen. The master password always works.</div>
+  <div class="lbl">Data</div><div class="group"><div class="cell link"><span>Export…</span><span class="mut">›</span></div></div>
+ </div></div></div></div>
+
+<div><div class="cap"><span class="n">7</span> · New recovery code: saved</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div class="sheet"><div class="bar"><span style="width:50px"></span><span class="t">New Recovery Code</span><a>Done</a></div>
+  <div class="body" style="margin-top:10px"><b>New recovery code saved.</b></div>
+  <div class="note new">Your old code no longer opens this vault. Someone who saw it could still open an older copy of it, and a new code doesn't change the vault's key.</div>
+  <div class="foot" style="margin-top:14px">Steps before this: current password → the new code (as in 1) → type it back (as in 2).</div>
+ </div></div></div></div>
+
+<div><div class="cap"><span class="n">8</span> · Vault from an earlier build</div><div class="phone"><div class="screen">
+ <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+ <div style="padding:0 16px"><div class="bar"><span></span><span class="t">Vault Can't Be Opened</span><span></span></div>
+  <div class="note warn new">This vault was made by an earlier test build of ldgr and can't be opened. ldgr hasn't changed it.</div>
+  <div class="group" style="margin-top:16px"><div class="cell"><span style="color:#B23A2F">Reset…</span><span></span></div></div>
+  <div class="foot">Reset permanently deletes everything in this app's vault folder. Type RESET to confirm.</div>
+  <div class="foot" style="margin-top:14px">Same screen, other messages: damaged, doesn't belong to its key file, made by a newer ldgr (no reset), can't open encrypted data safely (no reset).</div>
+ </div></div></div></div>
+</div>
+</body></html>
