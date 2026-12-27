@@ -90,7 +90,7 @@ export default function SettingsPage() {
         </h2>
         <p className="text-xs text-[var(--color-text-secondary)]">
           ldgr — Zero-knowledge personal finance. Built with Rust (WASM),
-          Next.js, and sql.js. Apache-2.0 license.
+          Next.js, and sql.js. AGPL-3.0-only license.
         </p>
       </div>
     </div>

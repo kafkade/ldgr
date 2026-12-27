@@ -14,6 +14,12 @@
 > self-hosted server boundary. The iPhone + Mac alpha ([ADR-012](../adr/012-iphone-mac-first-product-direction.md))
 > adds Apple trust boundaries — iCloud Keychain for the wrapped vault header and CloudKit for sync
 > records — which will be documented here when ADR-013 lands.
+>
+> **Shared vault format (2026-12-26):** ldgr adopts kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy
+> ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). Its
+> [limits of the protection](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#limits-of-the-protection) then apply,
+> and this document is rewritten against it as ldgr adopts it. Until then it describes the current code.
 
 ldgr is a **zero-knowledge, local-first** personal finance app. Financial data is
 client-encrypted in the vault container and canonical sync batches; native working

@@ -301,7 +301,7 @@ Community providers could cover additional data sources:
 ## Publishing
 
 1. Name your crate `ldgr-provider-<name>` (e.g., `ldgr-provider-alpha-vantage`).
-2. Set `license = "Apache-2.0"` (or your choice — ldgr-core is Apache-2.0).
+2. Set `license = "AGPL-3.0-only"`, or a licence compatible with it: ldgr-core is AGPL-3.0-only.
 3. Include a README with setup instructions, API key configuration, and TOS link.
 4. Publish to crates.io: `cargo publish`.
 5. Open a PR to add your provider to the table above in this guide.

@@ -36,10 +36,10 @@ services:
       retries: 3
       start_period: 10s
 
-  # Web app + admin panel (Apache-2.0), served as a static export by Caddy and
+  # Web app + admin panel, served as a static export by Caddy and
   # reverse-proxying the JSON API to `server`, so the panel is reachable out of
   # the box at http://<host>:${LDGR_WEB_PORT}/admin — no separate host needed.
-  # The AGPL `server` never serves these assets (ADR-006 / ADR-008 §7).
+  # The `server` never serves these assets (ADR-008 §7).
   web:
     image: ghcr.io/kafkade/ldgr-web:${LDGR_VERSION:-latest}
     # To build locally from source instead of pulling, comment out `image:`

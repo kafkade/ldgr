@@ -65,6 +65,11 @@ ldgr uses audited [RustCrypto](https://github.com/RustCrypto) crates exclusively
 No custom cryptographic primitives are used. All key types implement `Zeroize`
 and `ZeroizeOnDrop` for memory safety.
 
+This describes the current code. ldgr is adopting kafkade-core's shared
+[vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy
+([ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)), which uses
+XChaCha20-Poly1305, HKDF-SHA256, SHA-256 and Argon2id. That isn't built yet.
+
 ## Thank You
 
 We appreciate responsible disclosure and will credit reporters (with their

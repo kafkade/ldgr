@@ -7,6 +7,12 @@
 ADR-005 (platform priority), ADR-007 (market data out of the alpha), ADR-008 / ADR-011 (server
 dormant for the alpha), ADR-010 (Apple key source; watchOS dormant)
 **Clarifies**: ADR-004 (the SQLCipher model is the vault's internal canonical form)
+**Amended by**: [ADR-016](016-adopt-shared-kafkade-vault-format.md) (2026-12-26) — ldgr adopts kafkade-core's
+shared vault format with the Protected policy. D-05 keeps its two roots, the device-only daily unlock, the
+wrapped header in iCloud Keychain and the password slot out of CloudKit, but the recovery key becomes the shared
+30-character recovery code, and backups open only with their own passphrase. D-07's envelope becomes the shared
+sealed record and streams. D-14's format freeze becomes kafkade-core's Phase 4; until then, use only data you
+can afford to lose.
 
 > Product-level decision record for the alpha re-baseline. Scope, requirements and acceptance
 > criteria live in [release-alpha.md](../release-alpha.md). The vault, key-custody and sync

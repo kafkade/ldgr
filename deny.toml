@@ -1,0 +1,36 @@
+# The licence check for the dependencies ldgr ships: ldgr-ffi, inside the iPhone + Mac app's
+# XCFramework, with its default features (no `server-sync`), for every target
+# bindings/swift/build-xcframework.sh builds, without dev-dependencies. Keep [graph] in step with that
+# script. The CLI, server, WASM and web code are dormant and outside this graph. Swift or binary
+# dependencies aren't seen here; none exist today, and one needs its licence checked by hand, as does a
+# new or upgraded MPL-2.0 crate (for an "Incompatible With Secondary Licenses" notice).
+
+[graph]
+targets = [
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "x86_64-apple-ios",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+exclude-dev = true
+
+[licenses]
+confidence-threshold = 0.8
+# AGPL-3.0-only is ldgr's own licence; the others are exactly the ones the shipped graph uses.
+allow = [
+    "AGPL-3.0-only",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# The bundled SQLCipher build also declares SQLite's public-domain blessing and WTFPL, which the FSF
+# lists as GPL-compatible. Both are allowed for this crate only.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]

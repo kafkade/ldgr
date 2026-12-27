@@ -1,8 +1,8 @@
 /**
  * Admin API client for the ldgr sync server.
  *
- * The sync server (`crates/ldgr-server`, AGPL-3.0) is headless and API-only: its
- * admin surface (`/api/v1/admin/*`, #176) returns JSON that this Apache-2.0 web
+ * The sync server (`crates/ldgr-server`) is headless and API-only: its
+ * admin surface (`/api/v1/admin/*`, #176) returns JSON that this web
  * app renders (ADR-008 §7). This module is the typed HTTP boundary — plain
  * `fetch` with a `Bearer` session token — used by the admin panel screens (#179).
  *

@@ -116,6 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+<!-- Maintainer: change the date below to the day this pull request merges, if it isn't 2026-12-26. -->
+- **ldgr is now licensed AGPL-3.0-only** (2026-12-26), all of it, following kafkade's [licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md) and the amended [ADR-006](docs/adr/006-licensing.md): anyone who distributes a changed version, or runs a changed server for others, must offer its source. Before, everything except the sync server was Apache-2.0. The ldgr name, mark and icon are covered by the new [names policy](TRADEMARKS.md). Releases up to v1.2.0 stay available under their earlier licences. Outside code isn't accepted for now, so the DCO sign-off is gone ([CONTRIBUTING](CONTRIBUTING.md)). CI checks that the app's shipped Rust dependencies allow AGPL-3.0 (`deny.toml`).
 - The Transactions list shows each transaction's payee, date and where the money went (`Dec 5 · Groceries ← Visa`), with the amount moved, instead of one posting's account and a green or red amount
 - Deleting a transaction now asks for confirmation and is versioned: if the transaction changed on another device or window since you opened it, nothing is deleted and you're asked to look again
 - The iPhone and Mac app has its ldgr icon (the ember dot and equals sign on navy) in light, dark and tinted Home Screen and Dock appearances, and uses ldgr's navy as its accent colour (light blue in dark mode). The two sides of a sync conflict are labelled with their own symbols as well as colours

@@ -5,7 +5,8 @@
 **Decision makers**: @kafkade  
 **Amended by**: [ADR-012](012-iphone-mac-first-product-direction.md) — on Apple, daily unlock uses a device-only biometric Keychain item and the wrapped header syncs via iCloud Keychain; watchOS is dormant; SQLCipher via CommonCrypto is evaluated.  
 **Amended by**: #359 ([validation](../validations/apple-xcframework-sqlcipher.md)) — shipped Apple builds (`-p ldgr-ffi`, the XCFramework) now use SQLCipher with **CommonCrypto** (no vendored OpenSSL; whole-workspace dev builds on a Mac may still unify onto OpenSSL), watchOS slices are no longer built, and every keyed open first verifies SQLCipher is active and the key is in effect (`cipher_version`, `cipher_status`), refusing to open otherwise. The vendored-OpenSSL notes below apply only to non-Apple targets.  
-**Amended by**: [ADR-013](013-alpha-vault-key-custody-and-cloudkit-sync.md) (proposed) — the database key is derived with the vault id as salt (`ldgr/v2/sqlcipher`).
+**Amended by**: [ADR-013](013-alpha-vault-key-custody-and-cloudkit-sync.md) (proposed) — the database key is derived with the vault id as salt (`ldgr/v2/sqlcipher`).  
+**Amended by**: [ADR-016](016-adopt-shared-kafkade-vault-format.md) (2026-12-26) — replacing the ADR-013 line above, the database key is derived from the vault key as the shared vault format's [Keys](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#keys) define, and the store opens by the shared [safe opening](https://github.com/kafkade/kafkade-core/blob/main/docs/design.md#safe-opening) rules and key check, from kafkade-core's Phase 1. SQLCipher with a raw 32-byte key stays. The current code still uses `ldgr-sqlcipher-key-v1`.
 
 ## Context
 

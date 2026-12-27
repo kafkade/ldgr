@@ -108,6 +108,9 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain*'
               - '.github/workflows/ci.yml'
+              # The licence check (audit job): its config, and the script whose targets it mirrors.
+              - 'deny.toml'
+              - 'bindings/swift/build-xcframework.sh'
             apple:
               - *rust
               - '.github/scripts/**'
@@ -303,7 +306,8 @@ jobs:
       - run: cargo check -p ldgr-core --all-features
       - run: cargo check -p ldgr-ffi -p uniffi-bindgen
 
-  # Audits the whole lockfile (shipped and dormant crates): security stays gating.
+  # Audits the whole lockfile (shipped and dormant crates): security stays gating. Then checks the
+  # licences of the dependencies the app ships (deny.toml): each must allow AGPL-3.0-only.
   audit:
     name: Security audit
     needs: changes
@@ -322,6 +326,12 @@ jobs:
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit Cargo.lock
         run: cargo audit --file Cargo.lock
+      # Same tool and version as kafkade/toku and kafkade/fond.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.2
+      - name: Licences of shipped dependencies
+        run: cargo deny --manifest-path crates/ldgr-ffi/Cargo.toml --locked check licenses
 
   # ── Swift / iOS / macOS ───────────────────────────────────────────────────────
 

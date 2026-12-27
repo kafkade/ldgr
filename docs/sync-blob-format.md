@@ -6,6 +6,11 @@ Related: [ADR-003 (Sync & Conflict Resolution)](adr/003-sync-conflict-resolution
 [ADR-004 (Data Model)](adr/004-data-model.md),
 [Vault Format Spec](security/vault-format-spec.md)
 
+> **Being replaced (ADR-016, 2026-12-26).** Alpha sync uses kafkade-core's shared
+> [sealed records and batches](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#sealed-record), not this format
+> ([ADR-016](adr/016-adopt-shared-kafkade-vault-format.md)), from kafkade-core's Phase 3. This document
+> describes the current code. There is no import or compatibility path from this format.
+
 This document specifies the byte layout of the `.enc` **batch blobs** moved by the
 sync transports (`{vault_id}/batches/{device_id}/{batch_id}.enc`). The blob is the
 unit of cross-device sync: one device composes its pending outbox events into a

@@ -9,6 +9,12 @@
 > accounting tool. Alpha sync uses the CloudKit private database; the CLI, server, web, watch and
 > market-data designs below are dormant. Where this document disagrees on scope or platform
 > priority, release-alpha.md wins.
+>
+> **Shared vault format (2026-12-26).** [ADR-016](adr/016-adopt-shared-kafkade-vault-format.md) adopts
+> kafkade-core's shared [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy. Its
+> keys, sealed records, recovery code, pointer and backup file replace the vault, encryption, recovery and
+> backup designs below when ldgr moves to the shared code. None of it is built yet. All of ldgr is
+> AGPL-3.0-only since 2026-12-26 (ADR-006, amended), with the names policy in `TRADEMARKS.md`.
 
 ---
 
@@ -40,7 +46,7 @@
 | **GitHub** | `github.com/kafkade/ldgr` |
 | **Crate** | `ldgr` (crates.io) |
 | **npm** | `ldgr` (npmjs.com) |
-| **License** | Apache-2.0 (all components except sync server: AGPL-3.0) |
+| **License** | AGPL-3.0-only, all components (ADR-006, amended 2026-12-26); names policy in `TRADEMARKS.md` |
 | **Target audience** | Privacy-conscious power users, plain-text accounting community |
 
 **Pronunciation**: "ledger" — the name is "ledger" with vowels removed, in the tradition of cryptic/A24-style naming.
@@ -376,7 +382,7 @@ This avoids pulling reqwest into WASM (large dependency) and uses platform netwo
 
 ### ADR-006: Licensing — Apache-2.0 with AGPL Server + DCO
 
-**Status**: Accepted
+**Status**: Accepted; superseded on 2026-12-26: all of ldgr is AGPL-3.0-only, with the kafkade names policy and no DCO ([ADR-006](adr/006-licensing.md), amended). The text below is history.
 
 **Context**: Need to balance maximum adoption, contributor friendliness, App Store compatibility, and SaaS fork prevention.
 
@@ -1311,10 +1317,10 @@ Lock event   → WidgetDataManager.clearOnLock() → removes cache → reloads t
 ```text
 ldgr/
 ├── Cargo.toml                  # Workspace manifest
-├── LICENSE                     # Apache-2.0
+├── LICENSE                     # AGPL-3.0-only
 ├── README.md
 ├── CONTRIBUTING.md
-├── DCO                         # Developer Certificate of Origin
+├── TRADEMARKS.md               # Names policy
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml             # Build + test all platforms
@@ -1323,7 +1329,7 @@ ldgr/
 │   └── ISSUE_TEMPLATE/
 │
 ├── crates/
-│   ├── ldgr-core/             # Core library (Apache-2.0)
+│   ├── ldgr-core/             # Core library
 │   │   ├── Cargo.toml
 │   │   └── src/
 │   │       ├── lib.rs
@@ -1338,7 +1344,7 @@ ldgr/
 │   │       ├── budget/        # Budget engine, recurring detection
 │   │       └── goals/         # Goal tracking, projections
 │   │
-│   ├── ldgr-cli/              # CLI application (Apache-2.0)
+│   ├── ldgr-cli/              # CLI application
 │   │   ├── Cargo.toml
 │   │   └── src/
 │   │       ├── main.rs
@@ -1346,9 +1352,9 @@ ldgr/
 │   │       ├── tui/           # ratatui market tracker, interactive views
 │   │       └── session.rs     # MEK session management
 │   │
-│   └── ldgr-server/           # Sync server (AGPL-3.0)
+│   └── ldgr-server/           # Sync server
 │       ├── Cargo.toml
-│       ├── LICENSE             # AGPL-3.0 (overrides workspace)
+│       ├── LICENSE             # AGPL-3.0-only, the same as the root
 │       ├── Dockerfile          # Multi-stage build (rust → debian-slim)
 │       └── src/
 │           ├── main.rs         # Axum entry point, tracing setup
@@ -1380,7 +1386,7 @@ ldgr/
 │           └── LdgrSwift/     # Idiomatic Swift async wrappers
 │
 ├── apps/
-│   ├── ios/                   # iOS/iPadOS/watchOS app (Apache-2.0)
+│   ├── ios/                   # iOS/iPadOS/watchOS app
 │   │   ├── project.yml        # XcodeGen spec (iOS + watchOS targets)
 │   │   ├── LdgrShared/        # Shared types (compiled into iOS + watchOS)
 │   │   │   └── Sources/
@@ -1403,7 +1409,7 @@ ldgr/
 │   │   │   └── Sources/
 │   │   │       ├── LdgrWidgets.swift
 │   │   │       └── Views/    # NetWorthWidget, BudgetWidget, PortfolioWidget
-│   └── web/                   # Next.js web app (Apache-2.0)
+│   └── web/                   # Next.js web app
 │       ├── package.json
 │       ├── next.config.js
 │       ├── src/
@@ -1660,7 +1666,7 @@ ldgr/
 | 6 | **Argon2id too slow on mobile** — vault unlock takes > 5s on older iPhones | Medium | Medium | Benchmark on target devices in Phase 0. Adjust mobile params. Consider progressive unlock (show cached data while deriving key). |
 | 7 | **SQLite WASM performance** — sql.js overhead in browser | Low | Medium | Benchmark in Phase 5. Consider lighter alternatives (absurd-sql, wa-sqlite). Core queries are simple (no complex joins). |
 | 8 | **iCloud Drive sync unreliability** — data loss from file coordination bugs | Medium | High | iCloud Drive is backup-only transport (single file), NOT event sync transport. API-based sync (Dropbox, WebDAV, server) for events. |
-| 9 | **Single maintainer bottleneck** — project stalls | High | High | Good documentation, contribution guides, DCO. Phase 1 usable standalone. Community engagement early. |
+| 9 | **Single maintainer bottleneck** — project stalls | High | High | Good documentation, contribution guides. Phase 1 usable standalone. Community engagement early. |
 | 10 | **Cryptographic implementation bugs** — security vulnerability | Low | Critical | Use audited RustCrypto crates only. Property-based tests. External security review before 1.0. No custom crypto primitives. |
 
 ---

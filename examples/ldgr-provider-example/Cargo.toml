@@ -3,7 +3,7 @@ name = "ldgr-provider-example"
 version = "0.1.0"
 edition = "2024"
 description = "Example ldgr market data provider — template for community providers"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 
 [dependencies]
 ldgr-core = { path = "../../crates/ldgr-core", features = ["market"] }
