@@ -67,7 +67,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # Web app + admin panel image (Apache-2.0 static export served by Caddy).
+  # Web app + admin panel image (static export served by Caddy).
   # Same tag/dispatch triggers as `docker` above — NOT a pull-request merge gate,
   # so it needs no entry in kafkade/github-infra required_status_checks.
   docker-web:

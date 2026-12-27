@@ -1,10 +1,9 @@
 # ldgr web — Caddy config baked into the `ldgr-web` image (apps/web/Dockerfile).
 #
-# Caddy serves the Apache-2.0 web app + admin panel as a static Next.js export
+# Caddy serves the web app + admin panel as a static Next.js export
 # and reverse-proxies the JSON API to the ldgr-server container, so the panel and
 # the API share a single origin and the panel is reachable out of the box
-# (`docker compose up`). The AGPL ldgr-server never serves these web assets
-# (ADR-006 licensing split; ADR-008 §7).
+# (`docker compose up`). ldgr-server never serves these web assets (ADR-008 §7).
 
 :8080 {
 	encode zstd gzip

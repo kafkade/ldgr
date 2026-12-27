@@ -1,8 +1,31 @@
 # ADR-006: Licensing — Apache-2.0 with AGPL Server + DCO
 
-**Status**: Accepted  
+**Status**: Accepted; superseded by the 2026-12-26 amendment below (relicensing done 2026-12-26)  
 **Date**: 2026-05-03  
 **Decision makers**: @kafkade  
+
+## Amendment — 2026-12-26: AGPL-3.0-only and the kafkade names policy
+
+> Approved by the maintainer on 2026-12-26, with the other decisions kafkade-core's shared design reopens for
+> ldgr ([ADR-016](016-adopt-shared-kafkade-vault-format.md)): "I approve the decisions the shared design
+> overturns for brega, ldgr and rook".
+>
+> - **Decision:** all of ldgr moves to `AGPL-3.0-only`, with the kafkade
+>   [names policy](https://github.com/kafkade/kafkade-core/blob/main/TRADEMARKS.md), like every kafkade app
+>   and shared package. The reasons and costs are in kafkade-core's
+>   [licensing](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md). This replaces the split
+>   below.
+> - **Done on 2026-12-26**, on the maintainer's order that day ("relicense the three pilots: kora, rook, and
+>   ldgr now to AGPL-3.0-only"), following kafkade-core's steps for
+>   [changing an app](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md#changing-an-app):
+>   `LICENSE` and every package's `license` field say `AGPL-3.0-only`, [`TRADEMARKS.md`](../../TRADEMARKS.md)
+>   holds the names policy, and CI checks that the app's shipped Rust dependencies allow AGPL-3.0
+>   (`deny.toml`). The table below is history.
+> - **Contributions and names, like fond and toku:** outside code isn't accepted until kafkade has a rule for
+>   taking it in for the App Store, so the DCO sign-off below is gone, with the `DCO` file. The name "ldgr" is
+>   covered by the names policy, which doesn't register trademarks, so the plan below to register it is gone
+>   too. [CONTRIBUTING.md](../../CONTRIBUTING.md) says so.
+> - Versions already released under Apache-2.0 (up to v1.2.0) stay available on those terms.
 
 ## Context
 

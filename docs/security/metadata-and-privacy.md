@@ -14,6 +14,11 @@ hosting providers can collect additional metadata under their own policies.
 > ([ADR-012](../adr/012-iphone-mac-first-product-direction.md)). The alpha's CloudKit records
 > (counts, sizes, timing, record names) and iCloud Keychain items will be inventoried here when
 > ADR-013 lands.
+>
+> **Shared vault format (2026-12-26):** alpha sync will follow kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)):
+> one zone per library, the pointer `p`, sealed records padded to set sizes, and the Protected key header.
+> The inventory follows that format when ldgr adopts it in kafkade-core's Phase 3.
 
 ## 1. Where zero knowledge ends
 

@@ -36,7 +36,7 @@ VOLUME /data
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://localhost:8080/health || exit 1
 
-# OCI image metadata. The server crate is AGPL-3.0 (see crates/ldgr-server/LICENSE).
+# OCI image metadata. The server crate is AGPL-3.0-only, like all of ldgr (see LICENSE).
 LABEL org.opencontainers.image.title="ldgr-server" \
       org.opencontainers.image.description="ldgr zero-knowledge encrypted sync server (blob relay)" \
       org.opencontainers.image.source="https://github.com/kafkade/ldgr" \

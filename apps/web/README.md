@@ -64,8 +64,8 @@ CI enforces this automatically on every PR.
 The web app includes an **admin panel** at `/admin` for managing a self-hosted
 `ldgr-server` (users, invites, server settings, storage usage, and server info).
 
-Per ADR-008 §7, the admin UI lives here in the Apache-2.0 web app and talks to
-the headless AGPL server purely over its JSON API (`/api/v1/admin/*`); the server
+Per ADR-008 §7, the admin UI lives here in the web app and talks to
+the headless server purely over its JSON API (`/api/v1/admin/*`); the server
 serves no admin HTML/JS.
 
 - **Sign-in** reuses the WASM SRP client, so the admin password is processed

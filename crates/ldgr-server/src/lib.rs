@@ -4,7 +4,7 @@
 //! application [`router`](api::router) and drive it in-process without binding a
 //! socket. The `main.rs` binary is a thin wrapper around these modules.
 //!
-//! AGPL-3.0-only — see this crate's `LICENSE`.
+//! AGPL-3.0-only, like all of ldgr — see `LICENSE`.
 
 /// Sync/auth wire-protocol version advertised by `GET /api/v1/server/info`.
 ///

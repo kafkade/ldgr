@@ -4,6 +4,12 @@
 > ldgr keeps their financial life private. **No technical background needed.**
 > If you'd like the deeper, more technical version, see
 > [Want more detail?](#want-more-detail) at the end.
+>
+> **Coming changes (2026-12-26).** ldgr is moving to the vault design shared by every kafkade app
+> ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). Your password and a spare key still open
+> your vault. The spare key becomes a shorter 30-character recovery code, and a backup file gets its own
+> passphrase: neither your password nor the recovery code opens it. None of that is built yet; this page
+> describes ldgr as it is today.
 
 ldgr is built around one simple promise:
 

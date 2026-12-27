@@ -6,6 +6,11 @@
 > specification is [`vault-format-spec.md`](./vault-format-spec.md); where this
 > document and the spec disagree, the spec — and ultimately the reference
 > implementation — wins.
+>
+> **Being replaced (ADR-016, 2026-12-26).** ldgr adopts kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy
+> ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). This document describes the current code, which stays until ldgr moves to
+> the shared code in kafkade-core's Phase 1. There is no import or compatibility path from this format.
 
 ## What these vectors are for
 

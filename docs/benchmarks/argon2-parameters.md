@@ -7,6 +7,11 @@ configurations. These results inform the default parameters for each platform.
 > 4 lanes; `Argon2Params::alpha_floor`). It is provisional until latency and peak memory are
 > measured on a signed build on an A13-class iPhone and a Mac and recorded in ADR-013 (#357,
 > #388). The desktop measurements below don't establish it.
+>
+> **Since 2026-12-26** ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)), ldgr uses the shared
+> vault format's [Argon2id limits](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#protected-the-key-header). Their provisional lower
+> limits are measured on the slowest supported iPhone during ldgr's kafkade-core Phase 1 pilot, and a
+> change is a format change in kafkade-core.
 
 ## How to Run
 

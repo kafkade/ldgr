@@ -22,7 +22,9 @@ double-entry bookkeeping with hledger-compatible import and export, inside an
 AES-256-GCM encrypted vault. On top, it brings the everyday features of apps like
 Monarch Money (budgets, spending, net worth) and the long-range planning of
 ProjectionLab (assets, wealth projections). No server, sync transport, or third
-party ever sees plaintext financial data.
+party ever sees plaintext financial data. The vault moves to kafkade-core's shared
+vault format with the Protected key policy (ADR-016, not built yet), which uses
+XChaCha20-Poly1305 instead of AES-256-GCM and keeps encryption at rest always on.
 
 ## Positioning
 

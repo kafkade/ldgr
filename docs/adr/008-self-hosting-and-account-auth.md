@@ -46,7 +46,8 @@ not a vault secret.
 - The change must be **backward compatible** at the server schema level — existing single-secret
   accounts must keep working (see `## Migration`).
 - Licensing split (ADR-006) must be respected: AGPL is confined to `ldgr-server`; `apps/web` and
-  `ldgr-core` are Apache-2.0.
+  `ldgr-core` are Apache-2.0. (Since ADR-006's 2026-12-26 amendment all of ldgr is AGPL-3.0-only, so
+  there is no split to respect.)
 
 ## Decision
 
@@ -248,6 +249,10 @@ difference between "password-strength security" and "≥128-bit security" for se
 AES-256-GCM envelope.
 
 ### 7. Licensing placement of the admin UI
+
+> **Note, 2026-12-26:** all of ldgr is now AGPL-3.0-only ([ADR-006](006-licensing.md), amended), so the
+> licence reasons below no longer apply. The admin UI stays in `apps/web` and the server stays API-only, as
+> ADR-005 also asks.
 
 **Recommendation: the admin UI lives in `apps/web` (Apache-2.0) and talks to a headless AGPL
 server over HTTP/JSON. `ldgr-server` serves no admin HTML/JS.**

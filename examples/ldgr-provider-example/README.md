@@ -32,4 +32,4 @@ See the [Provider Development Guide](../../docs/provider-development-guide.md) f
 
 ## License
 
-Apache-2.0
+AGPL-3.0-only, like all of ldgr ([LICENSE](../../LICENSE)).

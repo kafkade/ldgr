@@ -26,6 +26,8 @@ ldgr is being re-baselined to a **personal alpha for iPhone and Mac** — see [A
 
 Dormant code stays in the repository but is not advanced or released. The sections below describe the existing CLI and server.
 
+> **Changing (ADR-016).** ldgr adopts kafkade-core's shared [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy ([ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)). The cipher becomes XChaCha20-Poly1305, the recovery key becomes a 30-character recovery code, and an encrypted backup opens only with its own passphrase. The current vault format, recovery key and key hierarchy below get no import or compatibility path. None of that is built yet.
+
 ## Features
 
 - **Zero-knowledge encryption** — client-side AES-256-GCM with Argon2id key derivation. The vault key hierarchy ensures data is encrypted before it leaves your device.
@@ -184,7 +186,7 @@ ldgr is a monorepo with a shared Rust core and platform-specific frontends:
 ```text
 crates/ldgr-core/    Shared Rust library (crypto, accounting, storage, sync)
 crates/ldgr-cli/     CLI binary (clap + ratatui TUI)
-crates/ldgr-server/  Sync server (Axum, AGPL-3.0 licensed)
+crates/ldgr-server/  Sync server (Axum)
 bindings/swift/      UniFFI-generated Swift bindings
 apps/ios/            SwiftUI app
 apps/web/            Next.js + WASM app
@@ -240,10 +242,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow details.
 
 ## License
 
-All components are licensed under [Apache-2.0](LICENSE), except the sync server (`crates/ldgr-server/`) which is licensed under [AGPL-3.0](crates/ldgr-server/LICENSE).
+[AGPL-3.0-only](LICENSE), all of ldgr. Anyone who distributes a changed version, or runs a changed server for others, must offer its source. The ldgr name, mark and icon aren't part of the licence; see [TRADEMARKS.md](TRADEMARKS.md). Releases up to v1.2.0 stay available under their earlier licences (Apache-2.0, with the sync server under AGPL-3.0). Material from elsewhere, such as the brand fonts, keeps its own terms; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
-See [ADR-006](docs/ldgr-architecture.md#adr-006-licensing--apache-20-with-agpl-server--dco) for the licensing rationale.
+Why: kafkade's [licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md) and [ADR-006](docs/adr/006-licensing.md), amended on 2026-12-26.
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting a pull request. All contributions require a DCO (Developer Certificate of Origin) sign-off.
+Issues are welcome. Outside code isn't accepted yet ([why](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md#what-it-costs)); see [CONTRIBUTING.md](CONTRIBUTING.md).

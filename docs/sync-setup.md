@@ -19,8 +19,8 @@ All encryption happens on your devices.
 > policy, adding users, and the two-secret account model — see the
 > [Self-Hosting guide](self-hosting.md).
 >
-> **Licensing note:** the sync server (`crates/ldgr-server/`) is licensed under
-> AGPL-3.0. The rest of ldgr is Apache-2.0.
+> **Licensing note:** all of ldgr, the sync server included, is licensed
+> AGPL-3.0-only ([LICENSE](../LICENSE)).
 
 ## What you'll achieve
 

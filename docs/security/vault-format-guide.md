@@ -7,6 +7,11 @@
 > [How is my data protected?](./vault-overview.md). If you need exact byte
 > offsets for re-implementation or audit, jump to the
 > [Expert specification](./vault-format-spec.md).
+>
+> **Being replaced (ADR-016, 2026-12-26).** ldgr adopts kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy
+> ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). This document describes the current code, which stays until ldgr moves to
+> the shared code in kafkade-core's Phase 1. There is no import or compatibility path from this format.
 
 This guide explains the *shape* of an ldgr vault: how keys are organized, how a
 single transaction becomes an encrypted envelope, and what actually happens when

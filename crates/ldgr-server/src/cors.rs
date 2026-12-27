@@ -1,6 +1,6 @@
 //! Scoped CORS layer for the browser-based admin panel and web client.
 //!
-//! The admin UI (`apps/web`, Apache-2.0) is a static export that can be served
+//! The admin UI (`apps/web`) is a static export that can be served
 //! from a different origin than this API. Browsers then block its `fetch` calls
 //! unless the server returns CORS headers. We grant access **only** to an
 //! explicit, operator-configured allowlist (`LDGR_ALLOWED_ORIGINS`) — never a

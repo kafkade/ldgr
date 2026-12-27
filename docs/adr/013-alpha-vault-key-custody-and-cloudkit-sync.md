@@ -1,6 +1,7 @@
 # ADR-013: Alpha Vault Format v2, Key Custody and CloudKit Sync Protocol
 
-**Status**: Proposed — requires owner approval before any affected code (ADR-012 D-14)
+**Status**: Proposed — requires owner approval before any affected code (ADR-012 D-14); partly superseded by
+[ADR-016](016-adopt-shared-kafkade-vault-format.md) (2026-12-26)
 **Date**: 2026-12-01
 **Decision makers**: @kafkade
 **Implements**: [ADR-012](012-iphone-mac-first-product-direction.md) D-05, D-07, D-08, D-09, D-14;
@@ -15,6 +16,30 @@ compaction), ADR-004 (revision log and sync tables), ADR-010 (database key deriv
 > `docs/sync-blob-format.md` (v2), written with the code. Layouts below are informative; where a
 > spec disagrees with this ADR before the format freeze, this ADR is corrected, not silently
 > overridden.
+
+## Amendment — 2026-12-26: Shared vault format (ADR-016)
+
+> Approved by the maintainer on 2026-12-26. ldgr adopts kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected
+> policy ([ADR-016](016-adopt-shared-kafkade-vault-format.md)). Where this ADR differs, ADR-016 and the shared
+> format win. The shared code isn't built yet.
+>
+> - **Superseded by the shared format:** the record format, cipher and backup. That is §1's package layout,
+>   §2 (header v2 and manifest), §3 (key derivation), §4's Argon2id bounds and 256-bit recovery key, §7's
+>   header-change steps, §9 (CloudKit layout and the registry), §10 (`LDS2` envelope), §11's producers and
+>   seed parts, §12 (registry, seeding, joining and restore), §14 (move to a new vault) and the format parts of
+>   §19. The registry becomes the shared pointer `p`. Backups are the shared backup file, open only with their
+>   own passphrase, and no longer include the key header. §6's rule that a backup from a recovery-only device
+>   needs the recovery key no longer applies.
+> - **Kept, now in the shared format:** the password-wrapped vault key; the password slot never in CloudKit;
+>   pinned headers; recovery with the code alone; no key change in place (move to a new library); streams in
+>   order.
+> - **Still ldgr's proposal (#357):** §4's `zxcvbn` policy, §5's biometric daily unlock, §8, §13 (revisions,
+>   conflicts and projection, #377), §15's behaviour and §16's states, rebuilt on the shared steps.
+> - **Dropped:** no import, carry-over or compatibility path for vault v1, this ADR's formats or its registry.
+>   No real ldgr data exists.
+> - **When:** storage and keys in kafkade-core's Phase 1, where ldgr is the Protected pilot; backups in
+>   Phase 2; sync in Phase 3. Phase 4 fixes the format, replacing this ADR's freeze.
 
 ## Context
 

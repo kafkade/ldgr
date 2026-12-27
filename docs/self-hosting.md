@@ -10,8 +10,9 @@ ldgr-server is a **zero-knowledge encrypted blob relay**. It stores and serves
 encrypted blobs but never decrypts them — it never sees your password or your
 plaintext financial data. All encryption happens on your devices.
 
-> **Licensing note:** the sync server (`crates/ldgr-server/`) is licensed under
-> AGPL-3.0. The rest of ldgr is Apache-2.0.
+> **Licensing note:** all of ldgr, the sync server included, is licensed
+> AGPL-3.0-only ([LICENSE](../LICENSE)). If you run a changed server for others,
+> you must offer them its source.
 
 ## This guide in order
 
@@ -227,10 +228,10 @@ docker compose up -d
 ## First-run admin onboarding
 
 The server is headless — it exposes only a JSON API. The **admin panel lives in
-the ldgr web app** at `/admin` (Apache-2.0), which talks to the server's
+the ldgr web app** at `/admin`, which talks to the server's
 `/api/v1/admin/*` API over HTTP (see [ADR-008 §7](adr/008-self-hosting-and-account-auth.md)).
 The compose bundle serves that web app for you from the `web` (Caddy) container;
-the AGPL server itself serves no web assets.
+the server itself serves no web assets.
 
 ### 1. Create the bootstrap admin
 

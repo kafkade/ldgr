@@ -1,7 +1,11 @@
 # Contributing to ldgr
 
-Thank you for your interest in contributing to ldgr! This document covers how to
-build the project, our development workflow, and contribution requirements.
+Thank you for your interest in ldgr! Bug reports and feature ideas are welcome as issues.
+
+**Outside code isn't accepted for now.** ldgr is licensed AGPL-3.0-only, and kafkade doesn't
+have a rule yet for taking in outside code that ships in the App Store
+([why](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md#what-it-costs)).
+This document covers how to build the project and the development workflow.
 
 ## Prerequisites
 
@@ -73,13 +77,7 @@ cargo clippy --workspace --all-targets -- -D warnings
    ```
 
 3. **Make your changes** and ensure all checks pass.
-4. **Sign off your commits** (DCO requirement — see below):
-
-   ```sh
-   git commit -s -m "feat: add my feature"
-   ```
-
-5. **Open a pull request** against `main`.
+4. **Open a pull request** against `main`.
 
 ### Commit Messages
 
@@ -100,7 +98,6 @@ For multi-component changes, include the component:
 - [ ] Tests pass (`cargo test --workspace`)
 - [ ] Clippy passes (`cargo clippy --workspace -- -D warnings`)
 - [ ] Formatting passes (`cargo fmt --check`)
-- [ ] Commits are signed off (DCO)
 - [ ] PR description follows the template
 
 ## Architecture Guidelines
@@ -130,26 +127,10 @@ Never use floating-point for financial calculations.
 - Key material must implement `Zeroize` and `ZeroizeOnDrop`.
 - `Debug` implementations must redact secret values.
 
-## Developer Certificate of Origin (DCO)
-
-All contributions to this project must be signed off under the
-[Developer Certificate of Origin](DCO) (DCO). By signing off your commits, you
-certify that you wrote the code or have the right to submit it under the
-project's license.
-
-Add the sign-off to your commits with `git commit -s` or manually:
-
-```text
-Signed-off-by: Your Name <your.email@example.com>
-```
-
-This is a lightweight alternative to a CLA (Contributor License Agreement),
-used by projects like the Linux kernel and many CNCF projects.
-
 ## License
 
-- All code except the sync server is licensed under [Apache-2.0](LICENSE).
-- The sync server (`crates/ldgr-server/`) is licensed under [AGPL-3.0](crates/ldgr-server/LICENSE).
-
-By contributing, you agree that your contributions will be licensed under the
-same license as the component you are contributing to.
+All of ldgr is licensed [AGPL-3.0-only](LICENSE), following kafkade's
+[licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md)
+([ADR-006](docs/adr/006-licensing.md)). Outside code isn't accepted until there is a rule
+for it. The ldgr name, mark and icon are covered by the [names policy](TRADEMARKS.md), not
+by the licence.
