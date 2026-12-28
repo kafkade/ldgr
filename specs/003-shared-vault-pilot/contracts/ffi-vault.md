@@ -64,7 +64,7 @@ password, code or ledger text (FR-023).
 | `FfiPendingCode begin_new_recovery_code(string current_password, u64 generation)` | New | Nothing written |
 | `FfiRemembered confirm_new_recovery_code(u64 attempt, string recovery_code, u64 generation)` | New | Writes the header |
 | `void cancel_new_recovery_code()` | New | |
-| `bytes library_id()` | New | For the Keychain item names; 16 bytes; needs an open session |
+| `bytes library_id()` | New | For the Keychain item names; 16 bytes; read from `library.khdr` without a key, so it works while locked (`NotFound` with no vault) |
 | `lock_generation`, `request_lock`, `current_session`, `finish_lock`, `close`, `is_unlocked`, `vault_name`, `storage_cipher_provider` | Same | `request_lock` also discards `PendingCodeChange` |
 | `open`, `open_with_session_key`, `export_session_key`, `needs_migration`, `migrate`, `migrate_with_session_key` | Removed | R13 |
 | `kdf_params`, `export_pending_batch`, `ingest_batch` | Moved behind `server-sync` | Dormant only (R13) |

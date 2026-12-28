@@ -3,7 +3,7 @@
 ## Project Overview
 
 ldgr is zero-knowledge, local-first personal finance: double-entry bookkeeping with
-hledger-compatible interchange, protected by AES-256-GCM envelope encryption. No sync transport,
+hledger-compatible interchange, protected by kafkade-core's shared encrypted vault. No sync transport,
 server or third party ever sees plaintext financial data.
 
 **Positioning:** privacy-first double-entry bookkeeping with hledger-compatible interchange — *not*
@@ -15,8 +15,9 @@ explicit, user-initiated import and export boundaries ([ADR-012](docs/adr/012-ip
 key policy ([ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)): XChaCha20-Poly1305, the shared key
 header and 30-character recovery code, the shared pointer instead of ADR-013's registry, and the shared backup
 file, which only its own passphrase opens. Storage and keys come in kafkade-core's Phase 1 (ldgr is the
-Protected pilot), backups in Phase 2 and sync in Phase 3. None of the shared code is built yet; this file
-describes ldgr's current code unless it says otherwise. Old ldgr formats get no import or compatibility path.
+Protected pilot), backups in Phase 2 and sync in Phase 3. The app uses kafkade-core's keys and safe store since
+spec 003 (kafkade-core `v0.2.0`); backups and sync are still to come. Old ldgr formats get no import or
+compatibility path.
 Until kafkade-core's Phase 4, use only data you can afford to lose.
 
 ## Current Scope — iPhone + Mac Alpha
@@ -78,24 +79,25 @@ security or to keep shared crates building.
 
 ### Key Hierarchy (Crypto)
 
+The app uses kafkade-core's shared format with the Protected policy (ADR-016, spec 003):
+
 ```text
-Password → Argon2id → MK → HKDF → MEK → wraps VK → wraps per-item IKs
-Recovery key ─────────────────────────→ wraps VK
-VK → HKDF("ldgr-sqlcipher-key-v1") → SQLCipher database key
+Password ─Argon2id─→ password slot ─┐
+Recovery code (30 chars) ───────────┴→ vault key → database key (SQLCipher) → key check
 ```
 
-- All key types implement `Zeroize`/`ZeroizeOnDrop`; `Debug` impls redact secrets.
-- Domain separation via AAD tags (`"ldgr-vault-wrap-v1"`, `"ldgr-item-wrap-v1"`,
-  `"ldgr-recovery-wrap-v1"`). The alpha protocol ([ADR-013](docs/adr/013-alpha-vault-key-custody-and-cloudkit-sync.md),
-  proposed) binds sync records to vault, key epoch, producer and sequence — don't add new
-  constant-AAD formats.
-- Size-bucket padding before encryption (512 B / 2 KB / 8 KB / 32 KB).
+- Every key, the key header (`KHDR`), the recovery code, the key check (`KCHK`) and their checks are
+  `kafkade-crypt`'s; creating and opening the database is `kafkade-store`'s
+  ([Keys](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#keys)). Where kafkade-core
+  implements something, use it and remove ldgr's own; never copy or restate the format.
+- ldgr adds only policy and platform glue: the `zxcvbn` passphrase rule, two-step creation, lock files, the
+  device-only biometric Keychain item holding the vault key, and the remembered header revision. Details:
+  [ldgr's vault](docs/security/shared-vault.md).
 - Apple key custody (ADR-012 D-05): device-only biometric Keychain item for daily unlock; only the
-  *wrapped* header may sync through iCloud Keychain; the password-wrapped slot never goes to
-  CloudKit.
-- This is the current code. The shared format replaces the hierarchy, labels and cipher above with its
-  own [Keys](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#keys) and Protected key
-  header (ADR-016).
+  *recovery-only* header may go to CloudKit, when sync lands; the password slot never does.
+- ldgr-core's own `crypto::` modules (vault v1, AES-GCM wraps, envelopes, the 52-character recovery key) remain
+  only for the dormant CLI, server, WASM and the paused sync code; the shipped FFI doesn't use them. Don't extend
+  them.
 
 ### hledger Compatibility
 
@@ -190,26 +192,29 @@ The single `ldgr` scheme builds and runs app-hosted tests (`ldgrTests`) and XCUI
 
 - **SQLCipher uses CommonCrypto on Apple** (`bundled-sqlcipher` for `cfg(target_vendor = "apple")`,
   vendored OpenSSL elsewhere). Never link the system SQLite (`-lsqlite3`,
-  `.linkedLibrary("sqlite3")`): it silently ignores the key. `open_encrypted_db` refuses to open
-  unless SQLCipher is active and keyed; keep that guard on every keyed open. Details:
+  `.linkedLibrary("sqlite3")`): it silently ignores the key. `kafkade-store`'s safe opening refuses
+  plain SQLite, old SQLCipher and the wrong crypto provider before touching a file; create and open the
+  library only through it. Details:
   [docs/validations/apple-xcframework-sqlcipher.md](docs/validations/apple-xcframework-sqlcipher.md).
 - **Floors are iOS 26 / macOS 26** in `build-xcframework.sh`, `bindings/swift/Package.swift` and
   `apps/ios/project.yml`; change them together. The XCFramework has iOS, iOS Simulator and macOS
   slices (arm64 + x86_64); no watchOS.
 - **Vault creation** is two steps (R-01): `begin_vault_creation` checks the passphrase policy
-  (`crypto::passphrase`, feature `passphrase`) and derives keys at `Argon2Params::alpha_floor()`
-  in memory; `confirm_vault_creation` writes only after the recovery key is re-entered. A lock
-  discards the pending attempt. Publication is lock-protected and writes the header last; vault
-  directories contain `.create.lock` and `.open.lock` (and, transiently, `.create.pending`,
-  `vault.db.creating`). Backup and export must skip them.
-- **Store safety (R-03):** `open` never creates or empties a store (`open_existing_store`, no
-  `SQLITE_OPEN_CREATE`, initialized schema required) and holds a shared `.open.lock` lease while
-  open; `reset_vault` (explicit, locked, exclusive lease) is the only way to delete a vault.
-  `store_state` is advisory UI. Plaintext `.plaintext.bak` copies are removed only after a keyed
-  open succeeds or by reset. The ADR-013 §4/§5 constants (12 chars, zxcvbn ≥ 3 pinned `=3.1.2`,
-  128 MiB/3/4, Keychain `[.biometryCurrentSet, .or, .devicePasscode]`) are provisional until the
-  ADR is approved and the floor is measured on device. Since ADR-016, the Argon2id limits are the shared
-  format's; its provisional lower limits are measured during ldgr's kafkade-core Phase 1 pilot.
+  (`crypto::passphrase::new_password`, feature `passphrase`) and makes the vault in memory with
+  `kafkade_crypt::create_vault` at `HashingSettings::DEFAULT`; `confirm_vault_creation` writes only
+  after the recovery code is typed back. A lock discards the pending attempt. Publication is
+  lock-protected and writes `library.khdr` last; vault directories contain `.create.lock` and
+  `.open.lock` (and, transiently, `.create.pending`, `library.khdr.pending`). Backup and export must
+  skip them. Files: [ldgr's vault](docs/security/shared-vault.md).
+- **Store safety (R-03):** unlocking never creates or empties a library (`kafkade_store::open`
+  never creates; the migration set must match) and holds a shared `.open.lock` lease while open;
+  `reset_vault` (explicit, locked, exclusive lease) is the only way to delete a vault, including a
+  vault v1 from an earlier build, which is otherwise left untouched. A journal is repaired only after
+  the person agrees; a stale key check is repaired after a successful open. `store_state` is advisory
+  UI. The ADR-013 §4/§5 constants (12 chars, zxcvbn ≥ 3 pinned `=3.1.2`, Keychain
+  `[.biometryCurrentSet, .or, .devicePasscode]`) are provisional until the ADR is approved. The
+  Argon2id settings are kafkade-core's default (128 MiB, 3 passes, 1 lane), whose provisional lower
+  limits are measured during ldgr's pilot (spec 003, User Story 5).
 
 `ldgr-ffi`'s self-hosted server client is behind the non-default `server-sync` feature (Swift:
 `LDGR_SERVER_SYNC`), so the alpha app doesn't contain it; see `apps/ios/DORMANT.md` to build it.
@@ -232,7 +237,8 @@ Architecture Decision Records live in `docs/adr/`. Read the relevant ones before
 
 Security docs: [threat model](docs/security/threat-model.md),
 [metadata and privacy inventory](docs/security/metadata-and-privacy.md),
-[vault format spec](docs/security/vault-format-spec.md).
+[ldgr's vault](docs/security/shared-vault.md) (vault v1, dormant code only:
+[vault format spec](docs/security/vault-format-spec.md)).
 
 ## Spec-Driven Workflow
 
@@ -308,12 +314,14 @@ Choose the bump from what accumulated:
 
 Release notes name the specs they include and call out persisted format
 changes that older builds can't read. Persisted formats stay independent of
-the app version, each with its own version: the vault container
-(`FORMAT_VERSION` and `KDF_VERSION` in `crypto/vault.rs`,
-[vault format spec](docs/security/vault-format-spec.md)), key wraps
-(`WRAP_VERSION`), sync envelopes and batch blobs (`ENVELOPE_VERSION`,
-[sync blob format](docs/sync-blob-format.md)), the working-store schema
-(`storage::schema::CURRENT_VERSION`), and, when R-12 lands, the backup archive.
+the app version, each with its own version: the key header and key check
+(`KHDR` and `KCHK`, kafkade-core's), the working-store schema (the last step of
+the `ldgr` migration set in `storage::schema`, `PRAGMA user_version`), and,
+when they land, sync records and the backup file (kafkade-core's). The dormant
+code's vault v1 (`FORMAT_VERSION`, `KDF_VERSION`, `WRAP_VERSION`,
+[vault format spec](docs/security/vault-format-spec.md)) and sync blobs
+(`ENVELOPE_VERSION`, [sync blob format](docs/sync-blob-format.md)) are no longer
+in the app.
 ADR-013 defines their alpha versions and the freeze (ADR-012 D-14). Since ADR-016, the
 vault, key, sync and backup formats are kafkade-core's, with its
 [versions](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#versions),

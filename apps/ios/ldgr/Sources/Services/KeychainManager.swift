@@ -1,23 +1,33 @@
 import Foundation
+import LdgrSwift
 import LocalAuthentication
 import Security
 
-/// Manages secure storage of the vault session key in the Apple Keychain.
+/// The vault's device-only Keychain items (spec 003, research R11) and the
+/// dormant server credentials.
 ///
-/// The session key is stored with biometric / user-presence access control —
-/// the Keychain itself gates authentication. We never call
-/// `LAContext.evaluatePolicy` separately; instead, `SecItemCopyMatching`
-/// triggers the biometric (Touch ID / Apple Watch) or password prompt.
+/// Two items per library, both `ThisDeviceOnly` and never synced, named by the
+/// library id (hex) so a reset-and-recreate never finds the previous
+/// library's items:
 ///
-/// On macOS every query opts into the **data protection keychain** so that
-/// generic-password items behave exactly like on iOS. See `baseQuery()`.
+/// | Account | Value | Access |
+/// | --- | --- | --- |
+/// | `vault-key.<library id>` | The vault key, 32 bytes | `WhenUnlockedThisDeviceOnly`, ``vaultKeyAccessControlFlags`` |
+/// | `key-header.<library id>` | The remembered revision, 20 bytes | `AfterFirstUnlockThisDeviceOnly`, no access control |
+///
+/// The library id comes from ``LdgrClient/libraryID()``, which reads the key
+/// header without a key, so the app names both items before every unlock.
+///
+/// The Keychain gates the vault key itself: reading it triggers Face ID,
+/// Touch ID or the device passcode. We never call `LAContext.evaluatePolicy`
+/// separately. On macOS every query opts into the **data protection
+/// keychain** so items behave as on iOS (see `baseQuery`).
 enum KeychainManager {
     private static let service = "com.kafkade.ldgr"
-    /// The device-only vault key item (ADR-013 §5, provisional). Versioned so
-    /// an item written by an earlier build with weaker access control is never
-    /// read: see ``deleteLegacySessionKey()``.
-    private static let sessionKeyAccount = "vault-device-key-v1"
-    private static let legacySessionKeyAccount = "vault-session-key"
+    static let vaultKeyPrefix = "vault-key."
+    static let keyHeaderPrefix = "key-header."
+    /// Biometric items of earlier builds, deleted by ``LegacyCleanup``.
+    static let legacyAccounts = ["vault-device-key-v1", "vault-session-key"]
     private static let serverAuthTokenAccount = "server-auth-token"
     private static let serverDeviceIdAccount = "server-device-id"
     private static let serverSecretKeyAccount = "server-secret-key"
@@ -37,69 +47,78 @@ enum KeychainManager {
     ///
     /// It must be applied consistently to store, retrieve, and delete queries;
     /// otherwise items written to one keychain can't be found in the other.
-    private static func baseQuery(account: String) -> [String: Any] {
+    private static func baseQuery(account: String? = nil) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
         ]
+        if let account { query[kSecAttrAccount as String] = account }
         #if os(macOS)
         query[kSecUseDataProtectionKeychain as String] = true
         #endif
         return query
     }
 
+    // MARK: - Item names and access
+
+    static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func vaultKeyAccount(libraryID: Data) -> String { vaultKeyPrefix + hex(libraryID) }
+    static func keyHeaderAccount(libraryID: Data) -> String { keyHeaderPrefix + hex(libraryID) }
+
     /// Access-control flags for the vault key item (ADR-013 §5, provisional):
     /// the currently enrolled Face ID / Touch ID **or** the device passcode
     /// (the Mac's login password on Macs without Touch ID). Changing the
     /// enrolled biometrics invalidates the item, so the next unlock needs the
     /// master password and writes a new one.
-    static let sessionKeyAccessControlFlags: SecAccessControlCreateFlags = [
+    static let vaultKeyAccessControlFlags: SecAccessControlCreateFlags = [
         .biometryCurrentSet, .or, .devicePasscode,
     ]
+    static var vaultKeyAccessibility: CFString { kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
+    static var keyHeaderAccessibility: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
 
-    // MARK: - Store
-
-    /// Store the vault key, device-only (`WhenUnlockedThisDeviceOnly`), gated
-    /// by ``sessionKeyAccessControlFlags``. Call only after the key opened the
-    /// vault.
-    static func storeSessionKey(_ key: Data) throws {
-        // Delete any existing item first
-        try? deleteSessionKey()
-
+    /// The attributes `storeVaultKey` adds (without the value).
+    static func vaultKeyAttributes(libraryID: Data) throws -> [String: Any] {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(
-            nil,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            sessionKeyAccessControlFlags,
-            &error
+            nil, vaultKeyAccessibility, vaultKeyAccessControlFlags, &error
         ) else {
             throw KeychainError.accessControlFailed(
                 error?.takeRetainedValue().localizedDescription ?? "unknown"
             )
         }
-
-        var query = baseQuery(account: sessionKeyAccount)
-        query[kSecValueData as String] = key
+        var query = baseQuery(account: vaultKeyAccount(libraryID: libraryID))
         query[kSecAttrAccessControl as String] = access
-
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw KeychainError.storeFailed(status)
-        }
+        return query
     }
 
-    // MARK: - Retrieve (triggers biometric prompt)
+    /// The attributes `storeRemembered` adds (without the value).
+    static func keyHeaderAttributes(libraryID: Data) -> [String: Any] {
+        var query = baseQuery(account: keyHeaderAccount(libraryID: libraryID))
+        query[kSecAttrAccessible as String] = keyHeaderAccessibility
+        return query
+    }
 
-    /// Retrieve the session key from the Keychain.
-    ///
-    /// This triggers the system biometric prompt if the item has biometric
-    /// access control. The prompt text is set via the LAContext.
-    static func retrieveSessionKey(prompt: String = "Unlock your vault") throws -> Data {
+    // MARK: - Vault key (biometric)
+
+    /// Store the vault key, device-only, gated by ``vaultKeyAccessControlFlags``.
+    /// Call only after the key opened the vault.
+    static func storeVaultKey(_ key: Data, libraryID: Data) throws {
+        try? deleteVaultKey(libraryID: libraryID)
+        var query = try vaultKeyAttributes(libraryID: libraryID)
+        query[kSecValueData as String] = key
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainError.storeFailed(status) }
+    }
+
+    /// Read the vault key. This shows the Face ID / Touch ID / passcode prompt.
+    static func retrieveVaultKey(libraryID: Data, prompt: String = "Unlock your vault") throws -> Data {
         let context = LAContext()
         context.localizedReason = prompt
 
-        var query = baseQuery(account: sessionKeyAccount)
+        var query = baseQuery(account: vaultKeyAccount(libraryID: libraryID))
         query[kSecReturnData as String] = true
         query[kSecUseAuthenticationContext as String] = context
 
@@ -121,38 +140,62 @@ enum KeychainManager {
         }
     }
 
+    static func deleteVaultKey(libraryID: Data) throws {
+        try deleteItem(account: vaultKeyAccount(libraryID: libraryID))
+    }
+
+    /// Whether the vault key item exists, without authenticating or prompting.
+    static func hasVaultKey(libraryID: Data) -> Bool {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+
+        var query = baseQuery(account: vaultKeyAccount(libraryID: libraryID))
+        query[kSecUseAuthenticationContext as String] = context
+
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        // errSecInteractionNotAllowed means the item exists but needs authentication.
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    // MARK: - Remembered revision
+
+    /// Save the remembered revision for this library.
+    static func storeRemembered(_ remembered: RememberedRevision, libraryID: Data) throws {
+        try? deleteItem(account: keyHeaderAccount(libraryID: libraryID))
+        var query = keyHeaderAttributes(libraryID: libraryID)
+        query[kSecValueData as String] = remembered.keychainValue
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainError.storeFailed(status) }
+    }
+
+    /// The remembered revision saved for this library, or `nil`.
+    static func retrieveRemembered(libraryID: Data) -> RememberedRevision? {
+        var query = baseQuery(account: keyHeaderAccount(libraryID: libraryID))
+        query[kSecReturnData as String] = true
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return RememberedRevision(keychainValue: data)
+    }
+
     // MARK: - Delete
 
-    /// Remove the session key from the Keychain.
-    static func deleteSessionKey() throws {
-        let query = baseQuery(account: sessionKeyAccount)
-
-        let status = SecItemDelete(query as CFDictionary)
+    /// Delete every item of this app (a vault reset): the vault key and
+    /// remembered revision of every library, earlier builds' items and the
+    /// dormant server credentials. Deleting never prompts.
+    static func deleteAll() throws {
+        let status = SecItemDelete(baseQuery() as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.deleteFailed(status)
         }
     }
 
-    /// Remove the item written by earlier builds (weaker access control).
-    /// Deleting never prompts.
-    static func deleteLegacySessionKey() {
-        _ = SecItemDelete(baseQuery(account: legacySessionKeyAccount) as CFDictionary)
-    }
-
-    // MARK: - Query
-
-    /// Check whether a session key exists in the Keychain (without authenticating).
-    static func hasSessionKey() -> Bool {
-        // A non-interactive context: the lookup must never prompt the user.
-        let context = LAContext()
-        context.interactionNotAllowed = true
-
-        var query = baseQuery(account: sessionKeyAccount)
-        query[kSecUseAuthenticationContext as String] = context
-
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
-        // errSecInteractionNotAllowed means item exists but requires auth
-        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    /// Delete one item. Deleting never prompts.
+    static func deleteItem(account: String) throws {
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.deleteFailed(status)
+        }
     }
 
     // MARK: - Server credentials (auth token + device id)
@@ -286,7 +329,7 @@ enum KeychainError: LocalizedError {
         case .deleteFailed(let status):
             return "Failed to delete from Keychain (status: \(status))"
         case .notFound:
-            return "No session key found in Keychain"
+            return "No vault key found in Keychain"
         case .biometricFailed:
             return "Biometric authentication failed or was cancelled"
         case .unexpectedData:

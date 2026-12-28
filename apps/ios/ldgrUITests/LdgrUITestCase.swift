@@ -112,6 +112,70 @@ class LdgrUITestCase: XCTestCase {
         try waitForMainScreen(file: file, line: line)
     }
 
+    /// Create a vault through setup from an empty folder: the name, the
+    /// password twice, then the recovery code read from `recovery.code` and
+    /// typed back. Returns the code's 30 characters (tests only keep it in
+    /// memory). Ends on the main screen.
+    @MainActor
+    @discardableResult
+    func createVault(
+        name: String = "UI Test", password: String = LdgrUITestCase.fixturePassword,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws -> String {
+        try type(name, into: "setup.name", file: file, line: line)
+        try type(password, into: "setup.password", file: file, line: line)
+        try type(password, into: "setup.confirm", file: file, line: line)
+        // Strength is checked in Rust after a short pause; Continue enables then.
+        let proceed = element("setup.continue")
+        try waitFor(proceed, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        open(proceed)
+        let code = try readRecoveryCode(file: file, line: line)
+        try typeBackRecoveryCode(code, file: file, line: line)
+        try waitForMainScreen(file: file, line: line)
+        return code
+    }
+
+    /// Read the recovery code on screen: six groups of five characters.
+    @MainActor
+    func readRecoveryCode(file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        let shownCode = element("recovery.code")
+        try waitFor(shownCode, timeout: 60, file: file, line: line)
+        // Its spoken label reads it group by group, character by character.
+        let groups = shown(shownCode).components(separatedBy: ", ")
+            .map { $0.filter { $0.isLetter || $0.isNumber } }
+        XCTAssertEqual(groups.map(\.count), [5, 5, 5, 5, 5, 5],
+                       "six groups of five, got \"\(shown(shownCode))\"", file: file, line: line)
+        return groups.joined()
+    }
+
+    /// From the code on screen: "I've written it down", Continue, type `code`
+    /// and confirm.
+    @MainActor
+    func typeBackRecoveryCode(_ code: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let wroteItDown = element("recovery.wroteItDown")
+        try waitFor(wroteItDown, file: file, line: line)
+        if !isOn(wroteItDown) { try turnOn(wroteItDown, file: file, line: line) }
+        let next = element("recovery.continue")
+        try waitFor(next, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        open(next)
+        try type(code, into: "recovery.entry", file: file, line: line)
+        let confirm = element("recovery.confirm")
+        try waitFor(confirm, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        open(confirm)
+    }
+
+    /// Open Settings from the main screen.
+    @MainActor
+    func openSettings(file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(iOS)
+        let settings = app.buttons["toolbar.settings"].firstMatch
+        #else
+        let settings = app.windows.buttons["toolbar.settings"].firstMatch
+        #endif
+        try waitFor(settings, file: file, line: line)
+        open(settings)
+    }
+
     // MARK: - Actions
 
     /// Scroll until a lazily built row exists (lists only create visible rows):
@@ -160,6 +224,10 @@ class LdgrUITestCase: XCTestCase {
         try waitFor(toggle, toBe: "on", timeout: 10, file: file, line: line) {
             ($0.value as? String) == "1" || ($0.value as? Int) == 1 || ($0.value as? Bool) == true
         }
+    }
+
+    func isOn(_ toggle: XCUIElement) -> Bool {
+        (toggle.value as? String) == "1" || (toggle.value as? Int) == 1 || (toggle.value as? Bool) == true
     }
 
     /// Pick `option` in the menu `identifier`.
@@ -310,10 +378,13 @@ class LdgrUITestCase: XCTestCase {
 
     /// Which screen is up, for failure messages.
     func screenState() -> String {
-        // The recovery key is a sheet over setup: check it first.
-        if element("recovery.key").exists || element("recovery.entry").exists {
-            return " (on the recovery key)"
+        // The recovery code is a sheet over setup: check it first.
+        if element("recovery.code").exists || element("recovery.entry").exists {
+            return " (on the recovery code)"
         }
+        if element("recovery.unlockEntry").exists { return " (on recovery)" }
+        if element("newPassword.save").exists { return " (on the new master password)" }
+        if element("storeProblem.message").exists { return " (on the store problem)" }
         if element("setup.continue").exists { return " (on vault setup)" }
         if element("unlock.password").exists { return " (on unlock)" }
         if app.tabBars.firstMatch.exists || element("sidebar.reports").exists {

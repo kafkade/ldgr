@@ -419,8 +419,8 @@ mod tests {
     use crate::storage::schema;
 
     fn setup_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        schema::initialize(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        schema::initialize(&mut conn).unwrap();
         conn
     }
 

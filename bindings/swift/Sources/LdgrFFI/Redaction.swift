@@ -1,8 +1,22 @@
 // Hand-written; not generated. Generated report and export records carry ledger data
 // (account names, amounts, commodities), so their descriptions and mirrors
 // omit it: `print`, `String(reflecting:)` and `dump` show the type only
-// (release-alpha N-03, N-12). Keep this list in step with the report and
-// export dictionaries in `crates/ldgr-ffi/src/ldgr.udl`.
+// (release-alpha N-03, N-12). The vault records that carry a recovery code
+// (`FfiPendingVault`, `FfiPendingCode`) show only their attempt (spec 003,
+// FR-023). Keep this list in step with the report, export and vault
+// dictionaries in `crates/ldgr-ffi/src/ldgr.udl`.
+
+extension FfiPendingVault: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiPendingVault(\(attempt))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["attempt": attempt]) }
+}
+
+extension FfiPendingCode: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiPendingCode(\(attempt))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["attempt": attempt]) }
+}
 
 extension FfiAmount: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { "FfiAmount(…)" }

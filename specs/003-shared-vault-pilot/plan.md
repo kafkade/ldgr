@@ -201,37 +201,37 @@ Commands are in [quickstart.md](quickstart.md). Results are filled in during imp
 
 | Criterion | Command or procedure | Result | Evidence |
 | --- | --- | --- | --- |
-| FR-001 | `cargo tree -p ldgr-ffi -i kafkade-crypt`; review: no format code in ldgr (no `KHDR`/`KCHK` parsing, no Argon2 or XChaCha calls in the shipped path) | Pending | |
-| FR-002 | `cargo tree -p ldgr-ffi -i kafkade-store`; `refusal_l1_unsafe_engine` (plain SQLite build) | Pending | |
-| FR-003 | `v1_vault_is_left_alone`; review: `migrate.rs` and the migration exports removed | Pending | |
-| FR-004 | Review against R1–R13: every overlap uses kafkade-core; ldgr's own only for S2 locks, D5 Keychain, passphrase policy | Pending | |
-| FR-005 | `cargo test -p ldgr-core storage::schema::` — `migration_set_creates_schema`, `ahead_is_too_new`, `unmarked_is_refused` | Pending | |
-| FR-006 | `vault_creation_checks_policy_first` (weak, 11-char and 1,025-byte passwords; no key made) | Pending | |
-| FR-007 | `VaultUITests.testCreateVaultThenUnlockAfterRelaunch`; review: no copy or share control | Pending | |
-| FR-008 | `interrupted_creation_*` (fault injection after each write); `a_lock_or_cancel_discards_a_vault_being_created` | Pending | |
-| FR-009 | `vault_uses_default_hashing_settings` (header's settings equal `HashingSettings::DEFAULT`) | Pending | |
-| FR-010 | `refusal_k2_wrong_password`, `refusal_k3_changed_slot`, `refusal_k4_slot_from_other_library`: identical error and message | Pending | |
-| FR-011 | `AppTests.testBiometricItemAccessControl`; manual §6.2 | Pending | |
-| FR-012 | `vault_recovery_code_unlocks_and_requires_new_password`; `refusal_c1`…`c4`, `refusal_c8`; `VaultUITests.testRecoverWithCodeAndSetNewPassword` | Pending | |
-| FR-013 | `refusal_k1_settings_out_of_limits` (returns before any hashing, timed) | Pending | |
-| FR-014 | `remembered_revision_refuses_older`, `remembered_copies_are_repaired`, `biometric_unlock_never_raises_remembered` | Pending | |
-| FR-015 | `lock_discards_pending_code_change`, existing lock tests rewritten | Pending | |
-| FR-016 | `change_password_replaces_only_its_slot`, `new_code_replaces_only_its_slot`, `changes_need_the_current_password`; `VaultUITests.testChangePassword` | Pending | |
-| FR-017 | `VaultUITests.testNewRecoveryCode` (confirmation and the warning text) | Pending | |
-| FR-018 | `interrupted_change_*` (fault injection); `pending_header_is_discarded_at_open` | Pending | |
-| FR-019 | `refusal_l*` tests (L1–L18) map to the error in contracts/ffi-vault.md; `VaultUITests.testStoreProblems` | Pending | |
-| FR-020 | Every `refusal_*` test hashes all files before and after; L10, L13 the only changes | Pending | |
-| FR-021 | `reset_is_explicit_and_refused_while_the_vault_is_open` (rewritten); `reset_removes_library_and_v1_files`; `AppTests.testResetDeletesKeychainItems` | Pending | |
-| FR-022 | The `refusal_*` set covers K1, K2, K5, K10, C1–C4, C8, L1–L18 | Pending | |
-| FR-023 | `errors_carry_no_secrets` (every error's `Display`/`Debug` against the test's password, code and key bytes); Swift redaction tests | Pending | |
-| FR-024 | `key_header_unlock_baseline` (host); `VaultPerformanceUITests` on the A13 iPhone and the Mac; kafkade-core report linked from #455 | Pending | |
-| SC-001 | `VaultUITests` full flow on iOS Simulator and Mac in CI | Pending | |
-| SC-002 | `cargo test -p ldgr-ffi refusal_` | Pending | |
-| SC-003 | `cargo test -p ldgr-ffi interrupted_` | Pending | |
-| SC-004 | `working_store_is_encrypted_at_rest` (rewritten: no `SQLite format 3` header, no fixture text in any file) | Pending | |
-| SC-005 | `errors_carry_no_secrets`; Swift redaction tests | Pending | |
-| SC-006 | `VaultPerformanceUITests` on an A13 iPhone (quickstart §5) | Pending | |
-| SC-007 | `v1_vault_is_left_alone`; `VaultUITests.testStoreProblems` (`v1-vault`); manual §6.1 | Pending | |
+| FR-001 | `cargo tree -p ldgr-ffi -i kafkade-crypt`; review: no format code in ldgr (no `KHDR`/`KCHK` parsing, no Argon2 or XChaCha calls in the shipped path) | Pass | kafkade-crypt from the v0.2.0 tag (Cargo.lock); review: no Argon2, XChaCha, HKDF, KHDR or KCHK code in ldgr-ffi's shipped path |
+| FR-002 | `cargo tree -p ldgr-ffi -i kafkade-store`; `refusal_l1_unsafe_engine` (plain SQLite build) | Pass | kafkade-store from the tag; refusal_l3 produced for real; L1, L2 by mapping (revision 6) |
+| FR-003 | `v1_vault_is_left_alone`; review: `migrate.rs` and the migration exports removed | Pass | v1_vault_is_left_alone; migrate.rs and the migration exports removed |
+| FR-004 | Review against R1–R13: every overlap uses kafkade-core; ldgr's own only for S2 locks, D5 Keychain, passphrase policy | Pass | Review: ldgr keeps only the lock files (S2), its Keychain code (D5) and the passphrase policy; S1, S4–S7 reported instead of worked around |
+| FR-005 | `cargo test -p ldgr-core storage::schema::` — `migration_set_creates_schema`, `ahead_is_too_new`, `unmarked_is_refused` | Pass | migration_set_creates_schema, ahead_is_too_new, unmarked_is_refused, released_steps_never_change |
+| FR-006 | `vault_creation_checks_policy_first` (weak, 11-char and 1,025-byte passwords; no key made) | Pass | vault_creation_checks_policy_first, new_password_checks_policy_then_format |
+| FR-007 | `VaultUITests.testCreateVaultThenUnlockAfterRelaunch`; review: no copy or share control | Pass | testCreateVaultThenUnlockAfterRelaunch (iOS, Mac); review: no copy or share control on the code |
+| FR-008 | `interrupted_creation_*` (fault injection after each write); `a_lock_or_cancel_discards_a_vault_being_created` | Pass | interrupted_creation_after_every_step, a_lock_or_cancel_discards_a_vault_being_created |
+| FR-009 | `vault_uses_default_hashing_settings` (header's settings equal `HashingSettings::DEFAULT`) | Pass | vault_uses_default_hashing_settings |
+| FR-010 | `refusal_k2_wrong_password`, `refusal_k3_changed_slot`, `refusal_k4_slot_from_other_library`: identical error and message | Pass | refusal_k2_wrong_password, refusal_k3_changed_slot, refusal_k4_slot_from_other_library |
+| FR-011 | `AppTests.testBiometricItemAccessControl`; manual §6.2 | Pass; device Blocked | testKeychainItemNamesAndAccess (ad-hoc-signed simulator); manual §6.2 on a device not run |
+| FR-012 | `vault_recovery_code_unlocks_and_requires_new_password`; `refusal_c1`…`c4`, `refusal_c8`; `VaultUITests.testRecoverWithCodeAndSetNewPassword` | Pass | vault_recovery_code_unlocks_and_requires_new_password, refusal_c1…c4, refusal_c8; testRecoverWithCodeAndSetNewPassword (iOS, Mac) |
+| FR-013 | `refusal_k1_settings_out_of_limits` (returns before any hashing, timed) | Pass | refusal_k1_settings_out_of_limits |
+| FR-014 | `remembered_revision_refuses_older`, `remembered_copies_are_repaired`, `biometric_unlock_never_raises_remembered` | Pass | remembered_revision_refuses_older, remembered_copies_are_repaired, biometric_unlock_opens_and_never_raises_remembered |
+| FR-015 | `lock_discards_pending_code_change`, existing lock tests rewritten | Pass | lock_discards_pending_code_change and the rewritten lock tests |
+| FR-016 | `change_password_replaces_only_its_slot`, `new_code_replaces_only_its_slot`, `changes_need_the_current_password`; `VaultUITests.testChangePassword` | Pass | change_password_replaces_only_its_slot, new_code_replaces_only_its_slot, changes_need_the_current_password; testChangePassword (iOS, Mac) |
+| FR-017 | `VaultUITests.testNewRecoveryCode` (confirmation and the warning text) | Pass | testNewRecoveryCode (iOS, Mac) |
+| FR-018 | `interrupted_change_*` (fault injection); `pending_header_is_discarded_at_open` | Pass | interrupted_change_after_every_step, pending_header_is_discarded_at_open |
+| FR-019 | `refusal_l*` tests (L1–L18) map to the error in contracts/ffi-vault.md; `VaultUITests.testStoreProblems` | Pass | refusal_l1…l18; testStoreProblems (iOS, Mac) |
+| FR-020 | Every `refusal_*` test hashes all files before and after; L10, L13 the only changes | Pass | Every refusal_* test compares file hashes before and after; only L10 and L13 change files |
+| FR-021 | `reset_is_explicit_and_refused_while_the_vault_is_open` (rewritten); `reset_removes_library_and_v1_files`; `AppTests.testResetDeletesKeychainItems` | Pass | reset_is_explicit_and_refused_while_the_vault_is_open, reset_removes_library_and_v1_files, testResetDeletesKeychainItems |
+| FR-022 | The `refusal_*` set covers K1, K2, K5, K10, C1–C4, C8, L1–L18 | Pass | cargo test -p ldgr-ffi refusal_ (K1, K2, K5, K10, C1–C4, C8, L1–L18) |
+| FR-023 | `errors_carry_no_secrets` (every error's `Display`/`Debug` against the test's password, code and key bytes); Swift redaction tests | Pass | errors_carry_no_secrets; testVaultRecordsAreRedactedAndErrorsMapOneToOne |
+| FR-024 | `key_header_unlock_baseline` (host); `VaultPerformanceUITests` on the A13 iPhone and the Mac; kafkade-core report linked from #455 | Partial | key_header_unlock_baseline (host): ~148 ms at 1 lane; VaultPerformanceUITests on the Mac and an A13 iPhone not run (Blocked); report draft pilot-report.md |
+| SC-001 | `VaultUITests` full flow on iOS Simulator and Mac in CI | Pass (local) | VaultUITests 5/5 on iOS Simulator and Mac; CI run pending |
+| SC-002 | `cargo test -p ldgr-ffi refusal_` | Pass | cargo test -p ldgr-ffi -p uniffi-bindgen: 127 passed |
+| SC-003 | `cargo test -p ldgr-ffi interrupted_` | Pass | interrupted_creation_after_every_step, interrupted_change_after_every_step |
+| SC-004 | `working_store_is_encrypted_at_rest` (rewritten: no `SQLite format 3` header, no fixture text in any file) | Pass | working_store_is_encrypted_at_rest |
+| SC-005 | `errors_carry_no_secrets`; Swift redaction tests | Pass | errors_carry_no_secrets; Swift redaction tests |
+| SC-006 | `VaultPerformanceUITests` on an A13 iPhone (quickstart §5) | Blocked | No A13 iPhone yet |
+| SC-007 | `v1_vault_is_left_alone`; `VaultUITests.testStoreProblems` (`v1-vault`); manual §6.1 | Pass; device Blocked | v1_vault_is_left_alone; testStoreProblems (v1-vault fixture); manual §6.1 on a device with an old vault not run |
 
 CI: the change touches `Cargo.toml`/`Cargo.lock`, `crates/`, `bindings/swift` and `apps/ios`, so every gating job
 runs; `VaultUITests` is a key journey on pull requests. No workflow change.
@@ -239,6 +239,40 @@ runs; `VaultUITests` is a key journey on pull requests. No workflow change.
 ## Revisions
 
 <!-- Append approved changes to the plan here instead of rewriting it. -->
+
+### 2026-12-27 — implementation (for the maintainer's review)
+
+Found while implementing; none changes a spec decision.
+
+1. **`vault_metadata` table** in migration step 1, for the vault's name (data-model.md didn't say where it lives).
+2. **`kdf_params` (dormant, `server-sync`) always fails**: `kafkade-crypt` doesn't expose the header's salt or
+   hashing settings, so the dormant two-secret sign-in has nothing to read. Special case S4.
+3. **`ldgr-ffi` feature `sqlcipher-openssl`**, enabled only by `ldgr-server`'s dev-dependency: when the dormant
+   crates build alongside, Cargo unifies a vendored-OpenSSL SQLCipher into the build, and `kafkade-store` then
+   (correctly) refuses CommonCrypto as the provider. The shipped app never enables it. Special case S7.
+4. **Dormant CLI migration** copies `application_id` and `user_version` after `sqlcipher_export`, which doesn't
+   copy them, so its tests keep passing under the runner.
+5. **Mapping choices**: a damaged (not newer) `library.khdr` classifies as `Vault` and unlocking it gives
+   `StoreUnreadable`; typing another valid code during confirmation gives `RecoveryCodeDoesntOpen`; header changes
+   are serialized under `.create.lock`; a biometric unlock may repair the database copy of the remembered revision
+   from a higher Keychain copy (never raising it beyond what was seen); a failed key-check repair (L10) is ignored
+   and the library still opens. `StoreUnreadable` carries no reason code.
+6. **L1 and L2** can't occur in a SQLCipher build: tested by mapping `OpenError::UnsafeEngine` values;
+   `kafkade-store`'s own tests cover those rows. L3 is produced for real.
+7. **Removed `lib.rs` tests**: `lock_during_schema_setup_cancels_the_unlock` (opening no longer writes the
+   schema), the plaintext-migration and ldgr keying tests, the staged hard-link tests; the second-device sync tests
+   moved behind `server-sync`.
+8. **Docs (research R15)**: `docs/security/vault-format-spec.md` stays as the vault v1 spec with a "replaced in the
+   app" banner, because the v1 guide, test vectors, diagrams and sync blob format link to it; the new page
+   [docs/security/shared-vault.md](../../docs/security/shared-vault.md) describes the app's vault, and `AGENTS.md`
+   points to it. The threat model gets the app's rows; its full rewrite stays with #384.
+
+New special cases for kafkade-core (with S1–S3 in research): **S4** the header's hashing settings and salt aren't
+readable (FR-009 and K1 tests read them at byte offsets, in tests only); **S5** `RecoveryCode` has no equality, so
+ldgr compares `display()` strings; **S6** `kafkade_store::create` uses its own temporary name, so only
+`.create.pending` proves which leftover files an interrupted creation owns; **S7** naming the provider is fragile
+when Cargo unifies an OpenSSL SQLCipher into the build. **S3 evidence**: 4 lanes take as long as 1, because
+`kafkade-crypt` builds `argon2` without its `parallel` feature.
 
 ## Approval
 

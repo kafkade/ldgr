@@ -147,6 +147,8 @@ final class SyncManager {
         isSyncing = true
         defer { isSyncing = false }
 
+        // The batch calls exist only in the dormant server-sync build.
+        #if LDGR_SERVER_SYNC
         // Pin the cycle to this configuration and store session: a sign-out or
         // lock while a step is awaited must not let the cycle acknowledge,
         // ingest or advance the cursor against a different one.
@@ -183,6 +185,7 @@ final class SyncManager {
         } catch {
             errorMessage = error.localizedDescription
         }
+        #endif
     }
 
     /// Resolve a conflict and refresh status.

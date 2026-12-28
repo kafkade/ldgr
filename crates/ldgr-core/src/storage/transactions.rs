@@ -1260,8 +1260,8 @@ mod tests {
     use crate::storage::schema::initialize;
 
     fn setup() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        initialize(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize(&mut conn).unwrap();
         conn
     }
 

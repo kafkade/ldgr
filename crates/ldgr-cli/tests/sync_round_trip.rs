@@ -40,8 +40,8 @@ const VAULT_KEY: [u8; 32] = [0x42; 32];
 
 /// A fresh in-memory vault DB with the full schema initialized.
 fn vault() -> Connection {
-    let conn = Connection::open_in_memory().expect("open in-memory vault");
-    ldgr_core::storage::schema::initialize(&conn).expect("initialize schema");
+    let mut conn = Connection::open_in_memory().expect("open in-memory vault");
+    ldgr_core::storage::schema::initialize(&mut conn).expect("initialize schema");
     conn
 }
 

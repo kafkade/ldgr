@@ -163,8 +163,8 @@ mod tests {
     use crate::storage::schema;
 
     fn setup() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        schema::initialize(&conn).unwrap();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        schema::initialize(&mut conn).unwrap();
         conn
     }
 

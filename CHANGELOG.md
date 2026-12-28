@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commodities and prices in the iPhone and Mac app (Accounts › Commodities & Prices): every currency, stock or other commodity your amounts use is listed. Define one to set how many decimal places its amounts show; amounts are rounded on screen only and stored exactly as entered. Enter, edit and delete manual prices (1 unit of a commodity in another, on a date), one per pair and day. Commodity definitions and prices are vault data and sync with the rest of the ledger
 - Settings in the iPhone and Mac app to lock the vault after a period without use (1, 5 or 15 minutes), in addition to locking when you leave the app
 - Preview an hledger journal before importing on iPhone or Mac (R-09): see the transactions, new accounts, commodities and prices it would add, plus warnings for transactions that look already imported. Unbalanced transactions, failed balance assertions and unsupported syntax are reported by line and block the entire import.
+- Forgot your master password? On the unlock screen, **Use Recovery Code** opens the vault with your recovery code, and you then choose a new master password. **Settings › Security** can also change the master password or make a new recovery code; each replaces only that one, the other keeps working, and Face ID or Touch ID keeps working (spec [003-shared-vault-pilot](specs/003-shared-vault-pilot/spec.md))
 
 ### Changed
 
@@ -137,6 +138,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New account names in the iPhone and Mac app must start with the root that matches their type (`Assets`, `Liabilities`, `Equity`, `Income` or `Expenses`), can't contain empty parts, double spaces, tabs or `;` (so they export cleanly to hledger), and can't match another account's name ignoring case
 - The unlock screen in the iPhone and Mac app is redesigned: a navy screen with the ldgr mark and wordmark, a dark password field and a paper Unlock button, the same in light and dark appearance, and it scrolls instead of cutting text off at large text sizes
 - The Transactions toolbar now offers **Bank Statement…** and **hledger Journal…** under **Import**. On the Mac, the existing File menu shortcuts still work.
+- **The iPhone and Mac app keeps your vault in kafkade's shared encrypted format** (spec [003-shared-vault-pilot](specs/003-shared-vault-pilot/spec.md), [ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)), the same one every kafkade app is moving to. The recovery key becomes a 30-character **recovery code** in six groups, which tolerates spaces, dashes and small letters and catches typing mistakes. A vault made by an earlier build can't be opened: ldgr shows that it comes from an earlier build, leaves it untouched, and offers only an explicit reset. The format is for test data until kafkade-core fixes it, so keep using only data you can afford to lose
 
 ### Removed
 

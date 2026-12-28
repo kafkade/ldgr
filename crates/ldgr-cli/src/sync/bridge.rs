@@ -349,8 +349,8 @@ mod tests {
     use super::*;
 
     fn vault_db() -> Connection {
-        let conn = Connection::open_in_memory().expect("in-memory SQLite");
-        ldgr_core::storage::schema::initialize(&conn).expect("schema");
+        let mut conn = Connection::open_in_memory().expect("in-memory SQLite");
+        ldgr_core::storage::schema::initialize(&mut conn).expect("schema");
         conn
     }
 

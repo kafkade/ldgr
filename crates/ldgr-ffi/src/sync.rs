@@ -34,6 +34,8 @@ use std::sync::Arc;
 use futures::lock::Mutex;
 use uuid::Uuid;
 
+use crate::LdgrVault;
+
 use ldgr_core::crypto::{AccountKdf, Argon2Params, EmergencyKit, SecretKey};
 use ldgr_core::sync::server::{
     HttpMethod, ListBatchesQuery, ListSnapshotsQuery, Pong, RawHttpSender, RawRequest, RawResponse,
@@ -797,5 +799,98 @@ fn ffi_kit(kit: &EmergencyKit, qr_payload: String) -> FfiEmergencyKit {
         },
         recovery_key: kit.recovery_key_text().map(str::to_string),
         qr_payload,
+    }
+}
+
+// ── Dormant batch sync on the vault (research R13, plan refinement 5) ────────
+//
+// The shipped app doesn't contain these: the CloudKit path is Phase 3. Until
+// then, under `server-sync`, ldgr's old batch sealing is keyed with the shared
+// vault key's bytes so the dormant server tests keep running.
+
+/// The vault's Argon2id salt and parameters, formerly read from the vault v1
+/// header for two-secret sign-in. Kept for the dormant server client's API.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiKdfParams {
+    pub salt: Vec<u8>,
+    pub memory_cost_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+}
+
+/// An encrypted batch of pending sync events, ready to upload.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiExportedBatch {
+    pub batch_id: String,
+    pub device_id: String,
+    pub ciphertext: Vec<u8>,
+    pub event_ids: Vec<String>,
+}
+
+/// What ingesting a batch did.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiIngestOutcome {
+    pub applied: u32,
+    pub conflicts: u32,
+    pub skipped: u32,
+}
+
+#[uniffi::export]
+impl LdgrVault {
+    /// Not available for the shared vault format: its key header keeps the
+    /// password-hashing salt to itself, and two-secret sign-in uses the
+    /// account-scoped KDF (#296) instead.
+    pub fn kdf_params(&self) -> Result<FfiKdfParams, crate::LdgrError> {
+        self.with_store(|_| {
+            Err(crate::LdgrError::CryptoError(
+                "the vault's password-hashing settings aren't available; \
+                 use the account-scoped KDF"
+                    .into(),
+            ))
+        })
+    }
+
+    /// Compose all currently-pending sync events into one encrypted batch blob
+    /// ready for upload. Returns `None` if there are no pending events.
+    ///
+    /// Does **not** mark events synced — the caller uploads the ciphertext and
+    /// then calls `mark_events_synced` with the returned `event_ids`.
+    pub fn export_pending_batch(&self) -> Result<Option<FfiExportedBatch>, crate::LdgrError> {
+        self.with_store(|s| {
+            let key = zeroize::Zeroizing::new(*s.keys.vault_key.expose());
+            let device_id = ldgr_core::storage::sync::device_id(s.conn)?;
+            let exported = ldgr_core::sync::pipeline::export_pending_batch_with_session_key(
+                s.conn, &device_id, &key,
+            )?;
+            Ok(exported.map(|b| FfiExportedBatch {
+                batch_id: b.batch_id,
+                device_id: b.device_id,
+                ciphertext: b.ciphertext,
+                event_ids: b.event_ids,
+            }))
+        })
+    }
+
+    /// Apply a downloaded encrypted batch blob against local state: decrypts,
+    /// three-way merges, applies cleanly-merged events and persists conflicts
+    /// for review. Idempotent. Applied in one SQL transaction, committed only
+    /// if no lock was requested meanwhile.
+    pub fn ingest_batch(&self, ciphertext: Vec<u8>) -> Result<FfiIngestOutcome, crate::LdgrError> {
+        self.with_store(|s| {
+            let key = zeroize::Zeroizing::new(*s.keys.vault_key.expose());
+            let device_id = ldgr_core::storage::sync::device_id(s.conn)?;
+            let outcome = ldgr_core::sync::pipeline::ingest_batch_with_session_key_gated(
+                s.conn,
+                &device_id,
+                &key,
+                &ciphertext,
+                &|| crate::commit_gate(s),
+            )?;
+            Ok(FfiIngestOutcome {
+                applied: outcome.applied,
+                conflicts: outcome.conflicts,
+                skipped: outcome.skipped,
+            })
+        })
     }
 }

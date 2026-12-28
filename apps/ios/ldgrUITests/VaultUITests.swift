@@ -1,9 +1,12 @@
 import XCTest
 
-/// J1 / R-01, R-02 through the UI: create a vault (strong password, the
-/// recovery key read and typed back), reach the main screen, relaunch, unlock
-/// with the master password.
+/// J1, R-01–R-03 and spec 003 through the UI: create a vault (strong
+/// password, the recovery code read from `recovery.code` and typed back),
+/// unlock after relaunch, recover with the code, change the password, make a
+/// new code, and the store-problem screens (`LDGR_FIXTURE`).
 final class VaultUITests: LdgrUITestCase {
+    static let newPassword = "violet tugboat marmalade pinwheel"
+
     @MainActor
     func testCreateVaultThenUnlockAfterRelaunch() throws {
         makeApp("vault")
@@ -12,28 +15,24 @@ final class VaultUITests: LdgrUITestCase {
         try type("UI Test", into: "setup.name")
         try type(Self.fixturePassword, into: "setup.password")
         try type(Self.fixturePassword, into: "setup.confirm")
-        // Strength is checked in Rust after a short pause; Continue enables then.
         let proceed = element("setup.continue")
         try waitFor(proceed, toBe: "enabled") { $0.isEnabled }
         open(proceed)
 
-        // The key is shown once; its spoken label reads it character by character.
-        let keyText = element("recovery.key")
-        try waitFor(keyText, timeout: 60)
-        let key = String(shown(keyText).filter { $0.isLetter || $0.isNumber })
-        XCTAssertEqual(key.count, 52, "a 52-character recovery key, got \"\(shown(keyText))\"")
+        // Six groups of five, 30 characters.
+        let code = try readRecoveryCode()
+        XCTAssertEqual(code.count, 30)
 
-        let wroteItDown = element("recovery.wroteItDown")
-        try waitFor(wroteItDown)
-        try turnOn(wroteItDown)
-        let next = element("recovery.continue")
-        try waitFor(next, toBe: "enabled") { $0.isEnabled }
-        open(next)
+        // One wrong character is refused as a typo (C1), and nothing is saved.
+        let replacement: Character = code.first == "0" ? "1" : "0"
+        try typeBackRecoveryCode(String(replacement) + code.dropFirst())
+        try waitFor(element("recovery.error"), toShow: "That has a typo. Check each character against your paper.")
+        XCTAssertFalse(element("unlock.password").exists)
 
-        try type(key, into: "recovery.entry")
-        let confirm = element("recovery.confirm")
-        try waitFor(confirm, toBe: "enabled") { $0.isEnabled }
-        open(confirm)
+        let again = dialogButton("Show the Code Again")
+        try waitFor(again)
+        open(again)
+        try typeBackRecoveryCode(code)
         try waitForMainScreen()
 
         // Relaunch on the same vault folder: it's locked and opens with the password.
@@ -42,5 +41,179 @@ final class VaultUITests: LdgrUITestCase {
         try waitFor(element("unlock.password"))
         XCTAssertFalse(element("setup.continue").exists, "an existing vault never shows setup")
         try unlock(password: Self.fixturePassword)
+    }
+
+    /// SC-001: the code opens the vault, the new-password screen comes first;
+    /// after relaunch the old password fails and the new one and the code work.
+    @MainActor
+    func testRecoverWithCodeAndSetNewPassword() throws {
+        makeApp("recover")
+        app.launch()
+        let code = try createVault()
+
+        app.terminate()
+        app.launch()
+        try unlock(withCode: code)
+        XCTAssertFalse(app.tabBars.firstMatch.exists || element("sidebar.reports").exists,
+                       "no way to the ledger before a new password is saved")
+        try type(Self.newPassword, into: "newPassword.password")
+        try type(Self.newPassword, into: "newPassword.confirm")
+        let save = element("newPassword.save")
+        try waitFor(save, toBe: "enabled") { $0.isEnabled }
+        open(save)
+        try waitForMainScreen()
+
+        app.terminate()
+        app.launch()
+        try expectRefused(password: Self.fixturePassword)
+        try unlock(password: Self.newPassword)
+
+        app.terminate()
+        app.launch()
+        try unlock(withCode: code)
+    }
+
+    @MainActor
+    func testChangePassword() throws {
+        makeApp("change", fixture: "demo")
+        app.launch()
+        try waitFor(element("unlock.password"), timeout: 60)
+        try unlock(password: Self.fixturePassword)
+        try openSettings()
+        let row = element("settings.changePassword")
+        try reveal(row)
+        open(row)
+
+        try type("not the password at all", into: "changePassword.current")
+        try type(Self.newPassword, into: "changePassword.new")
+        try type(Self.newPassword, into: "changePassword.confirm")
+        let save = element("changePassword.save")
+        try waitFor(save, toBe: "enabled") { $0.isEnabled }
+        open(save)
+        try waitFor(text("That password doesn't open this vault."), timeout: 60)
+
+        try type(Self.fixturePassword, into: "changePassword.current")
+        try waitFor(save, toBe: "enabled") { $0.isEnabled }
+        open(save)
+        try waitFor(text("Master password changed."), timeout: 60)
+
+        app.terminate()
+        app.launch()
+        try expectRefused(password: Self.fixturePassword)
+        try unlock(password: Self.newPassword)
+    }
+
+    @MainActor
+    func testNewRecoveryCode() throws {
+        makeApp("newcode")
+        app.launch()
+        let oldCode = try createVault()
+        try openSettings()
+        let row = element("settings.newCode")
+        try reveal(row)
+        open(row)
+
+        try type(Self.fixturePassword, into: "newCode.current")
+        let proceed = element("newCode.continue")
+        try waitFor(proceed, toBe: "enabled") { $0.isEnabled }
+        open(proceed)
+        let newCode = try readRecoveryCode()
+        XCTAssertNotEqual(newCode, oldCode)
+        try typeBackRecoveryCode(newCode)
+        let saved = element("newCode.saved")
+        try waitFor(saved, toShow: "New recovery code saved.", timeout: 60)
+        try waitFor(saved, toShow: "Your old code no longer opens this vault, but someone who saw it could still open an older copy of it. A new code doesn't change the vault's key.")
+        XCTAssertTrue(element("newCode.done").exists)
+
+        app.terminate()
+        app.launch()
+        try waitFor(element("unlock.useCode"))
+        open(element("unlock.useCode"))
+        try type(oldCode, into: "recovery.unlockEntry")
+        open(element("recovery.unlock"))
+        try waitFor(element("recovery.unlockError"), toShow: "This code doesn't open this vault.", timeout: 60)
+        let cancel = dialogButton("Cancel")
+        try waitFor(cancel)
+        open(cancel)
+        try unlock(withCode: newCode)
+    }
+
+    /// The store-problem screens (spec 003 `contracts/vault-ui.md`): reset
+    /// only where it helps, and only after typing RESET; repair after asking.
+    @MainActor
+    func testStoreProblems() throws {
+        makeApp("v1", fixture: "v1-vault")
+        app.launch()
+        try expectProblem("This vault was made by an earlier test build of ldgr and can't be opened. ldgr hasn't changed it.")
+        let reset = element("storeProblem.reset")
+        try waitFor(reset)
+        open(reset)
+        let delete = element("storeProblem.delete")
+        try waitFor(delete)
+        XCTAssertFalse(delete.isEnabled, "reset needs RESET typed first")
+        try type("RESET", into: "storeProblem.confirmReset")
+        try waitFor(delete, toBe: "enabled") { $0.isEnabled }
+        open(delete)
+        try waitFor(element("setup.continue"), timeout: 30)
+        app.terminate()
+
+        makeApp("damaged", fixture: "damaged-library")
+        app.launch()
+        try waitFor(element("unlock.password"), timeout: 60)
+        try type(Self.fixturePassword, into: "unlock.password")
+        open(element("unlock.submit"))
+        try expectProblem("The vault's data looks damaged. ldgr hasn't changed it.")
+        XCTAssertTrue(element("storeProblem.reset").exists)
+        app.terminate()
+
+        makeApp("repair", fixture: "needs-repair")
+        app.launch()
+        try waitFor(element("unlock.password"), timeout: 60)
+        try type(Self.fixturePassword, into: "unlock.password")
+        open(element("unlock.submit"))
+        let repair = dialogButton("Repair")
+        try waitFor(repair, timeout: 60)
+        XCTAssertTrue(text("Repair and Open?").exists || app.alerts["Repair and Open?"].exists)
+        open(repair)
+        try waitForMainScreen()
+        app.terminate()
+
+        makeApp("newer", fixture: "newer-header")
+        app.launch()
+        try expectProblem("This vault was made by a newer version of ldgr. Update ldgr to open it.")
+        XCTAssertFalse(element("storeProblem.reset").exists, "updating ldgr opens it: no reset")
+    }
+
+    // MARK: Helpers
+
+    /// From the unlock screen: "Use Recovery Code", type `code`, open; ends on
+    /// the new-password screen.
+    @MainActor
+    private func unlock(withCode code: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let useCode = element("unlock.useCode")
+        try waitFor(useCode, timeout: 60, file: file, line: line)
+        open(useCode)
+        try type(code, into: "recovery.unlockEntry", file: file, line: line)
+        let openVault = element("recovery.unlock")
+        try waitFor(openVault, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        open(openVault)
+        try waitFor(element("newPassword.password"), timeout: 60, file: file, line: line)
+    }
+
+    /// The password is refused on the unlock screen with K2's message.
+    @MainActor
+    private func expectRefused(password: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        try waitFor(element("unlock.password"), timeout: 60, file: file, line: line)
+        try type(password, into: "unlock.password", file: file, line: line)
+        let submit = element("unlock.submit")
+        try waitFor(submit, toBe: "enabled", file: file, line: line) { $0.isEnabled }
+        open(submit)
+        try waitFor(element("unlock.error"), toShow: "That password doesn't open this vault.", timeout: 60,
+                    file: file, line: line)
+    }
+
+    @MainActor
+    private func expectProblem(_ message: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        try waitFor(element("storeProblem.message"), toShow: message, timeout: 60, file: file, line: line)
     }
 }

@@ -21,8 +21,8 @@ const SELECTION: &str = include_str!("../../../../../tests/export/selection.jour
 // ── Harness ─────────────────────────────────────────────────────────────────────
 
 fn empty_store() -> Connection {
-    let conn = Connection::open_in_memory().unwrap();
-    initialize(&conn).unwrap();
+    let mut conn = Connection::open_in_memory().unwrap();
+    initialize(&mut conn).unwrap();
     conn
 }
 
@@ -384,8 +384,8 @@ fn debug_output_omits_ledger_data() {
 #[test]
 fn export_reads_one_snapshot() {
     let path = std::env::temp_dir().join(format!("ldgr-export-{}.db", uuid::Uuid::now_v7()));
-    let conn = Connection::open(&path).unwrap();
-    initialize(&conn).unwrap();
+    let mut conn = Connection::open(&path).unwrap();
+    initialize(&mut conn).unwrap();
     journal_import::import_journal(&conn, &parse_journal(SELECTION).unwrap()).unwrap();
     let other = Connection::open(&path).unwrap();
     other.busy_timeout(std::time::Duration::ZERO).unwrap();

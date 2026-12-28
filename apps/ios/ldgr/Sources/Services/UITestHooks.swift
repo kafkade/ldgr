@@ -20,9 +20,22 @@ import SwiftUI
 /// - `LDGR_FIXTURE=n09`: the N-09 ledger, 50,000 transactions and 150,000
 ///   postings over ten years (`n09Journal`, the shape of the Rust
 ///   `report_performance_baseline`). Importing it takes a few seconds.
+/// - `LDGR_FIXTURE=v1-vault`: an earlier build's vault (`vault.ldgr`,
+///   `vault.db`, made-up bytes) in the empty folder, for the "earlier test
+///   build" screen.
+/// - `LDGR_FIXTURE=damaged-library`: a library behind `fixturePassword` with
+///   one bit of `library.db`'s first page flipped.
+/// - `LDGR_FIXTURE=needs-repair`: a library behind `fixturePassword` with a
+///   leftover `library.db-journal` that must be rolled back before it opens.
+/// - `LDGR_FIXTURE=newer-header`: a library whose `library.khdr` says it's a
+///   newer key-header version.
+///   No fixture writes a recovery code or key anywhere: tests read the code
+///   from `recovery.code` on screen.
 /// - `LDGR_PERF=1`: Reports shows an invisible `reports.debug.shown` element
 ///   describing the last report drawn and how long it took (no amounts), for
-///   `ReportsPerformanceUITests`.
+///   `ReportsPerformanceUITests`; and the window shows `vault.debug.timing`
+///   with the last vault creation's and password unlock's time in the core
+///   and the app's peak memory, for `VaultPerformanceUITests`.
 /// - `LDGR_TODAY=YYYY-MM-DD`: the date reports and new transactions treat as
 ///   today, so presets give the same periods on every run.
 /// - `LDGR_APPEARANCE=light|dark`: the colour scheme, for screenshots.
@@ -231,6 +244,9 @@ enum UITestHooks {
         guard vaultDirectory != nil else {
             preconditionFailure("\(fixtureKey) needs \(dataDirectoryKey), so it never touches a real vault")
         }
+        if let library = LibraryFixture(rawValue: fixture) {
+            return try await library.seed(client: client, in: vaultDirectory!)
+        }
         let journal: String
         let transactions: UInt32
         switch fixture {
@@ -243,7 +259,7 @@ enum UITestHooks {
         }
         guard case .empty = try await client.storeState() else { return }
         let pending = try await client.beginVaultCreation(password: fixturePassword, name: "Demo")
-        try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
+        try await client.confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
         let summary = try await client.importJournal(source: journal)
         // A partial fixture would make every later assertion misleading.
         precondition(summary.transactionsImported == transactions,
@@ -260,6 +276,71 @@ enum UITestHooks {
             )
         }
         await client.closeAndWait()
+    }
+
+    /// Store-problem fixtures (spec 003 `contracts/vault-ui.md` Test hooks).
+    /// Each is made once, in an empty folder; later launches change nothing.
+    enum LibraryFixture: String {
+        case v1Vault = "v1-vault"
+        case damagedLibrary = "damaged-library"
+        case needsRepair = "needs-repair"
+        case newerHeader = "newer-header"
+
+        func seed(client: LdgrClient, in folder: URL) async throws {
+            guard case .empty = try await client.storeState() else { return }
+            let fm = FileManager.default
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            if self == .v1Vault {
+                try Data("earlier ldgr vault header".utf8).write(to: folder.appendingPathComponent("vault.ldgr"))
+                try Data("earlier ldgr working store".utf8).write(to: folder.appendingPathComponent("vault.db"))
+                return
+            }
+            let pending = try await client.beginVaultCreation(password: fixturePassword, name: "Fixture")
+            try await client.confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
+            await client.closeAndWait()
+            switch self {
+            case .damagedLibrary:
+                // One bit inside page 1, past SQLCipher's salt.
+                try flip(byte: 1000, bit: 0, of: folder.appendingPathComponent("library.db"))
+            case .needsRepair:
+                // SQLite treats a journal beside a database as hot when its
+                // first byte isn't zero: it must be rolled back first.
+                try Data(repeating: 0xA5, count: 512)
+                    .write(to: folder.appendingPathComponent("library.db-journal"))
+            case .newerHeader:
+                // Byte 4 is the key header's format version (KHDR v0).
+                let header = folder.appendingPathComponent("library.khdr")
+                var bytes = try Data(contentsOf: header)
+                bytes[4] = 1
+                try bytes.write(to: header)
+            case .v1Vault:
+                break
+            }
+        }
+
+        private func flip(byte offset: Int, bit: Int, of file: URL) throws {
+            var bytes = try Data(contentsOf: file)
+            bytes[offset] ^= UInt8(1 << bit)
+            try bytes.write(to: file)
+        }
+    }
+
+    // MARK: Vault timings (spec 003, User Story 5)
+
+    /// Whether the window shows `vault.debug.timing` (`LDGR_PERF=1`).
+    static var exposesVaultTimings: Bool { environment["LDGR_PERF"] == "1" }
+
+    /// Run a vault call and record how long it took, for
+    /// `VaultPerformanceUITests` (only with `LDGR_PERF=1`).
+    @MainActor
+    static func timed<T, E: Error>(
+        _ kind: VaultTimings.Kind, _ body: () async throws(E) -> T
+    ) async throws(E) -> T {
+        guard exposesVaultTimings else { return try await body() }
+        let start = ContinuousClock.now
+        let result = try await body()
+        VaultTimings.shared.record(kind, start.duration(to: .now))
+        return result
     }
 
     /// Added to the demo ledger for the reports tests: 500.00 EUR valued at
@@ -384,6 +465,67 @@ enum UITestHooks {
 
         """
 }
+/// The last vault creation's and password unlock's time (no secrets), for
+/// `VaultPerformanceUITests`.
+@MainActor @Observable
+final class VaultTimings {
+    /// A creation's time is both steps' (hashing, then writing).
+    enum Kind { case beginCreation, confirmCreation, unlock }
+
+    static let shared = VaultTimings()
+    private(set) var createMs: Double = 0
+    private(set) var unlockMs: Double = 0
+    private(set) var creates = 0
+    private(set) var unlocks = 0
+
+    func record(_ kind: Kind, _ duration: Duration) {
+        let ms = Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+        switch kind {
+        case .beginCreation:
+            createMs = ms
+        case .confirmCreation:
+            createMs += ms
+            creates += 1
+        case .unlock:
+            unlockMs = ms
+            unlocks += 1
+        }
+    }
+
+    /// The process's peak physical footprint, in MiB.
+    static var peakMiB: Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard status == KERN_SUCCESS else { return 0 }
+        return Double(info.ledger_phys_footprint_peak) / 1_048_576
+    }
+}
+
+/// `vault.debug.timing`: `create:<ms> creates:<n> unlock:<ms> unlocks:<n>
+/// peak_mb:<MiB>`, refreshed twice a second.
+struct VaultTimingMarker: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let t = VaultTimings.shared
+            Text(verbatim: String(
+                format: "create:%.1f creates:%d unlock:%.1f unlocks:%d peak_mb:%.1f",
+                t.createMs, t.creates, t.unlockMs, t.unlocks, VaultTimings.peakMiB
+            ))
+            .font(.system(size: 1))
+            .foregroundStyle(.clear)
+            .frame(width: 1, height: 1)
+            .accessibilityIdentifier("vault.debug.timing")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
 /// For `ExportUITests` (`LDGR_EXPORT_DEBUG=1`): files in the export staging
 /// folder and bytes saved under `LDGR_EXPORT_DIR`, refreshed twice a second.
 /// No ledger data.

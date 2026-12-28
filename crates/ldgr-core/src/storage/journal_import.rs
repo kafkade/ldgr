@@ -880,9 +880,9 @@ fn storage_message(e: &StorageError) -> String {
         StorageError::InvalidInput(m) | StorageError::Conflict(m) | StorageError::NotFound(m) => {
             m.clone()
         }
-        StorageError::ConstraintViolation(_) | StorageError::Database(_) => {
-            "the vault refused this line".into()
-        }
+        StorageError::ConstraintViolation(_)
+        | StorageError::Database(_)
+        | StorageError::Migration(_) => "the vault refused this line".into(),
     }
 }
 
@@ -1029,8 +1029,8 @@ mod tests {
     use crate::storage::schema;
 
     fn test_conn() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        schema::initialize(&conn).unwrap();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        schema::initialize(&mut conn).unwrap();
         conn
     }
 

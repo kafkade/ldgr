@@ -153,7 +153,7 @@ fn real_device_a(dir: &std::path::Path) -> (LdgrVault, String) {
         )
         .expect("begin vault A");
     vault
-        .confirm_vault_creation(pending.attempt, pending.recovery_key, generation)
+        .confirm_vault_creation(pending.attempt, pending.recovery_code, generation)
         .expect("create vault A");
 
     let checking = vault
@@ -200,18 +200,19 @@ fn real_device_a(dir: &std::path::Path) -> (LdgrVault, String) {
     (vault, txn_id)
 }
 
-/// Enroll a second device of the SAME vault: copy `vault.ldgr` and unlock with
-/// A's exported session key. It gets its own fresh, empty database — a distinct
+/// Enroll a second device of the SAME vault: copy `library.khdr` and unlock with
+/// A's exported vault key. It gets its own fresh, empty database — a distinct
 /// device id and no data, exactly like a newly-enrolled device pre-first-sync.
 fn sibling_device_b(
     dir_b: &std::path::Path,
     src_dir: &std::path::Path,
-    session_key: Vec<u8>,
+    vault_key: Vec<u8>,
 ) -> LdgrVault {
-    std::fs::copy(src_dir.join("vault.ldgr"), dir_b.join("vault.ldgr")).expect("copy vault.ldgr");
+    std::fs::copy(src_dir.join("library.khdr"), dir_b.join("library.khdr"))
+        .expect("copy library.khdr");
     let vault = LdgrVault::new(dir_b.to_string_lossy().to_string()).expect("new vault B");
     vault
-        .open_with_session_key(session_key, vault.lock_generation())
+        .unlock_with_vault_key(vault_key, None, false, vault.lock_generation())
         .expect("unlock B with session key");
     vault
 }
@@ -245,8 +246,8 @@ async fn ffi_single_secret_full_round_trip() {
     // opaque bytes.
     let dir_a = tempfile::tempdir().unwrap();
     let (device_a_vault, _txn_id) = real_device_a(dir_a.path());
-    let session_key = device_a_vault
-        .export_session_key()
+    let vault_key = device_a_vault
+        .export_vault_key()
         .expect("export session key");
     let device = device_a_vault.sync_status().expect("sync status").device_id;
 
@@ -299,7 +300,7 @@ async fn ffi_single_secret_full_round_trip() {
     // A freshly-enrolled second device ingests the downloaded blob and
     // materializes the real accounting data — proving getBatch → ingestBatch.
     let dir_b = tempfile::tempdir().unwrap();
-    let device_b_vault = sibling_device_b(dir_b.path(), dir_a.path(), session_key);
+    let device_b_vault = sibling_device_b(dir_b.path(), dir_a.path(), vault_key);
     assert!(device_b_vault.list_transactions().unwrap().is_empty());
 
     let outcome = device_b_vault.ingest_batch(fetched.clone()).unwrap();
@@ -454,7 +455,7 @@ async fn ffi_real_batch_conflict_surfaces_through_transport() {
     let dir_a = tempfile::tempdir().unwrap();
     let (a, txn_id) = real_device_a(dir_a.path());
     let device = a.sync_status().expect("sync status").device_id;
-    let session_key = a.export_session_key().expect("export session key");
+    let vault_key = a.export_vault_key().expect("export session key");
 
     // Seed device B: push A's initial batch and ingest it on B so both devices
     // share the transaction before they diverge.
@@ -473,7 +474,7 @@ async fn ffi_real_batch_conflict_surfaces_through_transport() {
     a.mark_events_synced(seed.event_ids).unwrap();
 
     let dir_b = tempfile::tempdir().unwrap();
-    let b = sibling_device_b(dir_b.path(), dir_a.path(), session_key);
+    let b = sibling_device_b(dir_b.path(), dir_a.path(), vault_key);
     let c2 = LdgrSyncClient::with_token(sender, token);
     let seed_bytes = c2
         .get_batch(vault.clone(), device.clone(), seed.batch_id)

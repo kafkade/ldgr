@@ -1,0 +1,1789 @@
+//! Tests of the vault lifecycle in the shared format (spec 003): creation, the three unlocks, the remembered
+//! revision, every refusal row that reaches the app (FR-022), interruptions (SC-003), changes and reset. Passwords,
+//! codes and keys here are made up and live only in memory: nothing writes them to a file or a log.
+//!
+//! Every refusal test hashes every file in the vault directory before and after (FR-020); the lock files are
+//! ldgr's coordination files and are left out.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use kafkade_crypt::{HashingSettings, Remembered, VaultKey};
+use kafkade_store::{OpenError, Provider, Repair, UnsafeEngine};
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::VaultState;
+
+const PASSWORD: &str = "correct horse battery staple wobbly";
+const NEW_PASSWORD: &str = "lantern orbit quiet marmalade fjord";
+const NAME: &str = "Test Vault";
+
+// Byte ranges of the complete key header with app id "ldgr", from the format's layout (test data only).
+const HEADER_LEN: usize = 336;
+const PASSWORD_SLOT: std::ops::Range<usize> = 75..228;
+const SETTINGS: std::ops::Range<usize> = 112..124;
+const SALT_BYTE: usize = 130;
+const RECOVERY_SLOT: std::ops::Range<usize> = 228..304;
+
+// ── Harness ───────────────────────────────────────────────────────────────────
+
+fn handle(dir: &Path) -> LdgrVault {
+    LdgrVault::new(dir.to_string_lossy().into()).unwrap()
+}
+
+/// A vault made once and copied into each test's directory, to keep password hashing to a minimum.
+struct Template {
+    dir: tempfile::TempDir,
+    key: Vec<u8>,
+    code: String,
+    library_id: Vec<u8>,
+}
+
+fn create(vault: &LdgrVault, name: &str) -> (String, FfiUnlocked) {
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), name.into(), g)
+        .unwrap();
+    let unlocked = vault
+        .confirm_vault_creation(pending.attempt, pending.recovery_code.clone(), g)
+        .unwrap();
+    (pending.recovery_code, unlocked)
+}
+
+fn make_template(name: &str) -> Template {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let (code, _) = create(&vault, name);
+    let key = vault.export_vault_key().unwrap();
+    let library_id = vault.library_id().unwrap();
+    vault.close();
+    Template {
+        dir,
+        key,
+        code,
+        library_id,
+    }
+}
+
+fn template() -> &'static Template {
+    static T: OnceLock<Template> = OnceLock::new();
+    T.get_or_init(|| make_template(NAME))
+}
+
+/// A second, unrelated library (same password, another vault key).
+fn other_template() -> &'static Template {
+    static T: OnceLock<Template> = OnceLock::new();
+    T.get_or_init(|| make_template("Other Vault"))
+}
+
+fn copy_library(from: &Path, to: &Path) {
+    for name in ["library.db", "library.db.kchk", HEADER] {
+        if from.join(name).exists() {
+            std::fs::copy(from.join(name), to.join(name)).unwrap();
+        }
+    }
+}
+
+/// A fresh directory holding a copy of the template library, and a locked handle on it.
+fn library() -> (tempfile::TempDir, LdgrVault) {
+    let dir = tempfile::tempdir().unwrap();
+    copy_library(template().dir.path(), dir.path());
+    let vault = handle(dir.path());
+    (dir, vault)
+}
+
+fn by_password(vault: &LdgrVault, password: &str) -> Result<FfiUnlocked, LdgrError> {
+    vault.unlock_with_password(password.into(), None, false, vault.lock_generation())
+}
+
+fn by_code(vault: &LdgrVault, code: &str) -> Result<FfiUnlocked, LdgrError> {
+    vault.unlock_with_recovery_code(code.into(), None, false, vault.lock_generation())
+}
+
+fn by_key(vault: &LdgrVault, key: &[u8], allow_repair: bool) -> Result<FfiUnlocked, LdgrError> {
+    vault.unlock_with_vault_key(key.to_vec(), None, allow_repair, vault.lock_generation())
+}
+
+/// Every file's name and SHA-256, without ldgr's lock files.
+fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.path().is_file())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != OPEN_LOCK && n != CREATE_LOCK)
+                .map(|n| {
+                    let digest = Sha256::digest(std::fs::read(dir.join(&n)).unwrap()).to_vec();
+                    (n, digest)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    snapshot(dir).into_keys().collect()
+}
+
+/// Runs `f`, which must be refused with `expected`, and checks no file changed (FR-020).
+#[track_caller]
+fn refused_unchanged<T: std::fmt::Debug>(
+    dir: &Path,
+    expected: &LdgrError,
+    f: impl FnOnce() -> Result<T, LdgrError>,
+) {
+    let before = snapshot(dir);
+    let err = f().expect_err("must be refused");
+    assert_eq!(
+        std::mem::discriminant(&err),
+        std::mem::discriminant(expected),
+        "{err:?}"
+    );
+    assert_eq!(snapshot(dir), before, "files changed");
+}
+
+fn edit_header(dir: &Path, f: impl FnOnce(&mut Vec<u8>)) {
+    let path = dir.join(HEADER);
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), HEADER_LEN);
+    f(&mut bytes);
+    std::fs::write(&path, bytes).unwrap();
+}
+
+fn db_remembered(vault: &LdgrVault) -> Option<Remembered> {
+    let state = vault.lock_state();
+    let VaultState::Unlocked { conn, .. } = &*state else {
+        panic!("locked")
+    };
+    read_remembered(conn).unwrap()
+}
+
+fn set_db_remembered(vault: &LdgrVault, r: Remembered) {
+    let state = vault.lock_state();
+    let VaultState::Unlocked { conn, .. } = &*state else {
+        panic!("locked")
+    };
+    write_remembered(conn, r).unwrap();
+}
+
+fn remembered(u: &FfiUnlocked) -> Remembered {
+    remembered_from_ffi(&u.remembered).unwrap()
+}
+
+/// The key for the template's database, made the way the format says, to build test files with.
+fn template_db_key() -> kafkade_crypt::DatabaseKey {
+    let t = template();
+    let key: [u8; 32] = t.key.as_slice().try_into().unwrap();
+    let id: [u8; 16] = t.library_id.as_slice().try_into().unwrap();
+    VaultKey::from_bytes(&key).database_key(&app(), &kafkade_crypt::LibraryId::from_bytes(id))
+}
+
+/// Stop creation or a change after `step`, as a crash would.
+fn crash_after<T>(step: Step, f: impl FnOnce() -> T) -> T {
+    FAIL_AFTER.set(Some(step));
+    let out = f();
+    reset_crash();
+    out
+}
+
+/// Whether `text` contains any secret, in its usual written forms.
+fn leaks(text: &str, secrets: &[&[u8]]) -> bool {
+    secrets.iter().any(|s| {
+        let hex = s.iter().fold(String::new(), |mut out, b| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{b:02x}");
+            out
+        });
+        let raw = String::from_utf8_lossy(s);
+        (s.len() >= 4 && text.contains(raw.as_ref())) || (s.len() >= 8 && text.contains(&hex))
+    })
+}
+
+// ── Store state (T006) ────────────────────────────────────────────────────────
+
+#[test]
+fn store_state_classifies_files() {
+    let state = |setup: &dyn Fn(&Path)| {
+        let dir = tempfile::tempdir().unwrap();
+        setup(dir.path());
+        let v = handle(dir.path());
+        (v.store_state().unwrap(), v.unsupported_reason())
+    };
+    let library = |d: &Path| copy_library(template().dir.path(), d);
+    assert_eq!(state(&|_| {}), (FfiStoreState::Empty, None));
+    assert_eq!(state(&library), (FfiStoreState::Vault, None));
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            std::fs::remove_file(d.join("library.db")).unwrap();
+        }),
+        (FfiStoreState::MissingStore, None)
+    );
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            std::fs::write(d.join("library.db"), b"").unwrap();
+        }),
+        (FfiStoreState::MissingStore, None)
+    );
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            std::fs::remove_file(d.join(HEADER)).unwrap();
+        }),
+        (FfiStoreState::OrphanStore, None)
+    );
+    assert_eq!(
+        state(&|d| std::fs::write(d.join("library.db.kchk"), b"x").unwrap()),
+        (FfiStoreState::OrphanStore, None)
+    );
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            std::fs::remove_file(d.join(HEADER)).unwrap();
+            std::fs::write(d.join(CREATE_MARKER), b"1").unwrap();
+        }),
+        (FfiStoreState::Empty, None),
+        "an interrupted creation"
+    );
+    for v1 in ["vault.ldgr", "vault.db", "vault.db.plaintext.bak-wal"] {
+        assert_eq!(
+            state(&|d| std::fs::write(d.join(v1), b"x").unwrap()),
+            (
+                FfiStoreState::Unsupported,
+                Some(FfiUnsupportedReason::EarlierBuild)
+            ),
+            "{v1}"
+        );
+    }
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            std::fs::write(d.join("vault.db.plaintext.bak"), b"x").unwrap();
+        }),
+        (
+            FfiStoreState::Unsupported,
+            Some(FfiUnsupportedReason::EarlierBuild)
+        )
+    );
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            edit_header(d, |h| h[4] = 1);
+        }),
+        (
+            FfiStoreState::Unsupported,
+            Some(FfiUnsupportedReason::TooNew)
+        )
+    );
+    // A damaged header reads as a vault: unlocking says it can't be read.
+    assert_eq!(
+        state(&|d| {
+            library(d);
+            edit_header(d, |h| h[0] = b'X');
+        }),
+        (FfiStoreState::Vault, None)
+    );
+}
+
+// ── Remembered revision (T007) ────────────────────────────────────────────────
+
+#[test]
+fn remembered_revision_refuses_older() {
+    let r = |revision, c| Remembered {
+        revision,
+        commit: [c; 16],
+    };
+    assert_eq!(higher(None, None).unwrap(), None);
+    assert_eq!(higher(Some(r(1, 1)), None).unwrap(), Some(r(1, 1)));
+    assert_eq!(higher(Some(r(1, 1)), Some(r(2, 2))).unwrap(), Some(r(2, 2)));
+    assert_eq!(higher(Some(r(3, 3)), Some(r(2, 2))).unwrap(), Some(r(3, 3)));
+    assert!(matches!(
+        higher(Some(r(2, 1)), Some(r(2, 2))),
+        Err(LdgrError::RolledBack)
+    ));
+
+    let (dir, vault) = library();
+    let old_header = std::fs::read(dir.path().join(HEADER)).unwrap();
+    let first = by_key(&vault, &template().key, false).unwrap();
+    assert_eq!(first.remembered.revision, 1);
+    vault
+        .change_password(PASSWORD.into(), NEW_PASSWORD.into())
+        .unwrap();
+    vault.close();
+    // K5: the older header comes back, with the password it had.
+    std::fs::write(dir.path().join(HEADER), &old_header).unwrap();
+    refused_unchanged(dir.path(), &LdgrError::RolledBack, || {
+        by_password(&vault, PASSWORD)
+    });
+    refused_unchanged(dir.path(), &LdgrError::RolledBack, || {
+        by_code(&vault, &template().code)
+    });
+    assert!(!vault.is_unlocked());
+}
+
+#[test]
+fn refusal_k5_rolled_back() {
+    // The same revision with another commit, from the Keychain copy.
+    let (dir, vault) = library();
+    let mut other = remembered(&by_key(&vault, &template().key, false).unwrap());
+    vault.close();
+    other.commit[0] ^= 1;
+    refused_unchanged(dir.path(), &LdgrError::RolledBack, || {
+        vault.unlock_with_vault_key(
+            template().key.clone(),
+            Some(remembered_to_ffi(other)),
+            false,
+            vault.lock_generation(),
+        )
+    });
+    // A Keychain copy ahead of the header.
+    let ahead = Remembered {
+        revision: 9,
+        commit: [1; 16],
+    };
+    refused_unchanged(dir.path(), &LdgrError::RolledBack, || {
+        vault.unlock_with_vault_key(
+            template().key.clone(),
+            Some(remembered_to_ffi(ahead)),
+            false,
+            vault.lock_generation(),
+        )
+    });
+}
+
+#[test]
+fn remembered_copies_are_repaired() {
+    let (_dir, vault) = library();
+    let r1 = remembered(&by_key(&vault, &template().key, false).unwrap());
+    vault
+        .change_password(PASSWORD.into(), NEW_PASSWORD.into())
+        .unwrap();
+    let r2 = db_remembered(&vault).unwrap();
+    assert_eq!(r2.revision, 2);
+
+    // A lower database copy is repaired from the Keychain's, even on the biometric path.
+    set_db_remembered(&vault, r1);
+    vault.close();
+    let u = vault
+        .unlock_with_vault_key(
+            template().key.clone(),
+            Some(remembered_to_ffi(r2)),
+            false,
+            vault.lock_generation(),
+        )
+        .unwrap();
+    assert_eq!(remembered(&u), r2);
+    assert_eq!(db_remembered(&vault), Some(r2));
+
+    // A lower Keychain copy gets the database's back to save.
+    vault.close();
+    let u = vault
+        .unlock_with_vault_key(
+            template().key.clone(),
+            Some(remembered_to_ffi(r1)),
+            false,
+            vault.lock_generation(),
+        )
+        .unwrap();
+    assert_eq!(remembered(&u), r2);
+}
+
+// ── Creation and unlock (T013) ────────────────────────────────────────────────
+
+#[test]
+fn vault_creation_checks_policy_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let g = vault.lock_generation();
+    let started = Instant::now();
+    for weak in [
+        "password1234".to_string(),
+        "x7#Lq!vB2@z".to_string(),
+        "Zq9!".repeat(256) + "Z",
+    ] {
+        let err = vault
+            .begin_vault_creation(weak, NAME.into(), g)
+            .unwrap_err();
+        assert!(matches!(err, LdgrError::InvalidInput(_)), "{err:?}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "no key was made"
+    );
+    assert!(vault.pending_slot().is_none());
+    assert_eq!(names(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn vault_uses_default_hashing_settings() {
+    let header = std::fs::read(template().dir.path().join(HEADER)).unwrap();
+    let u32_at = |i: usize| u32::from_be_bytes(header[i..i + 4].try_into().unwrap());
+    let d = HashingSettings::DEFAULT;
+    assert_eq!(
+        (
+            u32_at(SETTINGS.start),
+            u32_at(SETTINGS.start + 4),
+            u32_at(SETTINGS.start + 8)
+        ),
+        (d.m_kib(), d.t(), d.p())
+    );
+    assert_eq!((d.m_kib(), d.t(), d.p()), (131_072, 3, 1));
+}
+
+#[test]
+fn confirm_with_a_typo_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    let code = pending.recovery_code.clone();
+    assert_eq!(code.len(), 35);
+    assert_eq!(code.split('-').count(), 6);
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "nothing written yet"
+    );
+    assert_eq!(vault.store_state().unwrap(), FfiStoreState::Empty);
+
+    // C1: two neighbours swapped.
+    let mut chars: Vec<char> = code.chars().collect();
+    let (a, b) = (chars[7], chars[8]);
+    assert_ne!(a, b, "made-up code happens to repeat; swap another pair");
+    chars.swap(7, 8);
+    let swapped: String = chars.into_iter().collect();
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt, swapped, g),
+        Err(LdgrError::RecoveryCodeTypo)
+    ));
+    // C2: too short.
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt, code[..20].into(), g),
+        Err(LdgrError::RecoveryCodeCheck)
+    ));
+    // A valid code that isn't this one.
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt, template().code.clone(), g),
+        Err(LdgrError::RecoveryCodeDoesntOpen)
+    ));
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "still nothing written"
+    );
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt + 1, code.clone(), g),
+        Err(LdgrError::Cancelled)
+    ));
+    // Typed loosely but right: accepted.
+    let sloppy = code.to_lowercase().replace('-', " ");
+    let unlocked = vault
+        .confirm_vault_creation(pending.attempt, sloppy, g)
+        .unwrap();
+    assert!(vault.is_unlocked());
+    assert!(!unlocked.must_set_password);
+    assert_eq!(vault.store_state().unwrap(), FfiStoreState::Vault);
+    assert_eq!(names(dir.path()), ["library.db", "library.db.kchk", HEADER]);
+    // The attempt is used up.
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt, code, g),
+        Err(LdgrError::Cancelled)
+    ));
+}
+
+#[test]
+fn a_lock_or_cancel_discards_a_vault_being_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(handle(dir.path()));
+    let g = vault.lock_generation();
+    let p = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    vault.close();
+    assert!(matches!(
+        vault.confirm_vault_creation(p.attempt, p.recovery_code.clone(), g),
+        Err(LdgrError::Cancelled)
+    ));
+    let g = vault.lock_generation();
+    assert!(matches!(
+        vault.confirm_vault_creation(p.attempt, p.recovery_code, g),
+        Err(LdgrError::Cancelled)
+    ));
+    let p = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    vault.cancel_vault_creation();
+    assert!(matches!(
+        vault.confirm_vault_creation(p.attempt, p.recovery_code, g),
+        Err(LdgrError::Cancelled)
+    ));
+    // A lock while the keys are made cancels the attempt too.
+    let (reached_tx, reached) = std::sync::mpsc::channel();
+    let (resume, resume_rx) = std::sync::mpsc::channel::<()>();
+    let resume_rx = std::sync::Mutex::new(resume_rx);
+    vault.set_hook("begin_after_kdf", move || {
+        let _ = reached_tx.send(());
+        let _ = resume_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(60));
+    });
+    let v = Arc::clone(&vault);
+    let g = vault.lock_generation();
+    let begin = std::thread::spawn(move || v.begin_vault_creation(PASSWORD.into(), NAME.into(), g));
+    reached.recv_timeout(Duration::from_secs(60)).unwrap();
+    vault.close();
+    resume.send(()).unwrap();
+    assert!(matches!(begin.join().unwrap(), Err(LdgrError::Cancelled)));
+    assert_eq!(names(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn vault_lifecycle_create_lock_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let (_, created) = create(&vault, NAME);
+    assert_eq!(created.remembered.revision, 1);
+    assert_eq!(created.remembered.commit.len(), 16);
+    assert!(!created.must_set_password && !created.key_check_repaired);
+    assert_eq!(vault.vault_name().unwrap(), NAME);
+    let library_id = vault.library_id().unwrap();
+    assert_eq!(library_id.len(), 16);
+    let account = vault
+        .add_account("Assets:Checking".into(), "asset".into(), Some("USD".into()))
+        .unwrap();
+    vault.close();
+    assert!(matches!(vault.vault_name(), Err(LdgrError::VaultLocked)));
+    // The app finds its Keychain items by the library id before unlocking.
+    assert_eq!(
+        vault.library_id().unwrap(),
+        library_id,
+        "readable while locked"
+    );
+    assert!(matches!(
+        handle(tempfile::tempdir().unwrap().path()).library_id(),
+        Err(LdgrError::NotFound(_))
+    ));
+
+    let unlocked = vault
+        .unlock_with_password(
+            PASSWORD.into(),
+            Some(created.remembered.clone()),
+            false,
+            vault.lock_generation(),
+        )
+        .unwrap();
+    assert_eq!(unlocked, created, "nothing moved");
+    assert_eq!(vault.vault_name().unwrap(), NAME);
+    assert_eq!(vault.list_accounts(true).unwrap()[0].id, account);
+    {
+        let state = vault.lock_state();
+        let VaultState::Unlocked { keys, .. } = &*state else {
+            panic!("locked")
+        };
+        assert_eq!(keys.unlocked_by, UnlockedBy::Password);
+    }
+    let provider = vault.storage_cipher_provider().unwrap();
+    assert_eq!(
+        provider,
+        match PROVIDER {
+            Provider::CommonCrypto => "commoncrypto",
+            _ => "openssl",
+        }
+    );
+}
+
+#[test]
+fn biometric_unlock_opens_and_never_raises_remembered() {
+    let (dir, vault) = library();
+    let r1 = remembered(&by_key(&vault, &template().key, false).unwrap());
+    vault
+        .change_password(PASSWORD.into(), NEW_PASSWORD.into())
+        .unwrap();
+    // The header is at revision 2; both copies are made to say 1 (as after a crash before the raise).
+    set_db_remembered(&vault, r1);
+    vault.close();
+    let u = vault
+        .unlock_with_vault_key(
+            template().key.clone(),
+            Some(remembered_to_ffi(r1)),
+            false,
+            vault.lock_generation(),
+        )
+        .unwrap();
+    assert_eq!(remembered(&u), r1, "not raised");
+    assert_eq!(db_remembered(&vault), Some(r1));
+    assert!(!u.must_set_password);
+    // Lock and unlock with the password: now it is raised.
+    vault.close();
+    let u = by_password(&vault, NEW_PASSWORD).unwrap();
+    assert_eq!(u.remembered.revision, 2);
+    assert_eq!(db_remembered(&vault).unwrap().revision, 2);
+    // A stale key (another library's) is InvalidPassword, and changes nothing.
+    vault.close();
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_key(&vault, &other_template().key, false)
+    });
+    refused_unchanged(dir.path(), &LdgrError::InvalidInput(String::new()), || {
+        by_key(&vault, &[0u8; 16], false)
+    });
+}
+
+#[test]
+fn working_store_is_encrypted_at_rest() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    vault
+        .add_account(
+            "Assets:SecretBank".into(),
+            "asset".into(),
+            Some("USD".into()),
+        )
+        .unwrap();
+    vault.close();
+    let db = std::fs::read(dir.path().join("library.db")).unwrap();
+    assert_ne!(
+        &db[..16],
+        b"SQLite format 3\0",
+        "library.db must be encrypted"
+    );
+    for name in names(dir.path()) {
+        let bytes = std::fs::read(dir.path().join(&name)).unwrap();
+        for needle in [&b"Assets:SecretBank"[..], b"sqlite_master", NAME.as_bytes()] {
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle),
+                "{name} shows plaintext"
+            );
+        }
+    }
+}
+
+/// K2–K4 reach the person as one error with one message (FR-010).
+#[track_caller]
+fn one_message(err: &LdgrError) {
+    assert!(matches!(err, LdgrError::InvalidPassword), "{err:?}");
+    assert_eq!(err.to_string(), LdgrError::InvalidPassword.to_string());
+}
+
+#[test]
+fn refusal_k2_wrong_password() {
+    let (dir, vault) = library();
+    let before = snapshot(dir.path());
+    one_message(&by_password(&vault, "a wrong made-up password").unwrap_err());
+    assert_eq!(snapshot(dir.path()), before);
+    assert!(!vault.is_unlocked());
+}
+
+#[test]
+fn refusal_k3_changed_slot() {
+    // Slot contents that don't match their hash.
+    let (dir, vault) = library();
+    edit_header(dir.path(), |h| h[SALT_BYTE] ^= 1);
+    let before = snapshot(dir.path());
+    one_message(&by_password(&vault, PASSWORD).unwrap_err());
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn refusal_k4_slot_from_other_library() {
+    let (dir, vault) = library();
+    let other = std::fs::read(other_template().dir.path().join(HEADER)).unwrap();
+    edit_header(dir.path(), |h| {
+        h[PASSWORD_SLOT].copy_from_slice(&other[PASSWORD_SLOT]);
+    });
+    let before = snapshot(dir.path());
+    one_message(&by_password(&vault, PASSWORD).unwrap_err());
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn refusal_k1_settings_out_of_limits() {
+    let (dir, vault) = library();
+    edit_header(dir.path(), |h| {
+        h[SETTINGS.start..SETTINGS.start + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    });
+    let started = Instant::now();
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_password(&vault, PASSWORD)
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "refused before any hashing"
+    );
+}
+
+#[test]
+fn refusal_k10_newer_header() {
+    let (dir, vault) = library();
+    edit_header(dir.path(), |h| h[4] = 1);
+    refused_unchanged(dir.path(), &LdgrError::StoreTooNew, || {
+        by_password(&vault, PASSWORD)
+    });
+    refused_unchanged(dir.path(), &LdgrError::StoreTooNew, || {
+        by_key(&vault, &template().key, false)
+    });
+    // Damage rather than a newer version reads as unreadable.
+    edit_header(dir.path(), |h| {
+        h[4] = 0;
+        h[0] = b'X';
+    });
+    refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+// ── Interrupted creation (T014) ───────────────────────────────────────────────
+
+#[test]
+fn interrupted_creation_after_every_step() {
+    for step in [
+        Step::CreateMarker,
+        Step::CreateDatabase,
+        Step::CreateSchema,
+        Step::CreateHeaderTemp,
+        Step::CreateHeader,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = handle(dir.path());
+        let g = first.lock_generation();
+        let pending = first
+            .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+            .unwrap();
+        let result = crash_after(step, || {
+            first.confirm_vault_creation(pending.attempt, pending.recovery_code.clone(), g)
+        });
+        assert!(result.is_err(), "{step:?}");
+        drop(first);
+
+        // After a restart.
+        let vault = handle(dir.path());
+        if step == Step::CreateHeader {
+            assert_eq!(
+                vault.store_state().unwrap(),
+                FfiStoreState::Vault,
+                "{step:?}"
+            );
+            by_password(&vault, PASSWORD).unwrap();
+            assert_eq!(vault.vault_name().unwrap(), NAME);
+            vault.close();
+            by_code(&vault, &pending.recovery_code).unwrap();
+            continue;
+        }
+        assert_eq!(
+            vault.store_state().unwrap(),
+            FfiStoreState::Empty,
+            "{step:?}"
+        );
+        assert!(!dir.path().join(HEADER).exists(), "{step:?}");
+        // The next creation removes the leftovers and succeeds.
+        let (code, _) = create(&vault, NAME);
+        assert!(!dir.path().join(CREATE_MARKER).exists(), "{step:?}");
+        assert_eq!(
+            names(dir.path()),
+            ["library.db", "library.db.kchk", HEADER],
+            "{step:?}"
+        );
+        vault.close();
+        by_code(&vault, &code).unwrap();
+    }
+}
+
+#[test]
+fn lock_before_the_header_cancels_creation_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(handle(dir.path()));
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    // A lock requested at the last point before anything is written.
+    let weak = Arc::downgrade(&vault);
+    vault.set_hook("create_after_kdf", move || {
+        weak.upgrade().unwrap().request_lock();
+    });
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt, pending.recovery_code, g),
+        Err(LdgrError::Cancelled)
+    ));
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "{:?}",
+        names(dir.path())
+    );
+}
+
+#[test]
+fn a_foreign_store_appearing_before_creation_survives() {
+    // L16 through kafkade-store: the database appears after ldgr's own check.
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let db = dir.path().join("library.db");
+    vault.set_hook("before_store_create", {
+        let db = db.clone();
+        move || std::fs::write(&db, b"someone else's data").unwrap()
+    });
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    let err = vault
+        .confirm_vault_creation(pending.attempt, pending.recovery_code, g)
+        .unwrap_err();
+    assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+    assert_eq!(std::fs::read(&db).unwrap(), b"someone else's data");
+    assert_eq!(names(dir.path()), ["library.db"]);
+}
+
+#[test]
+fn a_store_without_a_header_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("library.db"), b"someone else's data").unwrap();
+    let vault = handle(dir.path());
+    let g = vault.lock_generation();
+    refused_unchanged(dir.path(), &LdgrError::Conflict(String::new()), || {
+        vault.begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+    });
+}
+
+#[test]
+fn a_panic_after_the_header_still_returns_a_working_recovery_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    vault.set_hook("after_header", || panic!("post-publication failure"));
+    let (code, unlocked) = create(&vault, NAME);
+    assert_eq!(unlocked.remembered.revision, 1);
+    assert!(!vault.is_unlocked(), "the best-effort unlock was abandoned");
+    vault.set_hook("after_header", || {});
+    by_code(&vault, &code).unwrap();
+}
+
+// ── Recovery (T024) ───────────────────────────────────────────────────────────
+
+#[test]
+fn vault_recovery_code_unlocks_and_requires_new_password() {
+    let (_dir, vault) = library();
+    let u = by_code(&vault, &template().code).unwrap();
+    assert!(u.must_set_password);
+    assert_eq!(u.remembered.revision, 1);
+    assert!(vault.is_unlocked());
+    // Only the name, the library id and a new password until then.
+    assert_eq!(vault.vault_name().unwrap(), NAME);
+    assert_eq!(vault.library_id().unwrap(), template().library_id);
+    assert!(matches!(
+        vault.list_accounts(true),
+        Err(LdgrError::VaultLocked)
+    ));
+    assert!(matches!(
+        vault.export_vault_key(),
+        Err(LdgrError::VaultLocked)
+    ));
+    assert!(matches!(
+        vault.change_password(PASSWORD.into(), NEW_PASSWORD.into()),
+        Err(LdgrError::VaultLocked)
+    ));
+    assert!(matches!(
+        vault.set_password_after_recovery("password1234".into()),
+        Err(LdgrError::InvalidInput(_))
+    ));
+    let r = vault
+        .set_password_after_recovery(NEW_PASSWORD.into())
+        .unwrap();
+    assert_eq!(r.revision, 2);
+    assert!(vault.list_accounts(true).unwrap().is_empty());
+    assert!(matches!(
+        vault.set_password_after_recovery(NEW_PASSWORD.into()),
+        Err(LdgrError::Conflict(_))
+    ));
+
+    vault.close();
+    assert!(matches!(
+        by_password(&vault, PASSWORD),
+        Err(LdgrError::InvalidPassword)
+    ));
+    by_password(&vault, NEW_PASSWORD).unwrap();
+    vault.close();
+    assert!(by_code(&vault, &template().code).unwrap().must_set_password);
+    vault.close();
+    let u = by_key(&vault, &template().key, false).unwrap();
+    assert_eq!(u.remembered.revision, 2);
+}
+
+#[test]
+fn refusal_c1_typo() {
+    let (dir, vault) = library();
+    let mut chars: Vec<char> = template().code.chars().collect();
+    // Past the first character, which carries the code's version.
+    let i = (6..chars.len() - 1)
+        .find(|&i| chars[i] != '-' && chars[i + 1] != '-' && chars[i] != chars[i + 1])
+        .unwrap();
+    chars.swap(i, i + 1);
+    let swapped: String = chars.into_iter().collect();
+    refused_unchanged(dir.path(), &LdgrError::RecoveryCodeTypo, || {
+        by_code(&vault, &swapped)
+    });
+}
+
+#[test]
+fn refusal_c2_check_the_code() {
+    let (dir, vault) = library();
+    let code = &template().code;
+    for bad in [
+        code[..34].to_string(),
+        format!("{code}0"),
+        code.replacen(|c: char| c.is_ascii_alphanumeric(), "U", 1),
+    ] {
+        refused_unchanged(dir.path(), &LdgrError::RecoveryCodeCheck, || {
+            by_code(&vault, &bad)
+        });
+    }
+}
+
+#[test]
+fn refusal_c3_newer_app() {
+    let (dir, vault) = library();
+    // The first character carries the code's version in its top two bits.
+    let newer = format!("Z{}", &template().code[1..]);
+    refused_unchanged(dir.path(), &LdgrError::RecoveryCodeNewerApp, || {
+        by_code(&vault, &newer)
+    });
+}
+
+#[test]
+fn refusal_c4_code_from_other_library() {
+    let (dir, vault) = library();
+    refused_unchanged(dir.path(), &LdgrError::RecoveryCodeDoesntOpen, || {
+        by_code(&vault, &other_template().code)
+    });
+}
+
+// ── Never replaced (T030) ─────────────────────────────────────────────────────
+
+#[test]
+fn refusal_l1_unsafe_engine() {
+    // Not SQLCipher, or built without key support: can't be built into this crate, which links SQLCipher;
+    // kafkade-store's own tests cover the engine rows. Here: the mapping.
+    for e in [UnsafeEngine::NotSqlcipher, UnsafeEngine::KeySupportNotBuilt] {
+        assert!(matches!(
+            open_error(OpenError::UnsafeEngine(e), UnlockedBy::Password),
+            LdgrError::StoreUnsafe
+        ));
+    }
+}
+
+#[test]
+fn refusal_l2_sqlcipher_too_old() {
+    assert!(matches!(
+        open_error(
+            OpenError::UnsafeEngine(UnsafeEngine::TooOld),
+            UnlockedBy::VaultKey
+        ),
+        LdgrError::StoreUnsafe
+    ));
+}
+
+#[test]
+fn refusal_l3_wrong_provider() {
+    let (dir, _vault) = library();
+    let other = match PROVIDER {
+        Provider::CommonCrypto => Provider::OpenSsl,
+        _ => Provider::CommonCrypto,
+    };
+    let before = snapshot(dir.path());
+    let err = kafkade_store::open(
+        &dir.path().join("library.db"),
+        &template_db_key(),
+        &app(),
+        other,
+        Repair::Refuse,
+    )
+    .unwrap_err();
+    assert_eq!(err, OpenError::UnsafeEngine(UnsafeEngine::WrongProvider));
+    assert!(matches!(
+        open_error(err, UnlockedBy::Password),
+        LdgrError::StoreUnsafe
+    ));
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn refusal_l4_no_database() {
+    let (dir, vault) = library();
+    std::fs::remove_file(dir.path().join("library.db")).unwrap();
+    std::fs::write(dir.path().join("library.db-journal"), b"made-up journal").unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+#[test]
+fn refusal_l5_empty_file() {
+    let (dir, vault) = library();
+    std::fs::write(dir.path().join("library.db"), b"").unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+#[test]
+fn refusal_l6_unencrypted_database() {
+    let (dir, vault) = library();
+    std::fs::remove_file(dir.path().join("library.db")).unwrap();
+    rusqlite::Connection::open(dir.path().join("library.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+#[test]
+fn refusal_l7_wrong_key() {
+    // Another library's database and key check beside this header: the password proves the header, so the
+    // database isn't this vault's.
+    let (dir, vault) = library();
+    for name in ["library.db", "library.db.kchk"] {
+        std::fs::copy(
+            other_template().dir.path().join(name),
+            dir.path().join(name),
+        )
+        .unwrap();
+    }
+    refused_unchanged(dir.path(), &LdgrError::StoreMismatch, || {
+        by_password(&vault, PASSWORD)
+    });
+    // A stale stored key: turn biometric unlock off.
+    let (dir, vault) = library();
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_key(&vault, &other_template().key, false)
+    });
+}
+
+#[test]
+fn refusal_l8_damaged() {
+    let (dir, vault) = library();
+    let path = dir.path().join("library.db");
+    let mut db = std::fs::read(&path).unwrap();
+    db[1000] ^= 1;
+    std::fs::write(&path, db).unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreDamaged, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+#[test]
+fn refusal_l9_wrong_key_or_damage() {
+    let (dir, vault) = library();
+    std::fs::remove_file(dir.path().join("library.db.kchk")).unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
+        by_key(&vault, &other_template().key, false)
+    });
+    std::fs::write(dir.path().join("library.db.kchk"), b"not a key check").unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
+        by_key(&vault, &other_template().key, false)
+    });
+}
+
+#[test]
+fn refusal_l10_key_check_repaired() {
+    let (dir, vault) = library();
+    let kchk = dir.path().join("library.db.kchk");
+    let good = std::fs::read(&kchk).unwrap();
+    std::fs::remove_file(&kchk).unwrap();
+    let before = snapshot(dir.path());
+    let u = by_key(&vault, &template().key, false).unwrap();
+    assert!(u.key_check_repaired);
+    vault.close();
+    let mut after = snapshot(dir.path());
+    assert!(after.remove("library.db.kchk").is_some(), "a new key check");
+    assert_eq!(after, before, "only the key check changed");
+    assert_ne!(std::fs::read(&kchk).unwrap(), good, "a new salt");
+    // One from another library is repaired too.
+    std::fs::copy(other_template().dir.path().join("library.db.kchk"), &kchk).unwrap();
+    assert!(
+        by_key(&vault, &template().key, false)
+            .unwrap()
+            .key_check_repaired
+    );
+}
+
+#[test]
+fn refusal_l11_newer_key_check() {
+    let (dir, vault) = library();
+    let mut newer = b"KCHK\x01".to_vec();
+    newer.resize(53, 7);
+    std::fs::write(dir.path().join("library.db.kchk"), &newer).unwrap();
+    let u = by_key(&vault, &template().key, false).unwrap();
+    assert!(!u.key_check_repaired);
+    vault.close();
+    assert_eq!(
+        std::fs::read(dir.path().join("library.db.kchk")).unwrap(),
+        newer,
+        "left alone"
+    );
+}
+
+/// A hot journal for the template's database, the way kafkade-store's own tests make one: a tiny cache sends
+/// changed pages to the file in the middle of a transaction, and the database and journal are copied then.
+fn hot_journal(dir: &Path) {
+    let work = tempfile::tempdir().unwrap();
+    copy_library(template().dir.path(), work.path());
+    let opened = kafkade_store::open(
+        &work.path().join("library.db"),
+        &template_db_key(),
+        &app(),
+        PROVIDER,
+        Repair::Refuse,
+    )
+    .unwrap();
+    let conn = opened.library;
+    conn.execute_batch("PRAGMA cache_size = 2; BEGIN;").unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO sync_state (key, value) SELECT 'k' || i, printf('%.500c', 'x') FROM n;",
+    )
+    .unwrap();
+    let journal = work.path().join("library.db-journal");
+    assert!(std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0));
+    std::fs::copy(work.path().join("library.db"), dir.join("library.db")).unwrap();
+    std::fs::copy(&journal, dir.join("library.db-journal")).unwrap();
+    conn.execute_batch("ROLLBACK;").unwrap();
+}
+
+#[test]
+fn refusal_l12_needs_repair() {
+    let (dir, vault) = library();
+    hot_journal(dir.path());
+    refused_unchanged(dir.path(), &LdgrError::StoreNeedsRepair, || {
+        by_key(&vault, &template().key, false)
+    });
+    refused_unchanged(dir.path(), &LdgrError::StoreNeedsRepair, || {
+        by_password(&vault, PASSWORD)
+    });
+}
+
+#[test]
+fn refusal_l13_repaired_when_allowed() {
+    let (dir, vault) = library();
+    hot_journal(dir.path());
+    let u = by_key(&vault, &template().key, true).unwrap();
+    assert!(u.journal_repaired);
+    assert!(vault.list_accounts(true).unwrap().is_empty());
+    vault.close();
+    assert!(!dir.path().join("library.db-journal").exists());
+}
+
+#[test]
+fn refusal_l14_not_repaired_without_a_matching_key_check() {
+    let (dir, vault) = library();
+    hot_journal(dir.path());
+    std::fs::remove_file(dir.path().join("library.db.kchk")).unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreNeedsRepair, || {
+        by_key(&vault, &template().key, true)
+    });
+    std::fs::copy(
+        other_template().dir.path().join("library.db.kchk"),
+        dir.path().join("library.db.kchk"),
+    )
+    .unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreNeedsRepair, || {
+        by_key(&vault, &template().key, true)
+    });
+}
+
+#[test]
+fn refusal_l15_busy() {
+    let (dir, vault) = library();
+    let holder = kafkade_store::open(
+        &dir.path().join("library.db"),
+        &template_db_key(),
+        &app(),
+        PROVIDER,
+        Repair::Refuse,
+    )
+    .unwrap()
+    .library;
+    holder
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    refused_unchanged(dir.path(), &LdgrError::StoreBusy, || {
+        by_key(&vault, &template().key, false)
+    });
+    holder.execute_batch("ROLLBACK;").unwrap();
+    drop(holder);
+    by_key(&vault, &template().key, false).unwrap();
+}
+
+#[test]
+fn refusal_l16_creating_over_a_library() {
+    for name in [
+        "library.db",
+        "library.db-journal",
+        "library.db-wal",
+        "library.db-shm",
+        "library.db.kchk",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(name), b"made-up").unwrap();
+        let vault = handle(dir.path());
+        let g = vault.lock_generation();
+        refused_unchanged(dir.path(), &LdgrError::Conflict(String::new()), || {
+            vault.begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        });
+    }
+    assert!(matches!(
+        open_error(OpenError::AlreadyExists, UnlockedBy::Password),
+        LdgrError::Conflict(_)
+    ));
+}
+
+#[test]
+fn refusal_l17_newer_key_check_is_never_repaired() {
+    // ldgr repairs only a key check kafkade-store reports as needing it; a newer one is left (L11), and
+    // repairing it would be refused.
+    assert!(matches!(
+        open_error(OpenError::KeyCheckNewer, UnlockedBy::Password),
+        LdgrError::StoreTooNew
+    ));
+    let (dir, _vault) = library();
+    let mut newer = b"KCHK\x01".to_vec();
+    newer.resize(53, 7);
+    std::fs::write(dir.path().join("library.db.kchk"), &newer).unwrap();
+    let opened = kafkade_store::open(
+        &dir.path().join("library.db"),
+        &template_db_key(),
+        &app(),
+        PROVIDER,
+        Repair::Refuse,
+    )
+    .unwrap();
+    assert_eq!(
+        opened.library.repair_key_check(&template_db_key(), &app()),
+        Err(OpenError::KeyCheckNewer)
+    );
+}
+
+#[test]
+fn refusal_l18_repairing_a_matching_key_check() {
+    let (dir, vault) = library();
+    let kchk = std::fs::read(dir.path().join("library.db.kchk")).unwrap();
+    let u = by_key(&vault, &template().key, false).unwrap();
+    assert!(!u.key_check_repaired);
+    vault.close();
+    assert_eq!(
+        std::fs::read(dir.path().join("library.db.kchk")).unwrap(),
+        kchk
+    );
+}
+
+#[test]
+fn v1_vault_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("vault.ldgr"),
+        b"LDGR\x01\x01made-up v1 header",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("vault.db"), [7u8; 4096]).unwrap();
+    std::fs::write(
+        dir.path().join("vault.db.plaintext.bak"),
+        b"made-up plaintext copy",
+    )
+    .unwrap();
+    let vault = handle(dir.path());
+    let before = snapshot(dir.path());
+    assert_eq!(vault.store_state().unwrap(), FfiStoreState::Unsupported);
+    assert_eq!(
+        vault.unsupported_reason(),
+        Some(FfiUnsupportedReason::EarlierBuild)
+    );
+    let g = vault.lock_generation();
+    assert!(matches!(
+        vault.begin_vault_creation(PASSWORD.into(), NAME.into(), g),
+        Err(LdgrError::Conflict(_))
+    ));
+    assert!(matches!(
+        by_password(&vault, PASSWORD),
+        Err(LdgrError::NotFound(_))
+    ));
+    assert!(matches!(
+        by_key(&vault, &template().key, false),
+        Err(LdgrError::NotFound(_))
+    ));
+    assert_eq!(snapshot(dir.path()), before, "never opened or changed");
+    assert_eq!(vault.reset_vault().unwrap(), FfiStoreState::Empty);
+    assert_eq!(names(dir.path()), Vec::<String>::new());
+}
+
+#[test]
+fn opening_never_creates_or_empties_a_store() {
+    let (dir, vault) = library();
+    let db = dir.path().join("library.db");
+    std::fs::remove_file(&db).unwrap();
+    assert!(matches!(
+        by_key(&vault, &template().key, false),
+        Err(LdgrError::StoreUnreadable)
+    ));
+    assert!(!db.exists(), "no empty store was created");
+    std::fs::write(&db, b"").unwrap();
+    assert!(matches!(
+        by_key(&vault, &template().key, false),
+        Err(LdgrError::StoreUnreadable)
+    ));
+    assert_eq!(std::fs::metadata(&db).unwrap().len(), 0, "left untouched");
+    assert!(!vault.is_unlocked());
+}
+
+#[test]
+fn only_confirmed_damage_routes_to_reset() {
+    let reset = |e: &LdgrError| {
+        matches!(
+            e,
+            LdgrError::StoreUnreadable | LdgrError::StoreDamaged | LdgrError::StoreMismatch
+        )
+    };
+    for by in [UnlockedBy::Password, UnlockedBy::VaultKey] {
+        for e in [
+            OpenError::NotFound,
+            OpenError::NotEncrypted,
+            OpenError::ProbablyDamaged,
+            OpenError::WrongKeyOrDamaged,
+        ] {
+            assert!(reset(&open_error(e, by)), "{e:?}");
+        }
+        for e in [
+            OpenError::NeedsRepair,
+            OpenError::Busy,
+            OpenError::KeyCheckNewer,
+            OpenError::UnsafeEngine(UnsafeEngine::WrongProvider),
+        ] {
+            assert!(!reset(&open_error(e, by)), "{e:?}");
+        }
+    }
+    assert!(matches!(
+        open_error(OpenError::ProbablyWrongKey, UnlockedBy::Password),
+        LdgrError::StoreMismatch
+    ));
+    assert!(matches!(
+        open_error(OpenError::ProbablyWrongKey, UnlockedBy::VaultKey),
+        LdgrError::InvalidPassword
+    ));
+    // A store from a newer build or another program isn't damage either way.
+    let migration = |e| LdgrError::from(ldgr_core::storage::error::StorageError::Migration(e));
+    assert!(matches!(
+        migration(kafkade_store::StoreError::Ahead { found: 2, known: 1 }),
+        LdgrError::StoreTooNew
+    ));
+    assert!(matches!(
+        migration(kafkade_store::StoreError::AnotherSet),
+        LdgrError::StoreUnreadable
+    ));
+}
+
+#[test]
+fn a_store_from_a_newer_build_is_refused_without_changes() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    {
+        let state = vault.lock_state();
+        let VaultState::Unlocked { conn, .. } = &*state else {
+            panic!("locked")
+        };
+        conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+    }
+    vault.close();
+    refused_unchanged(dir.path(), &LdgrError::StoreTooNew, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+#[test]
+fn reset_is_explicit_and_refused_while_the_vault_is_open() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    assert!(matches!(vault.reset_vault(), Err(LdgrError::Conflict(_))));
+    // Another handle can't reset while this one has it open.
+    let other = handle(dir.path());
+    assert!(matches!(other.reset_vault(), Err(LdgrError::Conflict(_))));
+    vault.close();
+    assert_eq!(other.reset_vault().unwrap(), FfiStoreState::Empty);
+    let mut left: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, [CREATE_LOCK, OPEN_LOCK]);
+    assert!(by_key(&vault, &template().key, false).is_err());
+}
+
+#[test]
+fn reset_removes_library_and_v1_files() {
+    let (dir, vault) = library();
+    for name in [
+        PENDING_HEADER,
+        "library.khdr.tmp-1",
+        "library.db-journal",
+        "library.db.creating-1",
+        CREATE_MARKER,
+        "vault.ldgr",
+        "vault.db",
+        "vault.db.plaintext.bak",
+        "vault.db.creating",
+    ] {
+        std::fs::write(dir.path().join(name), b"made-up").unwrap();
+    }
+    std::fs::write(dir.path().join("notes.txt"), b"not the vault's").unwrap();
+    assert_eq!(vault.reset_vault().unwrap(), FfiStoreState::Empty);
+    assert_eq!(names(dir.path()), ["notes.txt"]);
+}
+
+// ── Changes (T033) ────────────────────────────────────────────────────────────
+
+#[test]
+fn change_password_replaces_only_its_slot() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    let before = std::fs::read(dir.path().join(HEADER)).unwrap();
+    let r = vault
+        .change_password(PASSWORD.into(), NEW_PASSWORD.into())
+        .unwrap();
+    assert_eq!(r.revision, 2);
+    assert_eq!(
+        db_remembered(&vault),
+        Some(remembered_from_ffi(&r).unwrap())
+    );
+    let after = std::fs::read(dir.path().join(HEADER)).unwrap();
+    assert_eq!(after[RECOVERY_SLOT], before[RECOVERY_SLOT]);
+    assert_ne!(after[PASSWORD_SLOT], before[PASSWORD_SLOT]);
+    assert!(!dir.path().join(PENDING_HEADER).exists());
+    vault.close();
+    assert!(matches!(
+        by_password(&vault, PASSWORD),
+        Err(LdgrError::InvalidPassword)
+    ));
+    assert_eq!(by_password(&vault, NEW_PASSWORD).unwrap().remembered, r);
+    vault.close();
+    by_code(&vault, &template().code).unwrap();
+    vault.close();
+    by_key(&vault, &template().key, false).unwrap();
+}
+
+#[test]
+fn new_code_replaces_only_its_slot() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    let before = std::fs::read(dir.path().join(HEADER)).unwrap();
+    let g = vault.lock_generation();
+    let pending = vault.begin_new_recovery_code(PASSWORD.into(), g).unwrap();
+    assert_ne!(pending.recovery_code, template().code);
+    assert_eq!(
+        std::fs::read(dir.path().join(HEADER)).unwrap(),
+        before,
+        "nothing written yet"
+    );
+    assert!(matches!(
+        vault.confirm_new_recovery_code(pending.attempt, template().code.clone(), g),
+        Err(LdgrError::RecoveryCodeDoesntOpen)
+    ));
+    assert!(matches!(
+        vault.confirm_new_recovery_code(pending.attempt, pending.recovery_code[..10].into(), g),
+        Err(LdgrError::RecoveryCodeCheck)
+    ));
+    let r = vault
+        .confirm_new_recovery_code(pending.attempt, pending.recovery_code.clone(), g)
+        .unwrap();
+    assert_eq!(r.revision, 2);
+    let after = std::fs::read(dir.path().join(HEADER)).unwrap();
+    assert_eq!(after[PASSWORD_SLOT], before[PASSWORD_SLOT]);
+    assert_ne!(after[RECOVERY_SLOT], before[RECOVERY_SLOT]);
+    vault.close();
+    // C8: the old code, after a new one was made.
+    refused_unchanged(dir.path(), &LdgrError::RecoveryCodeDoesntOpen, || {
+        by_code(&vault, &template().code)
+    });
+    by_code(&vault, &pending.recovery_code).unwrap();
+    vault.close();
+    by_password(&vault, PASSWORD).unwrap();
+}
+
+/// C8 on its own: an old code after a new one.
+#[test]
+fn refusal_c8_old_code_after_new() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    let g = vault.lock_generation();
+    let pending = vault.begin_new_recovery_code(PASSWORD.into(), g).unwrap();
+    vault
+        .confirm_new_recovery_code(pending.attempt, pending.recovery_code, g)
+        .unwrap();
+    vault.close();
+    refused_unchanged(dir.path(), &LdgrError::RecoveryCodeDoesntOpen, || {
+        by_code(&vault, &template().code)
+    });
+}
+
+#[test]
+fn changes_need_the_current_password() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    let before = snapshot(dir.path());
+    assert!(matches!(
+        vault.change_password("a wrong made-up password".into(), NEW_PASSWORD.into()),
+        Err(LdgrError::InvalidPassword)
+    ));
+    assert!(matches!(
+        vault.change_password(PASSWORD.into(), "password1234".into()),
+        Err(LdgrError::InvalidInput(_))
+    ));
+    let g = vault.lock_generation();
+    assert!(matches!(
+        vault.begin_new_recovery_code("a wrong made-up password".into(), g),
+        Err(LdgrError::InvalidPassword)
+    ));
+    assert!(matches!(
+        vault.begin_new_recovery_code(PASSWORD.into(), g + 1),
+        Err(LdgrError::Cancelled)
+    ));
+    assert!(vault.pending_code_slot().is_none());
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn lock_discards_pending_code_change() {
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    let g = vault.lock_generation();
+    let pending = vault.begin_new_recovery_code(PASSWORD.into(), g).unwrap();
+    vault.close();
+    assert!(vault.pending_code_slot().is_none());
+    let before = snapshot(dir.path());
+    by_key(&vault, &template().key, false).unwrap();
+    let g2 = vault.lock_generation();
+    assert!(matches!(
+        vault.confirm_new_recovery_code(pending.attempt, pending.recovery_code.clone(), g2),
+        Err(LdgrError::Cancelled)
+    ));
+    assert!(matches!(
+        vault.confirm_new_recovery_code(pending.attempt, pending.recovery_code.clone(), g),
+        Err(LdgrError::Cancelled)
+    ));
+    // Cancel discards too.
+    let p = vault.begin_new_recovery_code(PASSWORD.into(), g2).unwrap();
+    vault.cancel_new_recovery_code();
+    assert!(matches!(
+        vault.confirm_new_recovery_code(p.attempt, p.recovery_code, g2),
+        Err(LdgrError::Cancelled)
+    ));
+    vault.close();
+    assert_eq!(snapshot(dir.path()), before);
+    by_code(&vault, &template().code).unwrap();
+}
+
+#[test]
+fn pending_header_is_discarded_at_open() {
+    let (dir, vault) = library();
+    let header = std::fs::read(dir.path().join(HEADER)).unwrap();
+    std::fs::write(
+        dir.path().join(PENDING_HEADER),
+        b"a change that never counted",
+    )
+    .unwrap();
+    assert_eq!(vault.store_state().unwrap(), FfiStoreState::Vault);
+    by_key(&vault, &template().key, false).unwrap();
+    assert!(!dir.path().join(PENDING_HEADER).exists());
+    assert_eq!(std::fs::read(dir.path().join(HEADER)).unwrap(), header);
+}
+
+#[test]
+fn interrupted_change_after_every_step() {
+    for step in [Step::ChangePending, Step::ChangeRenamed] {
+        let (dir, vault) = library();
+        by_key(&vault, &template().key, false).unwrap();
+        let result = crash_after(step, || {
+            vault.change_password(PASSWORD.into(), NEW_PASSWORD.into())
+        });
+        assert!(result.is_err(), "{step:?}");
+        drop(vault);
+        let vault = handle(dir.path());
+        if step == Step::ChangePending {
+            // The old header stays; the pending one never counted and goes at open.
+            assert!(dir.path().join(PENDING_HEADER).exists());
+            by_password(&vault, PASSWORD).unwrap();
+            assert!(!dir.path().join(PENDING_HEADER).exists());
+        } else {
+            // The new header counts; the next password unlock raises the database copy.
+            assert!(matches!(
+                by_password(&vault, PASSWORD),
+                Err(LdgrError::InvalidPassword)
+            ));
+            let u = by_password(&vault, NEW_PASSWORD).unwrap();
+            assert_eq!(u.remembered.revision, 2);
+        }
+        vault.close();
+        by_code(&vault, &template().code).unwrap();
+    }
+
+    // A new code interrupted before the rename: the old code still opens.
+    let (dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    let g = vault.lock_generation();
+    let p = vault.begin_new_recovery_code(PASSWORD.into(), g).unwrap();
+    let result = crash_after(Step::ChangePending, || {
+        vault.confirm_new_recovery_code(p.attempt, p.recovery_code.clone(), g)
+    });
+    assert!(result.is_err());
+    drop(vault);
+    let vault = handle(dir.path());
+    by_code(&vault, &template().code).unwrap();
+    vault.close();
+    assert!(matches!(
+        by_code(&vault, &p.recovery_code),
+        Err(LdgrError::RecoveryCodeDoesntOpen)
+    ));
+}
+
+// ── Measurement (T038) ────────────────────────────────────────────────────────
+
+/// Host baseline for kafkade-core's password hashing (FR-024): 10 creations and 10 unlocks at
+/// `HashingSettings::DEFAULT` (1 lane) and at 4 lanes. Run with
+/// `cargo test -p ldgr-ffi --release key_header_unlock_baseline -- --ignored --nocapture`.
+#[test]
+#[ignore = "performance measurement"]
+fn key_header_unlock_baseline() {
+    let app = app();
+    let password = kafkade_crypt::NewPassword::new(PASSWORD).unwrap();
+    let unlock = kafkade_crypt::Password::new(PASSWORD).unwrap();
+    let stats = |mut ms: Vec<f64>| {
+        ms.sort_by(f64::total_cmp);
+        (ms[ms.len() / 2], ms[ms.len() - 1])
+    };
+    for (lanes, settings) in [
+        (1, HashingSettings::DEFAULT),
+        (4, HashingSettings::new(131_072, 3, 4).unwrap()),
+    ] {
+        let mut create_ms = Vec::new();
+        let mut unlock_ms = Vec::new();
+        let mut header = None;
+        for _ in 0..10 {
+            let t = Instant::now();
+            let vault = kafkade_crypt::create_vault(&app, &password, settings, 0).unwrap();
+            create_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            header = Some(vault.header);
+        }
+        let header = header.unwrap();
+        for _ in 0..10 {
+            let t = Instant::now();
+            header.unlock_with_password(&app, &unlock).unwrap();
+            unlock_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (median, max) = stats(create_ms);
+        println!("VAULT create lanes={lanes} median={median:.0}ms max={max:.0}ms");
+        let (median, max) = stats(unlock_ms);
+        println!("VAULT unlock lanes={lanes} median={median:.0}ms max={max:.0}ms");
+    }
+}
+
+// ── Redaction (T041) ──────────────────────────────────────────────────────────
+
+#[test]
+fn errors_carry_no_secrets() {
+    let t = template();
+    let wrong = "my-secret-made-up-password-41";
+    let (dir, vault) = library();
+    let mut errors: Vec<LdgrError> = Vec::new();
+    errors.push(by_password(&vault, wrong).unwrap_err());
+    let mut typo = t.code.clone().into_bytes();
+    typo.swap(1, 2);
+    if let Err(e) = by_code(&vault, &String::from_utf8(typo).unwrap()) {
+        errors.push(e);
+    }
+    errors.push(by_code(&vault, &other_template().code).unwrap_err());
+    errors.push(by_key(&vault, &other_template().key, false).unwrap_err());
+    let g = vault.lock_generation();
+    errors.push(
+        vault
+            .begin_vault_creation(wrong.into(), NAME.into(), g)
+            .unwrap_err(),
+    );
+    by_key(&vault, &t.key, false).unwrap();
+    errors.push(
+        vault
+            .change_password(wrong.into(), wrong.into())
+            .unwrap_err(),
+    );
+    errors.push(
+        vault
+            .change_password(PASSWORD.into(), "password1234".into())
+            .unwrap_err(),
+    );
+    errors.push(
+        vault
+            .begin_new_recovery_code(wrong.into(), g + 1)
+            .unwrap_err(),
+    );
+    vault.close();
+    edit_header(dir.path(), |h| h[SALT_BYTE] ^= 1);
+    errors.push(by_password(&vault, PASSWORD).unwrap_err());
+    // Every mapping, too.
+    for e in [
+        OpenError::UnsafeEngine(UnsafeEngine::NotSqlcipher),
+        OpenError::NotFound,
+        OpenError::NotEncrypted,
+        OpenError::ProbablyWrongKey,
+        OpenError::ProbablyDamaged,
+        OpenError::WrongKeyOrDamaged,
+        OpenError::NeedsRepair,
+        OpenError::Busy,
+        OpenError::AlreadyExists,
+        OpenError::KeyCheckNewer,
+        OpenError::CantWrite,
+        OpenError::File(std::io::ErrorKind::Other),
+        OpenError::Database(26),
+    ] {
+        errors.push(open_error(e, UnlockedBy::Password));
+    }
+    for e in [
+        kafkade_crypt::CodeError::CheckTheCode,
+        kafkade_crypt::CodeError::NewerAppNeeded,
+        kafkade_crypt::CodeError::TypingError,
+        kafkade_crypt::CodeError::NotARecoveryCode,
+    ] {
+        errors.push(code_error(e));
+    }
+    for e in [
+        CryptError::UnlockFailed,
+        CryptError::RandomUnavailable,
+        CryptError::RolledBack,
+        CryptError::NotCurrent,
+        CryptError::LimitReached,
+    ] {
+        errors.push(crypt_error(e));
+    }
+
+    let compact: String = t.code.chars().filter(|c| *c != '-').collect();
+    let secrets: [&[u8]; 7] = [
+        PASSWORD.as_bytes(),
+        wrong.as_bytes(),
+        t.code.as_bytes(),
+        compact.as_bytes(),
+        other_template().code.as_bytes(),
+        &t.key,
+        &other_template().key,
+    ];
+    for e in &errors {
+        let text = format!("{e} {e:?}");
+        assert!(!leaks(&text, &secrets), "{text}");
+    }
+    assert!(errors.len() > 30);
+    // The records that cross the FFI with secrets are Swift's to redact; the others carry none.
+    let unlocked = by_key(&vault, &t.key, false).unwrap();
+    assert!(!leaks(&format!("{unlocked:?}"), &secrets));
+}

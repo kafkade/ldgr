@@ -483,99 +483,52 @@ User creates transaction
 
 ## 4. Zero-Knowledge Architecture
 
+> **Since spec 003 (ADR-016)** the app uses kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key
+> policy, through `kafkade-crypt` and `kafkade-store`. [ldgr's vault](security/shared-vault.md) says what ldgr adds
+> and where its files live. ldgr's earlier vault v1 is described in the [vault v1 spec](security/vault-format-spec.md);
+> only the dormant CLI, server and WASM code still use it.
+
 ### 4.1 Key Hierarchy
 
 ```text
-Master Password (user-memorized, never transmitted)
-    │
-    ▼
-Argon2id(password, salt, params)
-    │
-    ▼
-Master Key (MK) ── 256-bit
-    │
-    ├─── HKDF-SHA256(MK, "ldgr-auth-v1")
-    │        ▼
-    │    Auth Key ── for SRP-6a server authentication
-    │
-    └─── HKDF-SHA256(MK, "ldgr-enc-v1")
-             ▼
-         Master Encryption Key (MEK) ── 256-bit
-             │
-             └─── AES-256-GCM-Wrap(MEK, VK)
-                      ▼
-                  Vault Key (VK) ── 256-bit, random
-                      │
-                      └─── AES-256-GCM-Wrap(VK, IK_n)
-                               ▼
-                           Item Key (IK) ── per-item, random
+Master password ─Argon2id─→ password slot ─┐
+Recovery code (30 characters) ─────────────┴→ vault key (random, 256-bit)
+                                                 │
+                                                 └─ derive → database key (SQLCipher 4, raw key)
+                                                              └─ key check beside the database
 ```
+
+The key header holds the vault key wrapped twice, once per slot, with XChaCha20-Poly1305; its revision and commit
+let a device refuse an older header. Every byte and label is kafkade-core's
+([Keys](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#keys)).
 
 ### 4.2 Argon2id Parameters
 
-| Parameter | Desktop Default | Mobile Default | Notes |
-|-----------|----------------|----------------|-------|
-| Memory | 256 MB | 64 MB | Tuned per platform |
-| Iterations | 3 | 4 | Higher iterations compensate for less memory on mobile |
-| Parallelism | 4 | 2 | Match available cores |
-| Output | 32 bytes | 32 bytes | 256-bit key |
+kafkade-core's default settings: 128 MiB, 3 passes, 1 lane, within the format's limits (128–256 MiB, 3–10 passes,
+1–4 lanes). The lower limits are provisional until measured on the slowest supported iPhone during ldgr's pilot
+(spec 003). The header records the settings it was made with.
 
-Parameters are stored in the vault header (unencrypted) and can be upgraded:
+### 4.3 Files on the device
 
-- On password change, re-derive with stronger params
-- Version field in header signals which params to use
-
-### 4.3 Vault File Format
-
-```text
-┌──────────────────────────────────────┐
-│ Magic bytes: "LDGR" (4 bytes)        │
-│ Format version: u16                  │
-│ Argon2 params: salt, memory, iter, p │
-│ KDF version: u8                      │
-│ Encrypted vault metadata blob        │
-│   (name, created_at, settings)       │
-├──────────────────────────────────────┤
-│ Encrypted item 1                     │
-│   Item key (wrapped by VK)           │
-│   Padded, encrypted payload          │
-│   (AES-256-GCM, random IV)          │
-├──────────────────────────────────────┤
-│ Encrypted item 2                     │
-│   ...                                │
-├──────────────────────────────────────┤
-│ ... more items ...                   │
-└──────────────────────────────────────┘
-```
-
-**Size-bucket padding**: All encrypted payloads are padded to the nearest bucket before encryption:
-
-- ≤ 512 B → pad to 512 B
-- ≤ 2 KB → pad to 2 KB
-- ≤ 8 KB → pad to 8 KB
-- ≤ 32 KB → pad to 32 KB
-- \> 32 KB → pad to nearest 32 KB multiple
-
-This mitigates metadata leakage (observer can't determine transaction complexity from blob size).
-
-**Domain separation**: Each wrapping operation uses distinct AAD (Additional Authenticated Data):
-
-- `"ldgr-vault-wrap-v1"` for VK wrapping
-- `"ldgr-item-wrap-v1"` for IK wrapping
-- `"ldgr-recovery-wrap-v1"` for recovery key wrapping
+| File | What it is |
+| --- | --- |
+| `library.khdr` | Key header (`KHDR`), complete form |
+| `library.db`, `library.db.kchk` | SQLCipher database and its key check (`KCHK`) |
+| `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files |
 
 ### 4.4 Recovery & Key Management
 
 | Scenario | Mechanism |
 |----------|-----------|
-| **Vault creation** | Generate recovery key (256-bit random), display as printable emergency kit (BIP39-style word list or base32), wrap VK with recovery key |
-| **Normal unlock** | Password → Argon2id → MK → MEK → unwrap VK |
-| **Password change** | Re-derive MK/MEK from new password, re-wrap VK with new MEK. Item keys are NOT re-encrypted. |
-| **Recovery** | Recovery key → unwrap VK directly. User sets new password. |
-| **Password + recovery key both lost** | **Data is unrecoverable.** Clear UX: warning at setup, emergency kit download prompt. |
-| **Biometric unlock** | MEK cached in platform keychain (iOS Secure Enclave, OS keyring, WebCrypto). Protected by biometrics. Not derived from password on every unlock. |
-| **Session timeout** | MEK evicted from memory after configurable timeout (default: 15 min idle). Vault locks. |
-| **Key rotation** | VK rotation: generate new VK, re-wrap all IKs. Triggered by: password compromise suspected, admin action. IK rotation: per-item, triggered by item modification (optional). |
+| **Vault creation** | Two steps: the vault key, library id, recovery code and header are made in memory; nothing is written until the code is typed back |
+| **Normal unlock** | Password → password slot → vault key → database key → safe opening and key check |
+| **Biometric unlock** | The vault key in a device-only Keychain item (biometrics or passcode); the database open proves it |
+| **Recovery on this device** | Recovery code → recovery slot → vault key; a new master password must be set before the ledger shows |
+| **Password or code change** | A new header with only that slot replaced, written beside the old one and renamed over it. The vault key doesn't change, so older copies still open with the older password or code |
+| **Password and code both lost** | **Data is unrecoverable.** Said at setup |
+| **Session timeout** | Auto-lock closes the database and wipes the keys |
+| **Key may be known** | The format moves to a new library (not built yet) |
 
 ### 4.5 Threat Model
 

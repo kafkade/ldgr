@@ -99,9 +99,13 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | `LDGR_DATA_DIR=<name>` | The vault lives in `<name>` inside the app's temporary directory; only a bare folder name is accepted. |
 | `LDGR_FIXTURE=demo` | On first launch, creates that vault with the fixture password and imports the demo journal (`UITestHooks.demoJournal`, expected balances in its comment), then leaves it locked. |
 | `LDGR_FIXTURE=reports\|flags` | The demo journal plus `reportsJournal` (EUR with a price, a fund without one, a parent account with its own postings) or `flagsJournal` (a total too large to represent exactly). |
+| `LDGR_FIXTURE=v1-vault` | Writes an earlier build's vault (`vault.ldgr`, `vault.db`, made-up bytes) into the empty folder: the "earlier test build" store problem. |
+| `LDGR_FIXTURE=damaged-library` | Creates a library behind the fixture password and flips one bit of `library.db`'s first page: unlocking shows "damaged". |
+| `LDGR_FIXTURE=needs-repair` | Creates a library behind the fixture password and leaves a hot `library.db-journal`: unlocking asks "Repair and Open?". |
+| `LDGR_FIXTURE=newer-header` | Creates a library and marks `library.khdr` as a newer key-header version: "made by a newer version", no reset. |
 | `LDGR_FIXTURE=n09` | The N-09 ledger: 50,000 transactions and 150,000 postings over ten years (`n09Journal`, the shape of the Rust `report_performance_baseline`). |
 | `LDGR_TODAY=YYYY-MM-DD` | The day reports and new transactions treat as today. |
-| `LDGR_PERF=1` | Reports exposes `reports.debug.shown`: the last report drawn and its request-to-drawn time, no amounts. |
+| `LDGR_PERF=1` | Reports exposes `reports.debug.shown`: the last report drawn and its request-to-drawn time, no amounts. The window exposes `vault.debug.timing`: the last vault creation's and password unlock's time in the core and the app's peak memory, no secrets. |
 | `LDGR_APPEARANCE=light\|dark` | Forces the colour scheme, for screenshots. |
 | `LDGR_WINDOW_SIZE=WxH` | Mac: the window's size at launch (`LdgrUITestCase` uses 1024×674, the hosted runners' screen). |
 | `LDGR_IMPORT_FIXTURE=csv` | Bank statement import opens `UITestHooks.importStatementCSV` instead of the system file picker. |
@@ -118,13 +122,19 @@ never depends on earlier ones. Its helpers hide the platform differences (tap or
 bar or sidebar, label or value), confirm keyboard focus and the typed length in secure
 fields, scroll lazily built rows into view, and on a timeout attach the accessibility tree
 and a screenshot and say which screen is showing. Screens carry accessibility identifiers
-named `screen.element` (`setup.password`, `recovery.key`, `unlock.submit`,
+named `screen.element` (`setup.password`, `recovery.code`, `unlock.submit`,
 `sidebar.accounts`, `account.Assets:Bank:Checking`, `register.balance`).
 
-Covered so far: vault creation with the recovery key typed back, relaunch and password
-unlock (J1), the demo ledger's account balances and a register (J2, J4), and adding a
-transaction From → To, a note and tag, the Mac inspector's unsaved-change prompt and a
-confirmed delete (J3), and importing a checking statement over the demo ledger with a
+No hook writes a recovery code or key anywhere: tests read the recovery code from
+`recovery.code` on screen (its spoken label, six groups of five characters) and keep it in
+memory. `LdgrUITestCase.createVault()` creates a vault through setup and returns the code.
+
+Covered so far: vault creation with the 30-character recovery code typed back (a typo
+refused), relaunch and password unlock (J1); recovery with the code and a new master
+password, changing the password and making a new recovery code in Settings › Security,
+and the store-problem screens with each `LDGR_FIXTURE` above (`VaultUITests`); the demo
+ledger's account balances and a register (J2, J4), and adding a transaction From → To, a
+note and tag, the Mac inspector's unsaved-change prompt and a confirmed delete (J3), and importing a checking statement over the demo ledger with a
 possible duplicate decided, then finding nothing new on a second import (J5), and the
 plaintext export (J12, `ExportUITests`): the warning every time, journal and CSV saved,
 problems that stop a journal, a selection's reconciliation, and an empty staging folder
@@ -169,6 +179,26 @@ xcrun xcresulttool export attachments --path /tmp/perf.xcresult --output-path /t
 
 The timings are printed as `N09 …` lines and attached as "N-09 report timings".
 
+#### Password hashing (spec 003, User Story 5)
+
+`VaultPerformanceUITests` times password hashing at kafkade-core's default settings
+(128 MiB, 3 passes, 1 lane) on the device: ten vault creations (each on a fresh folder,
+both steps) and ten password unlocks after relaunches, read from the Debug-only
+`vault.debug.timing` element (the core call's time and the app's peak memory), plus
+`XCTMemoryMetric` around one unlock. Like the N-09 run it is opt-in and wants the
+release XCFramework; run it on the slowest iPhone iOS 26 supports (A13) and on a Mac:
+
+```sh
+(cd ../../bindings/swift && ./build-xcframework.sh --release)
+TEST_RUNNER_LDGR_PERF=1 xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
+  -destination "id=$DEVICE_UDID" -only-testing:ldgrUITests/VaultPerformanceUITests \
+  -resultBundlePath /tmp/vault-perf.xcresult
+```
+
+It prints `VAULT create|unlock lanes=1 median=… max=… peak_mb=…` lines, attached as
+"Vault timings", to compare with the host's `key_header_unlock_baseline`
+(`cargo test -p ldgr-ffi --release key_header_unlock_baseline -- --ignored --nocapture`).
+
 ### App icon and accent colour
 
 The app icon is the Icon Composer document `ldgr/Resources/AppIcon.icon`: the brand's
@@ -202,7 +232,7 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 └─────────────┘     └────────────┘     └──────────┘
                           │
                     ┌─────┴──────┐
-                    │  Keychain  │ (session key, biometric ACL)
+                    │  Keychain  │ (vault key, biometric ACL)
                     └────────────┘
 ```
 
@@ -212,10 +242,15 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 | ---- | ------- |
 | `Sources/LdgrApp.swift` | App entry, scene phase monitoring, auto-lock |
 | `Sources/AppState.swift` | Observable state machine (noVault → locked → unlocked) |
-| `Sources/Services/KeychainManager.swift` | Session key storage with biometric access control |
+| `Sources/Services/KeychainManager.swift` | The vault key (biometric access control) and remembered revision items |
 | `Sources/Services/BiometricManager.swift` | Face ID / Touch ID capability detection |
-| `Sources/Views/VaultSetupView.swift` | Create vault flow with recovery key display |
-| `Sources/Views/UnlockView.swift` | Password + biometric unlock |
+| `Sources/Views/VaultSetupView.swift` | Create vault flow with recovery code display |
+| `Sources/Views/RecoveryCodeView.swift` | The recovery code, shown once and typed back |
+| `Sources/Views/UnlockView.swift` | Password + biometric unlock, "Use Recovery Code", repair |
+| `Sources/Views/RecoveryUnlockView.swift` | Unlock with the recovery code |
+| `Sources/Views/NewPasswordView.swift` | New master password after recovery; change it in Settings |
+| `Sources/Views/NewRecoveryCodeFlow.swift` | A new recovery code from Settings |
+| `Sources/Views/StoreProblemView.swift` | A vault the app won't open, with an explicit reset |
 | `Sources/Views/MainTabView.swift` | Adaptive tab bar (iPhone) / sidebar (iPad) navigation |
 | `Sources/Views/Reports/ReportsView.swift` | Balance sheet, income statement, net worth over time (R-10) |
 | `Sources/Views/Transactions/TransactionListView.swift` | Searchable/filterable transaction list; delete with confirmation |
@@ -231,9 +266,15 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 
 ### Security Model
 
-- **Session key in Keychain**: After password unlock, the 32-byte vault key is stored
-  in the iOS Keychain with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and
-  `SecAccessControl(.biometryCurrentSet)`.
+- **Vault key in Keychain**: With device unlock on, after a password or recovery-code
+  unlock the 32-byte vault key is stored in the device-only item `vault-key.<library id>`
+  with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and
+  `SecAccessControl([.biometryCurrentSet, .or, .devicePasscode])`. If it stops opening the
+  vault, it is deleted, device unlock turns off and the password is asked for.
+- **Remembered revision**: `key-header.<library id>` (device-only, readable after first
+  unlock, no access control) holds the highest key-header revision this device has seen.
+  The library id is read from the key header without a key, before every unlock. It is passed into every unlock, so an older key file is
+  refused, and updated after each one. A reset deletes every ldgr Keychain item.
 - **Biometric gating**: The Keychain access control itself triggers the biometric
   prompt — there is no separate `LAContext.evaluatePolicy` call.
 - **`.biometryCurrentSet`**: If biometrics change (new fingerprint/face), the Keychain

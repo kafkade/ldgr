@@ -40,6 +40,11 @@ struct LdgrApp: App {
                     ExportDebugMarker()
                 }
                 #endif
+                #if DEBUG
+                if UITestHooks.exposesVaultTimings {
+                    VaultTimingMarker()
+                }
+                #endif
             }
             .animation(.easeInOut(duration: 0.15), value: showPrivacyOverlay)
             #if DEBUG

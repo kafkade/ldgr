@@ -487,8 +487,8 @@ mod tests {
     use crate::storage::schema::initialize;
 
     fn setup() -> (Connection, String) {
-        let conn = Connection::open_in_memory().unwrap();
-        initialize(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize(&mut conn).unwrap();
         let ctx = next_context(&conn).unwrap();
         let checking = accounts::create_account_with_sync(
             &conn,

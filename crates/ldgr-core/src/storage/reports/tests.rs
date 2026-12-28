@@ -16,8 +16,8 @@ const VALUATION: &str = include_str!("../../../../../tests/reports/valuation.jou
 const TWO_YEARS: &str = include_str!("../../../../../tests/reports/two_years.journal");
 
 fn store(journal: &str) -> Connection {
-    let conn = Connection::open_in_memory().unwrap();
-    initialize(&conn).unwrap();
+    let mut conn = Connection::open_in_memory().unwrap();
+    initialize(&mut conn).unwrap();
     let parsed = parse_journal(journal).unwrap();
     journal_import::import_journal(&conn, &parsed).unwrap();
     conn
@@ -618,8 +618,8 @@ fn first_transaction_date_ignores_deleted() {
         first_transaction_date(&conn).unwrap().as_deref(),
         Some("2026-01-15")
     );
-    let empty = Connection::open_in_memory().unwrap();
-    initialize(&empty).unwrap();
+    let mut empty = Connection::open_in_memory().unwrap();
+    initialize(&mut empty).unwrap();
     assert_eq!(first_transaction_date(&empty).unwrap(), None);
 }
 
@@ -795,8 +795,8 @@ fn deleted_account_with_live_postings_still_counts() {
 #[test]
 fn a_report_is_one_consistent_read() {
     let path = std::env::temp_dir().join(format!("ldgr-report-{}.db", uuid::Uuid::now_v7()));
-    let conn = Connection::open(&path).unwrap();
-    initialize(&conn).unwrap();
+    let mut conn = Connection::open(&path).unwrap();
+    initialize(&mut conn).unwrap();
     journal_import::import_journal(&conn, &parse_journal(SINGLE).unwrap()).unwrap();
     let other = Connection::open(&path).unwrap();
     other.busy_timeout(std::time::Duration::ZERO).unwrap();

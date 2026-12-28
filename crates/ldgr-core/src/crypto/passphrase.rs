@@ -81,9 +81,77 @@ pub fn check_passphrase(password: &str, vault_name: &str) -> PassphraseCheck {
     }
 }
 
+/// Why a new master password was refused. Never contains the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PassphraseError {
+    /// Long enough but too easy to guess (`zxcvbn` score below [`MIN_SCORE`]).
+    #[error("the master password doesn't meet the strength policy")]
+    Weak,
+    /// Fewer than [`MIN_CHARS`] characters after NFC.
+    #[error("the master password is too short")]
+    TooShort,
+    /// More than [`MAX_BYTES`] bytes.
+    #[error("the master password is too long")]
+    TooLong,
+}
+
+/// A new master password for the shared vault format (spec 003, research R9):
+/// ldgr's policy first ([`check_passphrase`]), then the format's own rules
+/// (`kafkade_crypt::NewPassword::new`: NFC, at most 1,024 bytes, at least 12
+/// characters). The result is the normalized password, wiped when dropped.
+pub fn new_password(
+    password: &str,
+    vault_name: &str,
+) -> Result<kafkade_crypt::NewPassword, PassphraseError> {
+    let check = check_passphrase(password, vault_name);
+    if !check.acceptable {
+        return Err(if password.len() > MAX_BYTES {
+            PassphraseError::TooLong
+        } else if check.length < MIN_CHARS {
+            PassphraseError::TooShort
+        } else {
+            PassphraseError::Weak
+        });
+    }
+    kafkade_crypt::NewPassword::new(password).map_err(|e| match e {
+        kafkade_crypt::CryptError::PasswordTooShort => PassphraseError::TooShort,
+        _ => PassphraseError::TooLong,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_password_checks_policy_then_format() {
+        let name = "Personal Finances";
+        assert_eq!(
+            new_password("password1234", name).unwrap_err(),
+            PassphraseError::Weak
+        );
+        assert_eq!(
+            new_password("x7#Lq!vB2@z", name).unwrap_err(),
+            PassphraseError::TooShort,
+            "11 characters"
+        );
+        assert_eq!(
+            new_password(&"Zq9!".repeat(256).replacen('Z', "ZZ", 1), name).unwrap_err(),
+            PassphraseError::TooLong,
+            "1,025 bytes"
+        );
+        // Eleven characters after NFC, though 22 scalar values as typed.
+        assert_eq!(
+            new_password(&"e\u{301}".repeat(11), name).unwrap_err(),
+            PassphraseError::TooShort
+        );
+        // A strong password typed decomposed passes both rules.
+        let decomposed = "correct horse battery staple wobbly cafe\u{301}";
+        assert!(new_password(decomposed, name).is_ok());
+        assert!(new_password("correct horse battery staple wobbly", name).is_ok());
+        let text = format!("{:?}", new_password(decomposed, name).unwrap());
+        assert!(!text.contains("horse"), "{text}");
+    }
 
     #[test]
     fn short_or_guessable_passwords_are_refused() {
