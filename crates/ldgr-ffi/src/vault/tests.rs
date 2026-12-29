@@ -1076,6 +1076,23 @@ fn refusal_l2_sqlcipher_too_old() {
 }
 
 #[test]
+fn refusal_l19_l20_temporary_files() {
+    // kafkade-store keeps SQLite's temporary storage in memory (SQLCipher doesn't encrypt it) and refuses database
+    // code that can't (L19, L20). The shipped SQLCipher passes; here: ldgr reports the refusal as unsafe database
+    // code, with no reset.
+    for by in [
+        UnlockedBy::Password,
+        UnlockedBy::RecoveryCode,
+        UnlockedBy::VaultKey,
+    ] {
+        assert!(matches!(
+            open_error(OpenError::UnsafeEngine(UnsafeEngine::TemporaryFiles), by),
+            LdgrError::StoreUnsafe
+        ));
+    }
+}
+
+#[test]
 fn refusal_l3_wrong_provider() {
     let (dir, _vault) = library();
     let other = match PROVIDER {

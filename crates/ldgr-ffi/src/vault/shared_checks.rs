@@ -348,33 +348,3 @@ fn c3_c4_an_interrupted_save() {
         .expect_ticks()
         .run(&this_test!());
 }
-
-/// `SQLCipher` doesn't encrypt `SQLite`'s temporary files, and the shared checks can't see them (kafkade-testkit's
-/// README): the shipped build must keep temporary storage in memory. `bundled-sqlcipher` compiles with
-/// `SQLITE_TEMP_STORE=2` (memory unless a connection asks for files), and nothing in ldgr asks for files.
-#[test]
-fn temporary_storage_stays_in_memory() {
-    let (_dir, vault) = library();
-    by_password(&vault, PASSWORD).unwrap();
-    let state = vault.lock_state();
-    let crate::VaultState::Unlocked { conn, .. } = &*state else {
-        panic!("locked")
-    };
-    let options: Vec<String> = conn
-        .prepare("PRAGMA compile_options")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert!(
-        options
-            .iter()
-            .any(|o| o == "TEMP_STORE=2" || o == "TEMP_STORE=3"),
-        "{options:?}"
-    );
-    let temp_store: i64 = conn
-        .query_row("PRAGMA temp_store", [], |r| r.get(0))
-        .unwrap();
-    assert_ne!(temp_store, 1, "a connection asked for temporary files");
-}

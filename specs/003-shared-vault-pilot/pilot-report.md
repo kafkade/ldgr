@@ -2,7 +2,7 @@
 
 Draft for the maintainer to file in kafkade-core (kafkade/kafkade-core#25) and link from #455. From
 spec [003](spec.md), implemented 2026-12-27 against kafkade-core `v0.2.0` (`542b1b2`), moved to `v0.2.1`
-(`317929b`) on 2026-12-28, with KafkadeKit and `kafkade-testkit` adopted on 2026-12-29.
+(`317929b`) on 2026-12-28, with KafkadeKit and `kafkade-testkit` adopted on 2026-12-29, all moved to `v0.2.2` (`0e481cc`) the same day.
 
 ## Password hashing (spec 004 D2)
 
@@ -39,4 +39,4 @@ any of them with its own format code.
 | S13 | `KafkadeKeychain` has no prompt-free "is the item there" check (its probe is internal), no way to find the team prefix for the required access group, and no way to list or delete an app's items | ldgr keeps a small attributes-only query to decide whether to offer device unlock, reads the access group from an `Info.plist` key filled at build time, and lists items under its service for reset and cleanup | Public `exists(_:)`; an access-group helper; delete-all-for-service |
 | S14 | `KafkadeTestSupport` links its own copy of `KafkadeKeychain` into an app's test bundle | Builds and runs, but two copies of the module exist in app-hosted tests | Consider a dynamic product or document it |
 | S15 | An `Interruption`'s secrets are fixed when it's built, but vaults made in each run have random keys | ldgr's runs name only the made-up password as a secret, and each check scans the run's folder for that run's keys before reopening | Let a check add secrets found during the run |
-| S16 | The shared checks can't see SQLite's temporary files, and SQLCipher doesn't encrypt them | ldgr's test asserts the bundled SQLCipher keeps temporary storage in memory (`TEMP_STORE=2`) and no connection asks for files | `kafkade-store` could check it on open, as it checks the engine |
+| S16 | The shared checks can't see SQLite's temporary files, and SQLCipher doesn't encrypt them | ldgr's temporary test was replaced once `v0.2.2` made `kafkade-store` keep temporary storage in memory and refuse code that can't (L19, L20) | Fixed in `v0.2.2` |

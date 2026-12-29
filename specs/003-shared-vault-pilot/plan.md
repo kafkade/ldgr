@@ -329,6 +329,10 @@ ldgr adopts them within this spec (Phase 10 in tasks.md):
    unlocking, the migration and one save, with test-only points around each commit and ticks from SQLite's progress
    handler.
 5. **Measurement**: the Mac app's timings for User Story 5; the A13 iPhone stays blocked.
+6. **`v0.2.2`** (released the same day): `kafkade-store` keeps SQLite's temporary storage in memory and refuses
+   database code that can't (`UnsafeEngine::TemporaryFiles`, rows L19 and L20), so ldgr's own temporary-storage test
+   goes; ldgr maps the refusal to `StoreUnsafe` (test `refusal_l19_l20_temporary_files`) and sets no `temp_store`.
+   All `kafkade-*` crates and KafkadeKit move to `v0.2.2`.
 
 ## Approval
 
