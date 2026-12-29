@@ -177,6 +177,24 @@ fn clear_db_remembered(vault: &LdgrVault) {
     conn.execute("DELETE FROM key_header_state", []).unwrap();
 }
 
+/// `code` with two neighbouring characters that differ swapped (C1), within a group so the dashes stay put. Codes
+/// are random, so a fixed pair is sometimes the same character twice, and swapping it changes nothing. The first
+/// character is left alone: it carries the code's version, so changing it reads as a newer code (C3), not a typo.
+fn swap_neighbours(code: &str) -> String {
+    let mut chars: Vec<char> = code.chars().collect();
+    let i = (1..chars.len() - 1)
+        .find(|&i| {
+            chars[i].is_ascii_alphanumeric()
+                && chars[i + 1].is_ascii_alphanumeric()
+                && chars[i] != chars[i + 1]
+        })
+        .expect("a code has two different neighbours");
+    chars.swap(i, i + 1);
+    let swapped: String = chars.into_iter().collect();
+    assert_ne!(swapped, code);
+    swapped
+}
+
 fn remembered(u: &FfiUnlocked) -> Remembered {
     remembered_from_ffi(&u.remembered).unwrap()
 }
@@ -461,13 +479,8 @@ fn confirm_with_a_typo_saves_nothing() {
     assert_eq!(vault.store_state().unwrap(), FfiStoreState::Empty);
 
     // C1: two neighbours swapped.
-    let mut chars: Vec<char> = code.chars().collect();
-    let (a, b) = (chars[7], chars[8]);
-    assert_ne!(a, b, "made-up code happens to repeat; swap another pair");
-    chars.swap(7, 8);
-    let swapped: String = chars.into_iter().collect();
     assert!(matches!(
-        vault.confirm_vault_creation(pending.attempt, swapped, g),
+        vault.confirm_vault_creation(pending.attempt, swap_neighbours(&code), g),
         Err(LdgrError::RecoveryCodeTypo)
     ));
     // C2: too short.
@@ -1772,15 +1785,12 @@ fn errors_carry_no_secrets() {
     let t = template();
     let wrong = "my-secret-made-up-password-41";
     let (dir, vault) = library();
-    let mut errors: Vec<LdgrError> = Vec::new();
-    errors.push(by_password(&vault, wrong).unwrap_err());
-    let mut typo = t.code.clone().into_bytes();
-    typo.swap(1, 2);
-    if let Err(e) = by_code(&vault, &String::from_utf8(typo).unwrap()) {
-        errors.push(e);
-    }
-    errors.push(by_code(&vault, &other_template().code).unwrap_err());
-    errors.push(by_key(&vault, &other_template().key, false).unwrap_err());
+    let mut errors: Vec<LdgrError> = vec![
+        by_password(&vault, wrong).unwrap_err(),
+        by_code(&vault, &swap_neighbours(&t.code)).unwrap_err(),
+        by_code(&vault, &other_template().code).unwrap_err(),
+        by_key(&vault, &other_template().key, false).unwrap_err(),
+    ];
     let g = vault.lock_generation();
     errors.push(
         vault
