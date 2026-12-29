@@ -194,20 +194,21 @@ struct SettingsView: View {
                 }
                 return
             }
-            do {
-                try KeychainManager.storeVaultKey(key, libraryID: libraryID)
-            } catch {
+            let message: String? = switch appState.keychain.saveVaultKey(key, libraryID: libraryID) {
+            case .saved: nil
+            case .passcodeNotSet: "Device unlock needs a device passcode. Set one in the system settings, then try again."
+            case .alreadyExists, .failed: "Couldn't turn on device unlock: the Keychain refused to save it."
+            }
+            if let message {
                 biometricEnabled = false
                 appState.deviceUnlockEnabled = false
-                appState.setError("Couldn't turn on device unlock: \(error.localizedDescription)")
+                appState.setError(message)
             }
         } else {
             let libraryID = (try? await client.libraryID()) ?? appState.libraryID
-            do {
-                if let libraryID { try KeychainManager.deleteVaultKey(libraryID: libraryID) }
-            } catch {
+            if let libraryID, case .failed(let status) = appState.keychain.deleteVaultKey(libraryID: libraryID) {
                 // Still off (the unlock screen honours the setting), but say so.
-                appState.setError("Device unlock is off, but its Keychain item couldn't be removed: \(error.localizedDescription)")
+                appState.setError("Device unlock is off, but its Keychain item couldn't be removed (status \(status)).")
             }
         }
     }

@@ -53,7 +53,7 @@ Every change: `parent` = previous `commit`, `revision` + 1, written as `library.
 | Copy | Where | Written |
 | --- | --- | --- |
 | Database | Table `key_header_state(id = 1, revision INTEGER, commit BLOB(16))` | Creation (revision 1); after a password or code unlock if the header is newer; after each change |
-| Keychain | `key-header.<library id>`: `revision u32 BE ‖ commit[16]` | By Swift, from the value Rust returns after the same events |
+| Keychain | `header-seen.<library id>` (KafkadeKeychain, since Phase 10): `revision u32 BE ‖ commit[16]` | By Swift, from the value Rust returns after the same events |
 
 Rules (R5): the effective value is the higher revision; equal revisions with different commits are rolled back
 (K5); a lower copy is repaired from the higher one; neither copy is raised by a biometric unlock.
@@ -91,8 +91,8 @@ can't be used before the new password is set (FR-012).
 
 | Account | Value | Access |
 | --- | --- | --- |
-| `vault-key.<library id>` | Vault key, 32 bytes | `WhenUnlockedThisDeviceOnly`, `[.biometryCurrentSet, .or, .devicePasscode]` |
-| `key-header.<library id>` | Remembered revision, 20 bytes | `AfterFirstUnlockThisDeviceOnly`, no access control |
+| `vault.<library id>` | Vault key, 32 bytes | KafkadeKeychain `whileUnlocked`, `FaceID.userPresence` (since Phase 10; was `vault-key.<id>` with `[.biometryCurrentSet, .or, .devicePasscode]`) |
+| `header-seen.<library id>` | Remembered revision, 20 bytes | KafkadeKeychain `afterFirstUnlock`, no Face ID (was `key-header.<id>`) |
 | `vault-device-key-v1` | Earlier build's session key | Deleted by `LegacyCleanup` |
 
 ## Schema (D2)

@@ -4,7 +4,7 @@ import XCTest
 /// settings, timed in the app on this device. Ten vault creations (both steps:
 /// hashing, then writing) and ten password unlocks, each read from the
 /// Debug-only `vault.debug.timing` element (the time spent in the core call,
-/// and the app's peak memory), plus `XCTMemoryMetric` around one unlock.
+/// and the app's peak memory).
 /// Opt-in: run with `TEST_RUNNER_LDGR_PERF=1` on a release XCFramework (see
 /// apps/ios/README.md). Prints `VAULT create|unlock lanes=1 median=… max=…
 /// peak_mb=…` lines, as the Rust `key_header_unlock_baseline` does.
@@ -40,16 +40,13 @@ final class VaultPerformanceUITests: LdgrUITestCase {
         }
 
         // The last vault: unlock it after each relaunch.
-        for run in 0..<Self.runs {
+        for _ in 0..<Self.runs {
             app.launch()
             try waitFor(element("unlock.password"), timeout: 60)
-            if run == 0 {
-                measure(metrics: [XCTMemoryMetric(application: app)], options: Self.once) {
-                    try? unlock(password: Self.fixturePassword)
-                }
-            } else {
-                try unlock(password: Self.fixturePassword)
-            }
+            // Not inside `measure`: it runs its block once more than asked (a
+            // warm-up), and a second unlock finds the vault already open. Peak
+            // memory comes from the app's own timing marker.
+            try unlock(password: Self.fixturePassword)
             let timing = try waitForTiming { $0.unlocks == 1 }
             unlocks.append(timing.unlockMs)
             peak = max(peak, timing.peakMiB)
@@ -66,12 +63,6 @@ final class VaultPerformanceUITests: LdgrUITestCase {
         attachment.name = "Vault timings"
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-
-    private static var once: XCTMeasureOptions {
-        let options = XCTMeasureOptions()
-        options.iterationCount = 1
-        return options
     }
 
     private func line(_ kind: String, _ ms: [Double], peak: Double) -> String {

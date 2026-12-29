@@ -1,5 +1,8 @@
 import SwiftUI
 import LdgrSwift
+#if os(iOS)
+import KafkadeProtection
+#endif
 #if os(macOS)
 import AppKit
 #endif
@@ -109,24 +112,21 @@ struct LdgrApp: App {
     }
 
     #if os(iOS)
+    /// kafkade-core's `shouldCover(_:)` decides when to cover (every phase but
+    /// `.active`); ldgr keeps its own cover window, above every sheet, rather
+    /// than `coverWhenInactive`, which each sheet would need.
     private func handleScenePhase(_ newPhase: ScenePhase) {
-        switch newPhase {
-        case .inactive:
+        if shouldCover(newPhase) {
             // App switcher / Control Center: hide content, sheets included.
             showPrivacyOverlay = true
             cover.show()
-        case .background:
-            showPrivacyOverlay = true
-            cover.show()
-            if appState.didLeaveForeground() { lockVault() }
-        case .active:
+            if newPhase == .background, appState.didLeaveForeground() { lockVault() }
+        } else {
             // Lock first, then uncover: content is never shown after the
             // limit has passed.
             if appState.shouldLockOnReturn() { lockVault() }
             showPrivacyOverlay = false
             cover.hide()
-        @unknown default:
-            break
         }
     }
     #endif

@@ -47,8 +47,11 @@ The format is at version 0 until kafkade-core's Phase 4: use only data you can a
 
 | Item | Holds | Access |
 | --- | --- | --- |
-| `vault-key.<library id>` | The vault key, for Face ID / Touch ID | Current biometric set or the device passcode, when unlocked |
-| `key-header.<library id>` | The highest header revision and commit this device has seen | After first unlock |
+| `vault.<library id>` | The vault key, for Face ID / Touch ID | Face ID, Touch ID or the device passcode (user presence); needs a passcode |
+| `header-seen.<library id>` | The highest header revision and commit this device has seen | After first unlock |
+
+kafkade-core's `KafkadeKeychain` names, writes and reads both items; ldgr decides what goes in them. The vault folder
+gets complete file protection through `KafkadeProtection` on iPhone and stays in device backups.
 
 The password is never stored. Reset deletes both items with the vault.
 

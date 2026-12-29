@@ -307,6 +307,29 @@ only to score it; **S9** `kafkade_store::open` repairs a journal before the app 
 **S10** `kafkade_store::create` syncs a read-only handle, which fails on Windows (`create.rs:71`); kafkade-core's
 CI has no Windows leg.
 
+### 2026-12-29 — kafkade-core v0.2.1: KafkadeKit and the shared checks (for the maintainer's review)
+
+kafkade-core `v0.2.1` released `KafkadeKeychain`, `KafkadeProtection` and `kafkade-testkit`. Under FR-004 and D5
+ldgr adopts them within this spec (Phase 10 in tasks.md):
+
+1. **`KafkadeKeychain` replaces ldgr's vault-key and remembered-revision Keychain code.** Items become
+   `vault.<library_id>` and `header-seen.<library_id>` in ldgr's access group (`<team prefix>com.kafkade.ldgr`),
+   service `com.kafkade.ldgr`. The vault key uses `FaceID.userPresence` (Face ID, Touch ID or the passcode), the
+   option that keeps R-02's passcode fallback; ldgr's `[.biometryCurrentSet, .or, .devicePasscode]` has no
+   KafkadeKeychain equivalent (`currentBiometry` drops the passcode). The difference: enrolling a new face or finger
+   no longer invalidates the item, which needs the passcode anyway. Reported (S11). The dormant server credentials
+   stay in ldgr's code (not a vault key).
+2. **Swift only moves bytes** (kafkade-core design): the "never lower" comparison added to Swift after the review
+   goes; Rust returns a revision never lower than the Keychain copy it was given, and Swift saves what Rust returns.
+3. **`KafkadeProtection`**: the vault folder gets `FileProtection.complete` through `FileProtector` (ADR-013 §8; read
+   back in tests), and stays in device backups, as ADR-013 §8 allows. The privacy cover uses kafkade-core's
+   `shouldCover(_:)` for when to cover, but keeps ldgr's window above every sheet: `coverWhenInactive` must be
+   applied to each sheet, and a missed one would show content in the app switcher. Reported (S12).
+4. **`kafkade-testkit`** (dev-dependency): the four shared checks C1–C4 run in `ldgr-ffi`'s tests on creating,
+   unlocking, the migration and one save, with test-only points around each commit and ticks from SQLite's progress
+   handler.
+5. **Measurement**: the Mac app's timings for User Story 5; the A13 iPhone stays blocked.
+
 ## Approval
 
 | Date | Gate | Decision |

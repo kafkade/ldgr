@@ -64,8 +64,11 @@ uniffi = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 tempfile = "3"
-# SQL functions let lifecycle tests signal from inside a running statement.
-rusqlite = { workspace = true, features = ["functions"] }
+# The shared checks C1–C4 (spec 003, T047–T048): scans, interruptions, secrecy.
+kafkade-testkit.workspace = true
+# SQL functions let lifecycle tests signal from inside a running statement;
+# hooks give the interruption checks SQLite's progress handler.
+rusqlite = { workspace = true, features = ["functions", "hooks"] }
 
 [lints.rust]
 # UniFFI scaffolding requires #[unsafe(no_mangle)] for FFI symbol exports

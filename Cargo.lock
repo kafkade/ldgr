@@ -1689,6 +1689,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kafkade-testkit"
+version = "0.2.1"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
+dependencies = [
+ "aho-corasick",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1793,6 +1803,7 @@ dependencies = [
  "futures",
  "kafkade-crypt",
  "kafkade-store",
+ "kafkade-testkit",
  "ldgr-core",
  "rand 0.10.5",
  "rusqlite",

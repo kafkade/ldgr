@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import KafkadeKeychain
+import KafkadeProtection
 import LdgrSwift
 
 /// What the store-problem screen explains (R-03, spec 003 `contracts/vault-ui.md`).
@@ -76,8 +78,11 @@ final class AppState {
     /// library's device-only vault key item exists.
     var isBiometricEnabled: Bool {
         guard deviceUnlockEnabled, let libraryID else { return false }
-        return KeychainManager.hasVaultKey(libraryID: libraryID)
+        return keychain.hasVaultKey(libraryID: libraryID)
     }
+
+    /// The vault's Keychain items; tests pass `KafkadeTestSupport`'s double.
+    let keychain: VaultKeychain
 
     /// Last error message for display.
     var errorMessage: String?
@@ -181,8 +186,24 @@ final class AppState {
             .appendingPathComponent("vault")
     }
 
-    init(vaultDirectory: URL = AppState.defaultVaultDirectory) {
+    init(vaultDirectory: URL = AppState.defaultVaultDirectory, keychain: VaultKeychain = .system) {
         self.vaultPath = vaultDirectory.path
+        self.keychain = keychain
+    }
+
+    // MARK: - File protection (ADR-013 §8)
+
+    /// Gives the vault folder, and everything in it, iOS's complete file
+    /// protection, once the folder exists. It stays in device backups (ADR-013
+    /// §8). `nil` without a folder; `notSupported` on macOS, which has no
+    /// protection classes.
+    @discardableResult
+    func protectVaultFolder() -> ProtectionResult? {
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: vaultPath, isDirectory: &isFolder), isFolder.boolValue else {
+            return nil
+        }
+        return FileProtector().protect(URL(fileURLWithPath: vaultPath), with: .complete)
     }
 
     // MARK: - Store state (R-03)
@@ -213,6 +234,7 @@ final class AppState {
             let state = try await client.storeState()
             let reason = state == .unsupported ? try await client.unsupportedReason() : nil
             if state == .vault { await refreshLibraryID(client: client) }
+            protectVaultFolder()
             apply(state, reason: reason)
         } catch {
             errorMessage = "Couldn't read the vault folder: \(error.localizedDescription)"
@@ -234,14 +256,40 @@ final class AppState {
     /// into every unlock. Reads the library id first.
     @MainActor
     func rememberedForUnlock(client: LdgrClient) async -> RememberedRevision? {
-        await refreshLibraryID(client: client).flatMap(KeychainManager.retrieveRemembered(libraryID:))
+        await refreshLibraryID(client: client).flatMap { keychain.readRemembered(libraryID: $0) }
     }
 
-    /// Save the remembered revision Rust returned. A Keychain failure is not
-    /// fatal: the vault keeps its own copy.
+    /// Save the remembered revision Rust returned, as it is. A Keychain
+    /// failure is not fatal: the vault keeps its own copy.
     func saveRemembered(_ remembered: RememberedRevision) {
         guard let libraryID else { return }
-        try? KeychainManager.storeRemembered(remembered, libraryID: libraryID)
+        keychain.saveRemembered(remembered, libraryID: libraryID)
+    }
+
+    /// What reading the vault key item means for a device unlock.
+    enum VaultKeyRead: Equatable {
+        case key(Data)
+        /// No item: unlock with the password; nothing changes.
+        case noSavedKey
+        /// The item can't be used again: delete it, turn device unlock off,
+        /// ask for the password.
+        case noLongerUsable
+        /// Cancelled or not recognised: back to the unlock screen.
+        case notAuthenticated
+        /// The device is locked: nothing changes.
+        case notAvailableNow
+        case failed(OSStatus)
+    }
+
+    static func vaultKeyRead(_ result: ReadResult) -> VaultKeyRead {
+        switch result {
+        case .found(let key): .key(key)
+        case .missing: .noSavedKey
+        case .noLongerUsable: .noLongerUsable
+        case .cancelled, .authenticationFailed: .notAuthenticated
+        case .notAvailableNow: .notAvailableNow
+        case .failed(let status): .failed(status)
+        }
     }
 
     /// After any unlock or creation: learn the library id, save the returned
@@ -267,9 +315,11 @@ final class AppState {
             if storeVaultKey, deviceUnlockEnabled, BiometricManager.canAuthenticateOwner(),
                let key = try? await client.exportVaultKey(),
                lockEpoch == epoch, deviceUnlockEnabled {
-                try? KeychainManager.storeVaultKey(key, libraryID: id)
+                _ = keychain.saveVaultKey(key, libraryID: id)
             }
         }
+        // A new vault's folder exists from now on.
+        protectVaultFolder()
         // Rechecked after the last suspension: a lock meanwhile wins.
         guard lockEpoch == epoch, client.isUnlocked else {
             unlockFailed()
@@ -287,14 +337,18 @@ final class AppState {
     /// The stored vault key no longer opens the vault: delete it and turn
     /// device unlock off, so the password is asked for.
     func forgetStaleVaultKey() {
-        if let libraryID { try? KeychainManager.deleteVaultKey(libraryID: libraryID) }
+        if let libraryID { _ = keychain.deleteVaultKey(libraryID: libraryID) }
         deviceUnlockEnabled = false
     }
 
-    /// After a reset: every ldgr Keychain item is deleted.
+    /// After a reset: the vault key and remembered revision of the library
+    /// last read, then every other ldgr Keychain item (other libraries',
+    /// earlier builds', the dormant server credentials).
     func didReset() throws {
+        let previous = libraryID
         libraryID = nil
-        try KeychainManager.deleteAll()
+        if let previous { try keychain.deleteItems(libraryID: previous) }
+        try keychain.sweep()
     }
 
     /// The message an unlock failure shows on the unlock screen

@@ -34,6 +34,8 @@ keywords = ["personal-finance", "accounting", "encryption", "hledger", "bookkeep
 # release tag, never a path (kafkade-core conventions).
 kafkade-crypt = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.2.1", version = "0.2.1" }
 kafkade-store = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.2.1", version = "0.2.1" }
+# Test-only: the shared checks (spec 008 in kafkade-core), never in a shipped build.
+kafkade-testkit = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.2.1", version = "0.2.1" }
 
 # Crypto (RustCrypto)
 aes-gcm = "0.11"

@@ -9,8 +9,10 @@ import Foundation
 /// build). It also deletes the Keychain items earlier builds used for
 /// biometric unlock (`vault-device-key-v1` and the older `vault-session-key`):
 /// they hold a key of the earlier vault format, which this build never opens
-/// (spec 003, research R11). An earlier build's vault files are left alone;
-/// only the explicit reset removes them.
+/// (spec 003, research R11); and the per-library `vault-key.<hex>` and
+/// `key-header.<hex>` items of earlier spec 003 builds, replaced by
+/// ``VaultKeychain``'s `vault.<hex>` and `header-seen.<hex>`. An earlier
+/// build's vault files are left alone; only the explicit reset removes them.
 ///
 /// Idempotent; runs at every launch. Removes app-owned copies only, not
 /// historical OS backups.
@@ -42,11 +44,17 @@ enum LegacyCleanup {
         return outcome
     }
 
-    /// Delete the earlier builds' biometric items. Deleting never prompts.
+    /// Delete the earlier builds' items: the fixed legacy accounts and, of
+    /// `accounts` (every ldgr item there is), those named `vault-key.<hex>` or
+    /// `key-header.<hex>`. Listing and deleting never prompt.
     static func removeLegacyKeychainItems(
+        accounts: () -> [String] = KeychainManager.accounts,
         delete: (String) -> Void = { try? KeychainManager.deleteItem(account: $0) }
     ) {
-        KeychainManager.legacyAccounts.forEach(delete)
+        let perLibrary = accounts().filter { account in
+            KeychainManager.legacyAccountPrefixes.contains { account.hasPrefix($0) }
+        }
+        (KeychainManager.legacyAccounts + perLibrary).forEach(delete)
     }
 
     /// Remove the known keys from `defaults`, but only if `containerURL` shows

@@ -181,6 +181,54 @@ pub(crate) enum Step {
     ChangeRenamed,
 }
 
+impl Step {
+    /// The step's interruption point (kafkade-testkit), reached right after it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    const fn point(self) -> &'static str {
+        match self {
+            Step::CreateMarker => "create marker written",
+            Step::CreateDatabase => "create database made",
+            Step::CreateSchema => "create schema written",
+            Step::CreateHeaderTemp => "create header temporary file written",
+            Step::CreateHeader => "create header published",
+            Step::ChangePending => "change pending header written",
+            Step::ChangeRenamed => "change header renamed",
+        }
+    }
+}
+
+/// A point the shared interruption checks (kafkade-testkit, T047) can stop the process at, in this crate's own
+/// unit tests only. Does nothing in any other build.
+#[cfg(test)]
+pub(crate) fn test_point(name: &'static str) {
+    kafkade_testkit::interrupt::point(name);
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn test_point(_name: &'static str) {}
+
+/// Ticks for the shared interruption checks from SQLite's progress handler on a connection ldgr holds, in this
+/// crate's own unit tests only. Does nothing in any other build.
+#[cfg(test)]
+pub(crate) fn tick_on(conn: &mut Connection) -> Result<(), LdgrError> {
+    conn.progress_handler(
+        1,
+        Some(|| {
+            kafkade_testkit::interrupt::tick();
+            false
+        }),
+    )?;
+    Ok(())
+}
+
+#[cfg(not(test))]
+#[inline]
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn tick_on(_conn: &mut Connection) -> Result<(), LdgrError> {
+    Ok(())
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAIL_AFTER: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
@@ -190,6 +238,7 @@ thread_local! {
 /// In tests, stops the call after `step` as a crash would: an error, and no cleanup afterwards.
 #[cfg(test)]
 pub(crate) fn fail_after(step: Step) -> Result<(), LdgrError> {
+    test_point(step.point());
     if FAIL_AFTER.get() == Some(step) {
         CRASHED.set(true);
         return Err(LdgrError::Internal);
@@ -358,7 +407,9 @@ pub(crate) fn raise_remembered(
     if stored != Some(highest) {
         write_remembered(&tx, highest)?;
     }
+    test_point("remembered before commit");
     tx.commit()?;
+    test_point("remembered committed");
     Ok(highest)
 }
 
@@ -699,6 +750,7 @@ impl LdgrVault {
         self.hook("create_after_kdf");
         self.check_unlock(generation)?;
 
+        test_point("create before marker");
         std::fs::write(&marker, pending.attempt.to_string())?;
         let created = std::cell::Cell::new(false);
         // Undo only what this attempt created; a crash (in tests) leaves everything as it is.
@@ -734,6 +786,7 @@ impl LdgrVault {
 
         let mut conn = library.into_connection();
         (|| -> Result<(), LdgrError> {
+            tick_on(&mut conn)?;
             conn.busy_timeout(Duration::from_secs(5))?;
             schema::initialize(&mut conn)?;
             conn.execute(
@@ -820,8 +873,10 @@ impl LdgrVault {
         } else {
             Repair::Refuse
         };
-        let opened = kafkade_store::open(&self.path(DATABASE), &db_key, &app, PROVIDER, repair)
+        let mut opened = kafkade_store::open(&self.path(DATABASE), &db_key, &app, PROVIDER, repair)
             .map_err(|e| open_error(e, by))?;
+        test_point("opened");
+        tick_on(&mut opened.library)?;
         if matches!(schema::check_progress(&opened.library)?, Progress::Empty) {
             return Err(LdgrError::StoreUnreadable);
         }
@@ -839,6 +894,7 @@ impl LdgrVault {
         // the database. L11 (a newer key check) is left alone.
         let key_check_repaired = opened.key_check == KeyCheckState::NeedsRepair
             && opened.library.repair_key_check(db_key, &app).is_ok();
+        test_point("key check checked");
         let journal_repaired = opened.repaired;
         let mut conn = opened.library.into_connection();
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -847,6 +903,7 @@ impl LdgrVault {
         {
             schema::initialize(&mut conn)?;
         }
+        test_point("migrations checked");
         Ok((conn, key_check_repaired, journal_repaired))
     }
 
@@ -900,6 +957,7 @@ impl LdgrVault {
         if let Some(seen) = &keychain {
             header.check_not_older(seen).map_err(crypt_error)?;
         }
+        test_point("unlock before open");
         let (opened, db_key) = self.open_store(&header, &vault_key, by, allow_repair)?;
         // K5 against the database copy before the key check is repaired or a migration runs.
         let current = header_remembered(&header);
@@ -938,6 +996,7 @@ impl LdgrVault {
             must_set_password,
         };
         self.install(generation, keys, conn, lease)?;
+        test_point("unlocked");
         Ok(FfiUnlocked {
             remembered: remembered_to_ffi(remembered),
             must_set_password,
