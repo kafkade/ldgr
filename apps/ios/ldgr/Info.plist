@@ -20,6 +20,8 @@
     <string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LdgrKeychainAccessGroup</key>
+    <string>$(AppIdentifierPrefix)com.kafkade.ldgr</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.finance</string>
     <key>NSFaceIDUsageDescription</key>

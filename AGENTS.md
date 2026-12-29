@@ -16,7 +16,7 @@ key policy ([ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)): XChaC
 header and 30-character recovery code, the shared pointer instead of ADR-013's registry, and the shared backup
 file, which only its own passphrase opens. Storage and keys come in kafkade-core's Phase 1 (ldgr is the
 Protected pilot), backups in Phase 2 and sync in Phase 3. The app uses kafkade-core's keys and safe store since
-spec 003 (kafkade-core `v0.2.1`); backups and sync are still to come. Old ldgr formats get no import or
+spec 003 (kafkade-core `v0.2.2`); backups and sync are still to come. Old ldgr formats get no import or
 compatibility path.
 Until kafkade-core's Phase 4, use only data you can afford to lose.
 
@@ -211,10 +211,11 @@ The single `ldgr` scheme builds and runs app-hosted tests (`ldgrTests`) and XCUI
   `reset_vault` (explicit, locked, exclusive lease) is the only way to delete a vault, including a
   vault v1 from an earlier build, which is otherwise left untouched. A journal is repaired only after
   the person agrees; a stale key check is repaired after a successful open. `store_state` is advisory
-  UI. The ADR-013 §4/§5 constants (12 chars, zxcvbn ≥ 3 pinned `=3.1.2`, Keychain
-  `[.biometryCurrentSet, .or, .devicePasscode]`) are provisional until the ADR is approved. The
-  Argon2id settings are kafkade-core's default (128 MiB, 3 passes, 1 lane), whose provisional lower
-  limits are measured during ldgr's pilot (spec 003, User Story 5).
+  UI. ldgr's own constants from ADR-013 §4/§5 (`zxcvbn` ≥ 3 pinned `=3.1.2`, and the vault key's
+  Keychain item needing user presence through `KafkadeKeychain`, which keeps the passcode fallback)
+  are provisional until the ADR is approved. Password length limits and the Argon2id settings are
+  kafkade-core's (default 128 MiB, 3 passes, 1 lane), whose provisional lower limits are measured
+  during ldgr's pilot (spec 003, User Story 5).
 
 `ldgr-ffi`'s self-hosted server client is behind the non-default `server-sync` feature (Swift:
 `LDGR_SERVER_SYNC`), so the alpha app doesn't contain it; see `apps/ios/DORMANT.md` to build it.

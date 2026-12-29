@@ -77,12 +77,22 @@ the Mac sandbox (`ldgr-macos/ldgr-macos.entitlements`), iOS complete Data Protec
 prefixed `com.kafkade.ldgr` Keychain group. The vault lives in Documents inside
 the signed app's container.
 
+kafkade-core's Swift package `KafkadeKit` (tag `v0.2.2`, `exactVersion: 0.2.2` in
+`project.yml`; AGPL-3.0-only, kafkade's own) provides `KafkadeKeychain` and
+`KafkadeProtection` to the app and `KafkadeTestSupport` to `ldgrTests` only. The app
+finds its Keychain group in `ldgr/Info.plist`'s `LdgrKeychainAccessGroup`, which the
+build fills in as `$(AppIdentifierPrefix)com.kafkade.ldgr`, the same value as the
+entitlement, so signed and ad-hoc signed builds agree.
+
 CI builds Mac, iOS Simulator and unsigned iOS-device apps, checks their SQLCipher
 linkage and dormant containment, and runs package, app and UI tests on both platforms.
 Pull requests run only some of the UI tests: see
 [`docs/ci-ui-tests.md`](../../docs/ci-ui-tests.md).
 CI's iOS tests are unsigned and its Mac tests ad-hoc signed with the sandbox-only
-entitlements; neither tests Keychain, biometrics or CloudKit access. Those require
+entitlements; neither tests Keychain, biometrics or CloudKit access. `ldgrTests` check the
+Keychain items against `KafkadeTestSupport`'s `KeychainDouble` (`AppState(keychain:)`);
+the tests that use the real Keychain skip where the host can't reach it, and run in an
+ad-hoc signed Simulator build (`CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=`). Those require
 provisioned builds (#358/#385); entitlement configuration alone does not enable sync or
 implement key custody.
 Debug XCTest hosts use an isolated temporary vault path, never the developer's
@@ -184,8 +194,8 @@ The timings are printed as `N09 …` lines and attached as "N-09 report timings"
 `VaultPerformanceUITests` times password hashing at kafkade-core's default settings
 (128 MiB, 3 passes, 1 lane) on the device: ten vault creations (each on a fresh folder,
 both steps) and ten password unlocks after relaunches, read from the Debug-only
-`vault.debug.timing` element (the core call's time and the app's peak memory), plus
-`XCTMemoryMetric` around one unlock. Like the N-09 run it is opt-in and wants the
+`vault.debug.timing` element (the core call's time and the app's peak memory). Like
+the N-09 run it is opt-in and wants the
 release XCFramework; run it on the slowest iPhone iOS 26 supports (A13) and on a Mac:
 
 ```sh
@@ -232,7 +242,7 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 └─────────────┘     └────────────┘     └──────────┘
                           │
                     ┌─────┴──────┐
-                    │  Keychain  │ (vault key, biometric ACL)
+                    │  Keychain  │ (vault key, Face ID / passcode)
                     └────────────┘
 ```
 
@@ -242,7 +252,8 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 | ---- | ------- |
 | `Sources/LdgrApp.swift` | App entry, scene phase monitoring, auto-lock |
 | `Sources/AppState.swift` | Observable state machine (noVault → locked → unlocked) |
-| `Sources/Services/KeychainManager.swift` | The vault key (biometric access control) and remembered revision items |
+| `Sources/Services/VaultKeychain.swift` | The vault key and remembered revision items, through `KafkadeKeychain` |
+| `Sources/Services/KeychainManager.swift` | Existence check, sweeps, earlier builds' items and the dormant server credentials |
 | `Sources/Services/BiometricManager.swift` | Face ID / Touch ID capability detection |
 | `Sources/Views/VaultSetupView.swift` | Create vault flow with recovery code display |
 | `Sources/Views/RecoveryCodeView.swift` | The recovery code, shown once and typed back |
@@ -267,19 +278,27 @@ The app is a thin SwiftUI layer over `LdgrClient` (from `bindings/swift/`):
 ### Security Model
 
 - **Vault key in Keychain**: With device unlock on, after a password or recovery-code
-  unlock the 32-byte vault key is stored in the device-only item `vault-key.<library id>`
-  with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and
-  `SecAccessControl([.biometryCurrentSet, .or, .devicePasscode])`. If it stops opening the
-  vault, it is deleted, device unlock turns off and the password is asked for.
-- **Remembered revision**: `key-header.<library id>` (device-only, readable after first
-  unlock, no access control) holds the highest key-header revision this device has seen.
-  The library id is read from the key header without a key, before every unlock. It is passed into every unlock, so an older key file is
-  refused, and updated after each one. A reset deletes every ldgr Keychain item.
+  unlock the 32-byte vault key is stored in the device-only item `vault.<library id>`
+  (`KafkadeKeychain`'s `KeychainItem.vaultKey`, service `com.kafkade.ldgr`, the app's
+  group, `whileUnlocked`, `FaceID.userPresence`: Face ID, Touch ID or the passcode).
+  Without a device passcode it can't be saved and device unlock stays off. If it can't be
+  used again or stops opening the vault, it is deleted, device unlock turns off and the
+  password is asked for; a cancelled prompt or a locked device changes nothing.
+- **Remembered revision**: `header-seen.<library id>` (`KeychainItem.headerSeen`,
+  device-only, `afterFirstUnlock`) holds the key-header revision Rust returned. The
+  library id is read from the key header without a key, before every unlock. It is passed
+  into every unlock, so an older key file is refused, and Swift saves what the unlock
+  returns as it is (Rust never returns a lower revision than it was given). A reset
+  deletes the library's two items and every other ldgr Keychain item. `LegacyCleanup`
+  deletes earlier builds' `vault-device-key-v1`, `vault-key.<hex>` and `key-header.<hex>`.
 - **Biometric gating**: The Keychain access control itself triggers the biometric
-  prompt — there is no separate `LAContext.evaluatePolicy` call.
-- **`.biometryCurrentSet`**: If biometrics change (new fingerprint/face), the Keychain
-  item is invalidated. The user must re-enter their password.
+  prompt — there is no separate `LAContext.evaluatePolicy` call. Enrolling a new face or
+  finger doesn't invalidate the item, which also opens with the passcode.
+- **File protection**: The vault folder gets iOS's complete file protection
+  (`KafkadeProtection`'s `FileProtector`) once it exists, and stays in device backups
+  (ADR-013 §8). macOS has no protection classes.
 - **Auto-lock**: The vault is locked when the app enters the background (configurable
   delay: immediate / 1 min / 5 min / 15 min).
-- **Privacy overlay**: Sensitive content is hidden in the app switcher via an opaque
-  overlay on `scenePhase == .inactive`.
+- **Privacy overlay**: Sensitive content is hidden in the app switcher by an opaque
+  window above every sheet whenever `KafkadeProtection`'s `shouldCover(_:)` says so
+  (any scene phase but `.active`).

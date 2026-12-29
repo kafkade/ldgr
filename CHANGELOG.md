@@ -139,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The unlock screen in the iPhone and Mac app is redesigned: a navy screen with the ldgr mark and wordmark, a dark password field and a paper Unlock button, the same in light and dark appearance, and it scrolls instead of cutting text off at large text sizes
 - The Transactions toolbar now offers **Bank Statement…** and **hledger Journal…** under **Import**. On the Mac, the existing File menu shortcuts still work.
 - **The iPhone and Mac app keeps your vault in kafkade's shared encrypted format** (spec [003-shared-vault-pilot](specs/003-shared-vault-pilot/spec.md), [ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)), the same one every kafkade app is moving to. The recovery key becomes a 30-character **recovery code** in six groups, which tolerates spaces, dashes and small letters and catches typing mistakes. A vault made by an earlier build can't be opened: ldgr shows that it comes from an earlier build, leaves it untouched, and offers only an explicit reset. The format is for test data until kafkade-core fixes it, so keep using only data you can afford to lose
+- Face ID and Touch ID keep unlocking the vault after you enroll a new face or fingerprint (the device passcode still works as before), and on iPhone the vault's files always use the strongest file protection. The device unlock key and the record of the vault's key file are kept by kafkade's shared Keychain code; turn device unlock on again once after updating
 
 ### Removed
 

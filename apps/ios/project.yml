@@ -12,6 +12,11 @@ options:
 packages:
   LdgrSwift:
     path: ../../bindings/swift
+  # kafkade-core's shared Swift code (spec 003, plan Revisions 2026-12-29):
+  # AGPL-3.0-only, kafkade's own. KafkadeTestSupport goes only to ldgrTests.
+  KafkadeKit:
+    url: https://github.com/kafkade/kafkade-core
+    exactVersion: 0.2.2
 
 targetTemplates:
   apple:
@@ -62,6 +67,10 @@ targets:
     dependencies:
       - package: LdgrSwift
         product: LdgrSwift
+      - package: KafkadeKit
+        product: KafkadeKeychain
+      - package: KafkadeKit
+        product: KafkadeProtection
     scheme:
       testTargets:
         - ldgrTests
@@ -84,6 +93,8 @@ targets:
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "$(inherited) @executable_path/../Frameworks @loader_path/../Frameworks"
     dependencies:
       - target: ldgr
+      - package: KafkadeKit
+        product: KafkadeTestSupport
 
   # UI tests (#426): drive the app's screens on iPhone and Mac from a throwaway
   # vault (LDGR_DATA_DIR) and the demo fixture (LDGR_FIXTURE), Debug only.

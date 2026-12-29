@@ -1158,7 +1158,9 @@ impl LdgrVault {
             let value = f(&tx, s)?;
             self.hook("before_commit");
             s.check()?;
+            vault::test_point("save before commit");
             tx.commit()?;
+            vault::test_point("save committed");
             Ok(value)
         })
     }

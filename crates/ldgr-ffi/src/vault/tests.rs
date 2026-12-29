@@ -1076,6 +1076,23 @@ fn refusal_l2_sqlcipher_too_old() {
 }
 
 #[test]
+fn refusal_l19_l20_temporary_files() {
+    // kafkade-store keeps SQLite's temporary storage in memory (SQLCipher doesn't encrypt it) and refuses database
+    // code that can't (L19, L20). The shipped SQLCipher passes; here: ldgr reports the refusal as unsafe database
+    // code, with no reset.
+    for by in [
+        UnlockedBy::Password,
+        UnlockedBy::RecoveryCode,
+        UnlockedBy::VaultKey,
+    ] {
+        assert!(matches!(
+            open_error(OpenError::UnsafeEngine(UnsafeEngine::TemporaryFiles), by),
+            LdgrError::StoreUnsafe
+        ));
+    }
+}
+
+#[test]
 fn refusal_l3_wrong_provider() {
     let (dir, _vault) = library();
     let other = match PROVIDER {
@@ -1780,8 +1797,9 @@ fn key_header_unlock_baseline() {
 
 // ── Redaction (T041) ──────────────────────────────────────────────────────────
 
-#[test]
-fn errors_carry_no_secrets() {
+/// The Display and Debug text of every error the vault's refusals produce, and the record that crosses the FFI
+/// after an unlock, with the made-up secrets none of them may hold. Shared with the C2 check in `shared_checks`.
+fn error_texts() -> (Vec<String>, Vec<Vec<u8>>) {
     let t = template();
     let wrong = "my-secret-made-up-password-41";
     let (dir, vault) = library();
@@ -1853,21 +1871,32 @@ fn errors_carry_no_secrets() {
     }
 
     let compact: String = t.code.chars().filter(|c| *c != '-').collect();
-    let secrets: [&[u8]; 7] = [
-        PASSWORD.as_bytes(),
-        wrong.as_bytes(),
-        t.code.as_bytes(),
-        compact.as_bytes(),
-        other_template().code.as_bytes(),
-        &t.key,
-        &other_template().key,
+    let secrets: Vec<Vec<u8>> = vec![
+        PASSWORD.into(),
+        wrong.into(),
+        t.code.clone().into(),
+        compact.into(),
+        other_template().code.clone().into(),
+        t.key.clone(),
+        other_template().key.clone(),
     ];
-    for e in &errors {
-        let text = format!("{e} {e:?}");
-        assert!(!leaks(&text, &secrets), "{text}");
-    }
     assert!(errors.len() > 30);
+    let mut texts: Vec<String> = errors.iter().map(|e| format!("{e} {e:?}")).collect();
     // The records that cross the FFI with secrets are Swift's to redact; the others carry none.
     let unlocked = by_key(&vault, &t.key, false).unwrap();
-    assert!(!leaks(&format!("{unlocked:?}"), &secrets));
+    texts.push(format!("{unlocked:?}"));
+    (texts, secrets)
 }
+
+#[test]
+fn errors_carry_no_secrets() {
+    let (texts, secrets) = error_texts();
+    let secrets: Vec<&[u8]> = secrets.iter().map(Vec::as_slice).collect();
+    for text in &texts {
+        assert!(!leaks(text, &secrets), "{text}");
+    }
+}
+
+// The shared checks C1–C4 (kafkade-testkit, T048).
+#[path = "shared_checks.rs"]
+mod shared_checks;

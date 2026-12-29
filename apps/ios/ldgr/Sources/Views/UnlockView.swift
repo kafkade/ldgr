@@ -285,47 +285,51 @@ struct UnlockView: View {
         appState.transitionToUnlocking()
         defer { isUnlocking = false }
 
+        // Reading the item shows the Face ID / Touch ID / passcode prompt.
+        let key: Data
+        switch AppState.vaultKeyRead(appState.keychain.readVaultKey(libraryID: libraryID)) {
+        case .key(let found):
+            key = found
+        case .noLongerUsable:
+            forgetDeviceUnlock()
+            return
+        case .noSavedKey, .notAuthenticated, .notAvailableNow:
+            return appState.unlockFailed()
+        case .failed(let status):
+            appState.unlockFailed()
+            unlockError = "Couldn't read device unlock from the Keychain (status \(status)). Unlock with your master password."
+            return
+        }
+
         do {
-            // Reading the item shows the Face ID / Touch ID / passcode prompt.
-            let key = try KeychainManager.retrieveVaultKey(libraryID: libraryID)
             guard appState.lockEpoch == attempt.epoch else { return appState.unlockFailed() }
             // Bound to the generation read before the prompt: a lock while it
             // was showing cancels this, and the store stays closed.
             let unlocked = try await client.unlock(
-                vaultKey: key, remembered: KeychainManager.retrieveRemembered(libraryID: libraryID),
+                vaultKey: key, remembered: appState.keychain.readRemembered(libraryID: libraryID),
                 allowRepair: allowRepair, generation: attempt.generation
             )
             guard appState.lockEpoch == attempt.epoch else { return appState.unlockFailed() }
             await appState.completeUnlock(unlocked, client: client, epoch: attempt.epoch, storeVaultKey: false)
-        } catch let error as KeychainError {
-            switch error {
-            case .biometricFailed:
-                appState.unlockFailed()
-            case .notFound:
-                // Biometrics changed, which invalidates the item.
-                biometricErrorMessage = "Your Face ID or Touch ID settings changed. Unlock with your master password to turn device unlock back on."
-                showBiometricError = true
-                appState.unlockFailed()
-            default:
-                appState.unlockFailed()
-                unlockError = error.localizedDescription
-            }
-        } catch LdgrClientError.invalidPassword {
+        } catch .invalidPassword {
             // The stored vault key no longer opens this vault.
-            appState.forgetStaleVaultKey()
-            biometricErrorMessage = "Device unlock no longer opens this vault, so it's turned off. Unlock with your master password, then turn it on again in Settings."
-            showBiometricError = true
-            appState.unlockFailed()
-        } catch LdgrClientError.storeNeedsRepair where !allowRepair {
+            forgetDeviceUnlock()
+        } catch .storeNeedsRepair where !allowRepair {
             appState.unlockFailed()
             repairFor = .deviceUnlock
-        } catch let error as LdgrClientError {
+        } catch {
             unlockError = appState.unlockMessage(for: error)
             appState.unlockFailed()
-        } catch {
-            unlockError = error.localizedDescription
-            appState.unlockFailed()
         }
+    }
+
+    /// The vault key item can't be used again, or no longer opens the vault:
+    /// delete it, turn device unlock off and ask for the password.
+    private func forgetDeviceUnlock() {
+        appState.forgetStaleVaultKey()
+        biometricErrorMessage = "Device unlock no longer opens this vault, so it's turned off. Unlock with your master password, then turn it on again in Settings."
+        showBiometricError = true
+        appState.unlockFailed()
     }
 }
 

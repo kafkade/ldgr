@@ -1664,8 +1664,8 @@ dependencies = [
 
 [[package]]
 name = "kafkade-crypt"
-version = "0.2.1"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
+version = "0.2.2"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.2#0e481cc24625f817a1adcae26b2ab39df1301ce3"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1680,11 +1680,21 @@ dependencies = [
 
 [[package]]
 name = "kafkade-store"
-version = "0.2.1"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
+version = "0.2.2"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.2#0e481cc24625f817a1adcae26b2ab39df1301ce3"
 dependencies = [
  "kafkade-crypt",
  "rusqlite",
+ "zeroize",
+]
+
+[[package]]
+name = "kafkade-testkit"
+version = "0.2.2"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.2#0e481cc24625f817a1adcae26b2ab39df1301ce3"
+dependencies = [
+ "aho-corasick",
+ "serde_json",
  "zeroize",
 ]
 
@@ -1793,6 +1803,7 @@ dependencies = [
  "futures",
  "kafkade-crypt",
  "kafkade-store",
+ "kafkade-testkit",
  "ldgr-core",
  "rand 0.10.5",
  "rusqlite",
