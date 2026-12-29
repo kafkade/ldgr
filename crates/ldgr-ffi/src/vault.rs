@@ -44,10 +44,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kafkade_crypt::{
-    AppId, CodeError, CryptError, HashingSettings, KeyHeader, LibraryId, NewPassword, NewVault,
-    Password, RecoveryCode, Remembered, VaultKey,
+    AppId, CodeError, CryptError, DatabaseKey, HashingSettings, KeyHeader, LibraryId, NewPassword,
+    NewVault, Password, RecoveryCode, Remembered, VaultKey,
 };
-use kafkade_store::{KeyCheckState, OpenError, Progress, Provider, Repair};
+use kafkade_store::{KeyCheckState, OpenError, Opened, Progress, Provider, Repair};
 use ldgr_core::crypto::passphrase::{self, PassphraseError};
 use ldgr_core::storage::schema;
 use rusqlite::{Connection, OptionalExtension};
@@ -279,6 +279,11 @@ pub(crate) fn open_error(e: OpenError, by: UnlockedBy) -> LdgrError {
         OpenError::AlreadyExists => LdgrError::Conflict(
             "a working store exists without a vault header; not overwriting it".into(),
         ),
+        // A file couldn't be read or written: often passing (disk full, file in use), so the app offers to try
+        // again rather than routing to reset.
+        OpenError::File(_) | OpenError::CantWrite => {
+            LdgrError::IoError("the vault's files couldn't be read or written; try again".into())
+        }
         _ => LdgrError::StoreUnreadable,
     }
 }
@@ -338,6 +343,23 @@ pub(crate) fn write_remembered(conn: &Connection, r: Remembered) -> Result<(), L
         rusqlite::params![r.revision, r.commit.to_vec()],
     )?;
     Ok(())
+}
+
+/// Raise the database copy to `candidate` in one immediate transaction and return the copy now stored, which is
+/// never lower than before: a concurrent unlock or change can't lower it (research R5). The same revision with
+/// another commit is a rollback (K5).
+pub(crate) fn raise_remembered(
+    conn: &Connection,
+    candidate: Remembered,
+) -> Result<Remembered, LdgrError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let stored = read_remembered(&tx)?;
+    let highest = higher(stored, Some(candidate))?.unwrap_or(candidate);
+    if stored != Some(highest) {
+        write_remembered(&tx, highest)?;
+    }
+    tx.commit()?;
+    Ok(highest)
 }
 
 /// The higher of two copies by revision; the same revision with different commits is a rollback (K5).
@@ -696,8 +718,17 @@ impl LdgrVault {
         let header = header_remembered(&vault.header);
         let db_key = vault.vault_key.database_key(&app, &vault.library_id);
         self.hook("before_store_create");
-        let library = kafkade_store::create(&self.path(DATABASE), &db_key, &app, PROVIDER)
-            .map_err(|e| abort(open_error(e, UnlockedBy::Password)))?;
+        let library = match kafkade_store::create(&self.path(DATABASE), &db_key, &app, PROVIDER) {
+            Ok(library) => library,
+            Err(e) => {
+                // Under the creation lock, with no database files before this attempt, any there now are this
+                // attempt's (`create` can fail after putting the database in place): discard them with the marker.
+                if e != OpenError::AlreadyExists && self.has_database_files() {
+                    created.set(true);
+                }
+                return Err(abort(open_error(e, UnlockedBy::Password)));
+            }
+        };
         created.set(true);
         fail_after(Step::CreateDatabase).map_err(abort)?;
 
@@ -737,9 +768,10 @@ impl LdgrVault {
             let _ = std::fs::remove_file(&marker);
             self.hook("after_header");
             let lease = OpenLease::shared(&self.vault_dir).ok()?;
-            let (conn, key_check, journal) = self
-                .open_library(&vault.header, &vault.vault_key, UnlockedBy::Password, false)
+            let (opened, db_key) = self
+                .open_store(&vault.header, &vault.vault_key, UnlockedBy::Password, false)
                 .ok()?;
+            let (conn, key_check, journal) = Self::finish_open(opened, &db_key).ok()?;
             let keys = SessionKeys {
                 vault_key: vault.vault_key,
                 library_id: vault.library_id,
@@ -771,15 +803,16 @@ impl LdgrVault {
         Ok(())
     }
 
-    /// Open the library for a header whose vault key is known (research R7). Returns the connection and whether
-    /// the key check and a journal were repaired.
-    fn open_library(
+    /// Open the library for a header whose vault key is known (research R7), changing nothing but a journal the
+    /// person allowed to repair. [`Self::finish_open`] repairs the key check and runs migrations, after the
+    /// rollback checks.
+    fn open_store(
         &self,
         header: &KeyHeader,
         vault_key: &VaultKey,
         by: UnlockedBy,
         allow_repair: bool,
-    ) -> Result<(Connection, bool, bool), LdgrError> {
+    ) -> Result<(Opened, DatabaseKey), LdgrError> {
         let app = app();
         let db_key = vault_key.database_key(&app, &header.library_id());
         let repair = if allow_repair {
@@ -789,17 +822,30 @@ impl LdgrVault {
         };
         let opened = kafkade_store::open(&self.path(DATABASE), &db_key, &app, PROVIDER, repair)
             .map_err(|e| open_error(e, by))?;
+        if matches!(schema::check_progress(&opened.library)?, Progress::Empty) {
+            return Err(LdgrError::StoreUnreadable);
+        }
+        Ok((opened, db_key))
+    }
+
+    /// Finish an open: repair the key check, run migrations. Returns the connection and whether the key check and
+    /// a journal were repaired.
+    fn finish_open(
+        opened: Opened,
+        db_key: &DatabaseKey,
+    ) -> Result<(Connection, bool, bool), LdgrError> {
+        let app = app();
         // L10: a key check that is missing, unreadable or from another key is rewritten now the key has opened
         // the database. L11 (a newer key check) is left alone.
         let key_check_repaired = opened.key_check == KeyCheckState::NeedsRepair
-            && opened.library.repair_key_check(&db_key, &app).is_ok();
+            && opened.library.repair_key_check(db_key, &app).is_ok();
         let journal_repaired = opened.repaired;
         let mut conn = opened.library.into_connection();
         conn.busy_timeout(Duration::from_secs(5))?;
-        match schema::check_progress(&conn)? {
-            Progress::Empty => return Err(LdgrError::StoreUnreadable),
-            Progress::At { step, last } if step < last => schema::initialize(&mut conn)?,
-            Progress::At { .. } => {}
+        if let Progress::At { step, last } = schema::check_progress(&conn)?
+            && step < last
+        {
+            schema::initialize(&mut conn)?;
         }
         Ok((conn, key_check_repaired, journal_repaired))
     }
@@ -850,28 +896,37 @@ impl LdgrVault {
         };
         self.hook("after_kdf");
         self.check_unlock(generation)?;
-        let (conn, key_check_repaired, journal_repaired) =
-            self.open_library(&header, &vault_key, by, allow_repair)?;
-
+        // K5 against the Keychain copy before the database is touched.
+        if let Some(seen) = &keychain {
+            header.check_not_older(seen).map_err(crypt_error)?;
+        }
+        let (opened, db_key) = self.open_store(&header, &vault_key, by, allow_repair)?;
+        // K5 against the database copy before the key check is repaired or a migration runs.
         let current = header_remembered(&header);
-        let stored = read_remembered(&conn)?;
+        let stored = read_remembered(&opened.library)?;
         let effective = higher(stored, keychain)?;
         if let Some(seen) = &effective {
             header.check_not_older(seen).map_err(crypt_error)?;
         }
-        let remembered = if by == UnlockedBy::VaultKey {
+        // A stored vault key proves the database key, not the header's revision (S1): with nothing remembered there
+        // is nothing proven to pin, so ask for the password once. The key itself is fine, so it isn't
+        // `InvalidPassword` (which makes the app forget the key).
+        let seen = match (by, effective) {
+            (UnlockedBy::VaultKey, None) => {
+                return Err(LdgrError::Conflict(
+                    "unlock with your master password once to use device unlock again".into(),
+                ));
+            }
             // Never raised past what a password or code unlock proved; a lower database copy is repaired.
-            let seen = effective.unwrap_or(current);
-            if stored != Some(seen) {
-                write_remembered(&conn, seen)?;
-            }
-            seen
-        } else {
-            if stored != Some(current) {
-                write_remembered(&conn, current)?;
-            }
-            current
+            (UnlockedBy::VaultKey, Some(seen)) => seen,
+            _ => current,
         };
+        // Raise, then check again against what is stored now: a concurrent unlock or change may have raised it since
+        // the check above. All before the key check is repaired, a migration runs or the session is installed.
+        self.hook("before_raise");
+        let remembered = raise_remembered(&opened.library, seen)?;
+        header.check_not_older(&remembered).map_err(crypt_error)?;
+        let (conn, key_check_repaired, journal_repaired) = Self::finish_open(opened, &db_key)?;
 
         self.hook("before_install");
         let must_set_password = by == UnlockedBy::RecoveryCode;
@@ -925,6 +980,11 @@ impl LdgrVault {
         let _lock = CreationLock::acquire(&self.vault_dir)?;
         let current = self.read_header()?;
         new_header.check_builds_on(&current).map_err(crypt_error)?;
+        // The header on disk must not be older than the database copy (K5) before anything is published; header
+        // changes are serialized by the creation lock, so the raise after the rename can't conflict.
+        if let Some(pin) = read_remembered(s.conn)? {
+            current.check_not_older(&pin).map_err(crypt_error)?;
+        }
         s.check()?;
         let pending = self.path(PENDING_HEADER);
         let written = (|| -> Result<(), LdgrError> {
@@ -945,7 +1005,7 @@ impl LdgrVault {
         // The change counts from here: report success.
         fail_after(Step::ChangeRenamed)?;
         let remembered = header_remembered(new_header);
-        let _ = write_remembered(s.conn, remembered);
+        let remembered = raise_remembered(s.conn, remembered).unwrap_or(remembered);
         s.keys.header = remembered;
         Ok(remembered_to_ffi(remembered))
     }

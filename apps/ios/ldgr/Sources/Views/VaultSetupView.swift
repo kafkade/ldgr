@@ -16,10 +16,11 @@ struct VaultSetupView: View {
     @State private var pending: PendingVault?
     @State private var error: String?
 
-    /// Compared as UTF-8 bytes: the key is derived from the bytes typed, so
-    /// two canonically equivalent strings must not count as a match.
+    /// Compared as Swift strings (canonical equivalence): the shared format
+    /// hashes the NFC form, so two canonically equivalent strings are the same
+    /// password.
     private var passwordsMatch: Bool {
-        !password.isEmpty && Array(password.utf8) == Array(confirmPassword.utf8)
+        !password.isEmpty && password == confirmPassword
     }
 
     private var canCreate: Bool {

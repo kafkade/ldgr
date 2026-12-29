@@ -13,8 +13,7 @@ The format is at version 0 until kafkade-core's Phase 4: use only data you can a
 
 - The vault key, the database key derived from it, and the key header (`KHDR`) with a password slot and a
   recovery slot ([Protected: the key header](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#protected-the-key-header)).
-- Password hashing (Argon2id within the format's limits; ldgr uses kafkade-core's default settings) and the
-  password rules (NFC, 12 characters minimum, 1,024 bytes maximum).
+- Password hashing (ldgr uses kafkade-core's default settings) and which passwords are valid at all.
 - The 30-character recovery code and its typo check
   ([the code](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#the-code)).
 - Changing the password or the code, revisions and refusing older headers

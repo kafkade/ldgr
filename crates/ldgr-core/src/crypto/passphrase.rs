@@ -1,35 +1,32 @@
 //! Master-password policy (release-alpha R-01; ADR-013 §4, **provisional**
 //! while ADR-013 is proposed).
 //!
-//! A new master password must have at least [`MIN_CHARS`] characters, counted
-//! after Unicode NFC normalization, and a `zxcvbn` score of at least
-//! [`MIN_SCORE`], with the vault name's words as user inputs (so a password
-//! built from the vault name scores lower). The estimator version is pinned
-//! (`zxcvbn = "=3.1.2"`) so the same password always gets the same verdict.
-//!
-//! This only *checks* the password: the key-derivation input is unchanged
-//! (UTF-8 bytes as typed); hashing the NFC form belongs to the format-v2 key
-//! derivation (ADR-013 §3). Results never contain the password.
+//! Whether a password is valid at all (normalization, length, size) is the
+//! shared format's rule, checked only by `kafkade_crypt::NewPassword::new`
+//! (spec 003, FR-004). ldgr adds one rule the format allows on top: a
+//! `zxcvbn` score of at least [`MIN_SCORE`], with the vault name's words as
+//! user inputs (so a password built from the vault name scores lower). The
+//! estimator version is pinned (`zxcvbn = "=3.1.2"`) so the same password
+//! always gets the same verdict. Results never contain the password.
 
 use unicode_normalization::UnicodeNormalization;
 
-/// Minimum length in characters after NFC (provisional, ADR-013 §4).
+/// The format's minimum length, used only in the message that asks for a
+/// longer password; `NewPassword::new` decides.
 pub const MIN_CHARS: usize = 12;
 /// Minimum `zxcvbn` score, 0–4 (provisional, ADR-013 §4).
 pub const MIN_SCORE: u8 = 3;
-/// Passwords longer than this (in bytes) are refused (ADR-013 §3 bound).
-pub const MAX_BYTES: usize = 1024;
 
 /// The verdict on a candidate master password.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PassphraseCheck {
-    /// Characters after NFC normalization.
+    /// Characters after NFC normalization, for display.
     pub length: usize,
     /// `zxcvbn` score, 0 (weakest) to 4.
     pub score: u8,
-    /// Meets the policy.
+    /// Valid in the shared format and meets ldgr's policy.
     pub acceptable: bool,
-    /// Why it is weak, if `zxcvbn` has a warning.
+    /// Why it is weak or refused, if there is a reason to show.
     pub warning: Option<String>,
     /// How to make it stronger.
     pub suggestions: Vec<String>,
@@ -44,9 +41,20 @@ impl std::fmt::Debug for PassphraseCheck {
     }
 }
 
-/// Check `password` against the policy; `vault_name` lowers the score of
-/// passwords built from it.
+/// The shared format's verdict on a new password, if it refuses it.
+fn format_refusal(password: &str) -> Option<PassphraseError> {
+    match kafkade_crypt::NewPassword::new(password) {
+        Ok(_) => None,
+        Err(kafkade_crypt::CryptError::PasswordTooShort) => Some(PassphraseError::TooShort),
+        Err(_) => Some(PassphraseError::TooLong),
+    }
+}
+
+/// Check `password` against the format and ldgr's policy; `vault_name` lowers
+/// the score of passwords built from it.
 pub fn check_passphrase(password: &str, vault_name: &str) -> PassphraseCheck {
+    // `kafkade-crypt` doesn't expose the normalized text, so the score and the
+    // displayed length use the same NFC form it hashes (reported, S8).
     let normalized: String = password.nfc().collect();
     let length = normalized.chars().count();
     let words: Vec<String> = vault_name
@@ -66,16 +74,18 @@ pub fn check_passphrase(password: &str, vault_name: &str) -> PassphraseCheck {
         .feedback()
         .map(|f| f.suggestions().iter().map(ToString::to_string).collect())
         .unwrap_or_default();
-    if length < MIN_CHARS {
-        suggestions.insert(0, format!("Use at least {MIN_CHARS} characters."));
-    }
-    if password.len() > MAX_BYTES {
-        warning = Some(format!("Use at most {MAX_BYTES} bytes."));
+    let refusal = format_refusal(password);
+    match refusal {
+        Some(PassphraseError::TooShort) => {
+            suggestions.insert(0, format!("Use at least {MIN_CHARS} characters."));
+        }
+        Some(_) => warning = Some("This password is too long.".to_string()),
+        None => {}
     }
     PassphraseCheck {
         length,
         score,
-        acceptable: length >= MIN_CHARS && score >= MIN_SCORE && password.len() <= MAX_BYTES,
+        acceptable: refusal.is_none() && score >= MIN_SCORE,
         warning,
         suggestions,
     }
@@ -84,39 +94,33 @@ pub fn check_passphrase(password: &str, vault_name: &str) -> PassphraseCheck {
 /// Why a new master password was refused. Never contains the password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PassphraseError {
-    /// Long enough but too easy to guess (`zxcvbn` score below [`MIN_SCORE`]).
+    /// Valid in the format but too easy to guess (`zxcvbn` score below [`MIN_SCORE`]).
     #[error("the master password doesn't meet the strength policy")]
     Weak,
-    /// Fewer than [`MIN_CHARS`] characters after NFC.
+    /// Too short for the shared format.
     #[error("the master password is too short")]
     TooShort,
-    /// More than [`MAX_BYTES`] bytes.
+    /// Too long for the shared format.
     #[error("the master password is too long")]
     TooLong,
 }
 
 /// A new master password for the shared vault format (spec 003, research R9):
-/// ldgr's policy first ([`check_passphrase`]), then the format's own rules
-/// (`kafkade_crypt::NewPassword::new`: NFC, at most 1,024 bytes, at least 12
-/// characters). The result is the normalized password, wiped when dropped.
+/// the format's rules (`kafkade_crypt::NewPassword::new`), then ldgr's
+/// strength policy ([`check_passphrase`]). The result is the normalized
+/// password, wiped when dropped.
 pub fn new_password(
     password: &str,
     vault_name: &str,
 ) -> Result<kafkade_crypt::NewPassword, PassphraseError> {
-    let check = check_passphrase(password, vault_name);
-    if !check.acceptable {
-        return Err(if password.len() > MAX_BYTES {
-            PassphraseError::TooLong
-        } else if check.length < MIN_CHARS {
-            PassphraseError::TooShort
-        } else {
-            PassphraseError::Weak
-        });
-    }
-    kafkade_crypt::NewPassword::new(password).map_err(|e| match e {
+    let new = kafkade_crypt::NewPassword::new(password).map_err(|e| match e {
         kafkade_crypt::CryptError::PasswordTooShort => PassphraseError::TooShort,
         _ => PassphraseError::TooLong,
-    })
+    })?;
+    if check_passphrase(password, vault_name).score < MIN_SCORE {
+        return Err(PassphraseError::Weak);
+    }
+    Ok(new)
 }
 
 #[cfg(test)]
@@ -124,7 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_password_checks_policy_then_format() {
+    fn new_password_checks_format_then_policy() {
         let name = "Personal Finances";
         assert_eq!(
             new_password("password1234", name).unwrap_err(),
@@ -151,6 +155,19 @@ mod tests {
         assert!(new_password("correct horse battery staple wobbly", name).is_ok());
         let text = format!("{:?}", new_password(decomposed, name).unwrap());
         assert!(!text.contains("horse"), "{text}");
+    }
+
+    #[test]
+    fn the_byte_limit_is_the_formats_after_nfc() {
+        // Over 1,024 bytes as typed (decomposed), under it after NFC: the format accepts it, so ldgr must too.
+        let pw = format!(
+            "correct horse battery staple wobbly {}",
+            "e\u{301}".repeat(360)
+        );
+        assert!(pw.len() > 1024);
+        assert!(kafkade_crypt::NewPassword::new(&pw).is_ok());
+        assert!(check_passphrase(&pw, "Personal Finances").acceptable);
+        assert!(new_password(&pw, "Personal Finances").is_ok());
     }
 
     #[test]
@@ -190,7 +207,7 @@ mod tests {
         // "é" as e + combining acute is one character after NFC.
         let decomposed = "e\u{301}".repeat(11);
         assert_eq!(check_passphrase(&decomposed, "v").length, 11);
-        assert!(!check_passphrase(&"a".repeat(MAX_BYTES + 1), "v").acceptable);
+        assert!(!check_passphrase(&"a".repeat(1025), "v").acceptable);
     }
 
     #[test]

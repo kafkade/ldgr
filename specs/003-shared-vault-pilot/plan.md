@@ -274,6 +274,39 @@ ldgr compares `display()` strings; **S6** `kafkade_store::create` uses its own t
 when Cargo unifies an OpenSSL SQLCipher into the build. **S3 evidence**: 4 lanes take as long as 1, because
 `kafkade-crypt` builds `argon2` without its `parallel` feature.
 
+### 2026-12-27 — independent review (gpt-6.2-sol, three rounds; for the maintainer's review)
+
+Fixes made (each with a test that fails without it):
+
+1. **Face ID with nothing remembered** pinned the header's own, unproven revision. It now returns `Conflict`
+   ("unlock with your master password once"), keeps the key, and pins nothing.
+2. **The remembered revision only goes up**: `raise_remembered` reads, compares and writes in one immediate
+   transaction; unlock raises it before repairing the key check, migrating or installing, then checks the header
+   against what is stored; a header change checks the database copy under the creation lock before publishing.
+   The Keychain copy is updated in place and never lowered.
+3. **Password validity is kafkade-crypt's**: ldgr no longer enforces the length and byte limits (it measured
+   bytes before NFC, so it could refuse a password the format accepts); it keeps only the `zxcvbn` score. Swift
+   compares confirmations as strings, since the format hashes the NFC form.
+4. **Rollback checks before changes**: the Keychain copy is checked before the database is opened, and the
+   database copy before the key check is repaired or a migration runs.
+5. **`library_id()`** returns the open library's id while unlocked; the header's while locked is only a hint.
+   Swift saves the returned revision only when the two agree.
+6. **A failed `create`** that left files in place removes them with its marker, so the next creation isn't
+   blocked.
+7. **Transient file errors** (`File`, `CantWrite`) are `IoError`, shown inline to retry, not a store problem.
+
+Not changed, with reasons: the open library's diagnostic `storage_cipher_provider` stays (only tests use it, to
+show N-02 on the shipped build; kafkade-store enforces the provider). Two concurrency cases the reviewer still
+listed in round 3 were judged not blocking: a session installed just after a concurrent header change (equivalent
+to unlocking a moment earlier; the vault key never changes in place, and later changes are checked with
+`check_builds_on`), and two processes writing the Keychain copy at once (iPhone runs one process, the Mac app one
+instance, and saves run on the main actor; the database copy is transactional).
+
+New special cases for kafkade-core: **S8** the NFC-normalized password isn't exposed, so ldgr normalizes once more
+only to score it; **S9** `kafkade_store::open` repairs a journal before the app can check its remembered revision;
+**S10** `kafkade_store::create` syncs a read-only handle, which fails on Windows (`create.rs:71`); kafkade-core's
+CI has no Windows leg.
+
 ## Approval
 
 | Date | Gate | Decision |

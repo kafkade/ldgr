@@ -1538,11 +1538,14 @@ impl LdgrVault {
     }
 
     /// The library id (16 bytes, not secret), for naming the Keychain items.
-    /// Read from the key header without a key, so it works while locked: the
-    /// app needs it to find the biometric and remembered-revision items before
-    /// it unlocks. The id never changes for a library.
+    /// While unlocked it is the open library's, bound to the unlock that proved
+    /// it; while locked it is read from the key header without a key, so the
+    /// app can find its Keychain items before unlocking (a lookup hint only).
     pub fn library_id(&self) -> Result<Vec<u8>, LdgrError> {
-        guard(|| self.header_library_id())
+        match self.with_session(true, |s| Ok(s.keys.library_id.as_bytes().to_vec())) {
+            Err(LdgrError::VaultLocked) => guard(|| self.header_library_id()),
+            other => other,
+        }
     }
 
     /// Set a new master password after a recovery-code unlock; then the ledger

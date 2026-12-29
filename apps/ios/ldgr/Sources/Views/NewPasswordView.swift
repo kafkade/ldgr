@@ -29,9 +29,11 @@ struct NewPasswordView: View {
     @State private var error: String?
     @State private var changed = false
 
-    /// Compared as UTF-8 bytes: the key is derived from the bytes typed.
+    /// Compared as Swift strings (canonical equivalence): the shared format
+    /// hashes the NFC form, so two canonically equivalent strings are the same
+    /// password.
     private var passwordsMatch: Bool {
-        !password.isEmpty && Array(password.utf8) == Array(confirmPassword.utf8)
+        !password.isEmpty && password == confirmPassword
     }
 
     private var canSave: Bool {

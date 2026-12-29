@@ -1664,8 +1664,8 @@ dependencies = [
 
 [[package]]
 name = "kafkade-crypt"
-version = "0.2.0"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.0#542b1b29d0783410ba3dd808f506bb66d1477d51"
+version = "0.2.1"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1680,8 +1680,8 @@ dependencies = [
 
 [[package]]
 name = "kafkade-store"
-version = "0.2.0"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.0#542b1b29d0783410ba3dd808f506bb66d1477d51"
+version = "0.2.1"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
 dependencies = [
  "kafkade-crypt",
  "rusqlite",
@@ -3426,7 +3426,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

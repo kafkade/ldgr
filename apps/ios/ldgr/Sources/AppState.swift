@@ -254,9 +254,14 @@ final class AppState {
     func completeUnlock(
         _ unlocked: Unlocked, client: LdgrClient, epoch: UInt64, storeVaultKey: Bool
     ) async -> Bool {
+        // The id of the library that opened (bound to this unlock). The id read
+        // before unlocking was only a hint for finding the Keychain copy; if
+        // the header changed in between, that copy belonged to another library,
+        // so the returned revision isn't saved.
+        let hint = libraryID
         if let id = try? await client.libraryID(), lockEpoch == epoch {
             libraryID = id
-            saveRemembered(unlocked.remembered)
+            if hint == nil || hint == id { saveRemembered(unlocked.remembered) }
             // The key just opened the vault: (re)write the device-only item,
             // e.g. after a biometry change invalidated the old one.
             if storeVaultKey, deviceUnlockEnabled, BiometricManager.canAuthenticateOwner(),

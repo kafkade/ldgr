@@ -545,6 +545,28 @@ final class AppTests: XCTestCase {
                        errSecItemNotFound)
     }
 
+    /// Research R5: the Keychain's remembered revision never goes down, so an
+    /// unlock that finished late can't undo a newer one.
+    func testRememberedRevisionNeverGoesDown() throws {
+        let id = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        defer { try? KeychainManager.deleteItem(account: KeychainManager.keyHeaderAccount(libraryID: id)) }
+        let two = RememberedRevision(revision: 2, commit: Data(repeating: 2, count: 16))
+        let one = RememberedRevision(revision: 1, commit: Data(repeating: 1, count: 16))
+        do {
+            try KeychainManager.storeRemembered(two, libraryID: id)
+        } catch KeychainError.storeFailed(let status) where status == errSecMissingEntitlement {
+            throw XCTSkip("this test host has no Keychain access")
+        }
+        try KeychainManager.storeRemembered(one, libraryID: id)
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: id), two, "not lowered")
+        let three = RememberedRevision(revision: 3, commit: Data(repeating: 3, count: 16))
+        try KeychainManager.storeRemembered(three, libraryID: id)
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: id), three, "raised")
+        let conflict = RememberedRevision(revision: 3, commit: Data(repeating: 9, count: 16))
+        try KeychainManager.storeRemembered(conflict, libraryID: id)
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: id), three, "same revision, other commit: kept")
+    }
+
     /// R-03 / FR-021: a reset deletes every ldgr Keychain item.
     @MainActor
     func testResetDeletesKeychainItems() async throws {

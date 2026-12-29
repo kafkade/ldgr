@@ -159,9 +159,22 @@ enum KeychainManager {
 
     // MARK: - Remembered revision
 
-    /// Save the remembered revision for this library.
+    /// Save the remembered revision for this library. Never lowers it: a copy
+    /// with a higher revision is kept (an unlock that finished late can't undo
+    /// a newer one, research R5). Rust has already refused the same revision
+    /// with another commit.
+    ///
+    /// An existing item is updated in place, never deleted first, so a failed
+    /// write leaves the previous copy; the same revision with another commit is
+    /// left alone (Rust refuses it as a rollback).
     static func storeRemembered(_ remembered: RememberedRevision, libraryID: Data) throws {
-        try? deleteItem(account: keyHeaderAccount(libraryID: libraryID))
+        if let saved = retrieveRemembered(libraryID: libraryID) {
+            guard remembered.revision > saved.revision else { return }
+            let update = [kSecValueData as String: remembered.keychainValue] as CFDictionary
+            let status = SecItemUpdate(baseQuery(account: keyHeaderAccount(libraryID: libraryID)) as CFDictionary, update)
+            guard status == errSecSuccess else { throw KeychainError.storeFailed(status) }
+            return
+        }
         var query = keyHeaderAttributes(libraryID: libraryID)
         query[kSecValueData as String] = remembered.keychainValue
         let status = SecItemAdd(query as CFDictionary, nil)

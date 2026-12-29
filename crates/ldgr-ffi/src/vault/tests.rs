@@ -169,6 +169,14 @@ fn set_db_remembered(vault: &LdgrVault, r: Remembered) {
     write_remembered(conn, r).unwrap();
 }
 
+fn clear_db_remembered(vault: &LdgrVault) {
+    let state = vault.lock_state();
+    let VaultState::Unlocked { conn, .. } = &*state else {
+        panic!("locked")
+    };
+    conn.execute("DELETE FROM key_header_state", []).unwrap();
+}
+
 fn remembered(u: &FfiUnlocked) -> Remembered {
     remembered_from_ffi(&u.remembered).unwrap()
 }
@@ -633,6 +641,72 @@ fn biometric_unlock_opens_and_never_raises_remembered() {
     refused_unchanged(dir.path(), &LdgrError::InvalidInput(String::new()), || {
         by_key(&vault, &[0u8; 16], false)
     });
+}
+
+#[test]
+fn biometric_unlock_with_nothing_remembered_asks_for_the_password_once() {
+    // A stored vault key proves the database key, not the header's revision (S1): with no copy remembered anywhere
+    // there is nothing proven to pin, so the unlock is refused and nothing is pinned.
+    let (_dir, vault) = library();
+    by_key(&vault, &template().key, false).unwrap();
+    clear_db_remembered(&vault);
+    vault.close();
+    let err = vault
+        .unlock_with_vault_key(template().key.clone(), None, false, vault.lock_generation())
+        .unwrap_err();
+    // Not InvalidPassword: the key is fine, and the app must not forget it.
+    assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
+    // The password proves the header, and pins it again.
+    let u = by_password(&vault, PASSWORD).unwrap();
+    assert_eq!(db_remembered(&vault), Some(remembered(&u)));
+}
+
+#[test]
+fn remembered_revision_never_goes_down() {
+    let (_dir, vault) = library();
+    let r1 = remembered(&by_key(&vault, &template().key, false).unwrap());
+    let r2 = Remembered {
+        revision: r1.revision + 1,
+        commit: [7; 16],
+    };
+    let state = vault.lock_state();
+    let VaultState::Unlocked { conn, .. } = &*state else {
+        panic!("locked")
+    };
+    assert_eq!(raise_remembered(conn, r2).unwrap(), r2, "raised");
+    // An older unlock finishing late can't lower it, and gets the higher copy back for the Keychain.
+    assert_eq!(raise_remembered(conn, r1).unwrap(), r2);
+    assert_eq!(read_remembered(conn).unwrap(), Some(r2));
+    // The same revision with another commit is a rollback (K5), and changes nothing.
+    let other = Remembered {
+        revision: r2.revision,
+        commit: [8; 16],
+    };
+    assert!(matches!(
+        raise_remembered(conn, other),
+        Err(LdgrError::RolledBack)
+    ));
+    assert_eq!(read_remembered(conn).unwrap(), Some(r2));
+}
+
+#[test]
+fn a_pin_raised_during_an_unlock_refuses_the_older_header() {
+    // Another handle raises the database copy after this unlock's first check and before its raise: the unlock
+    // must check again and refuse its header (K5), not install it.
+    let (dir, vault) = library();
+    let other = Arc::new(handle(dir.path()));
+    let r = remembered(&by_key(&other, &template().key, false).unwrap());
+    let higher = Remembered {
+        revision: r.revision + 5,
+        commit: [9; 16],
+    };
+    vault.set_hook("before_raise", {
+        let other = Arc::clone(&other);
+        move || set_db_remembered(&other, higher)
+    });
+    let err = by_password(&vault, PASSWORD).unwrap_err();
+    assert!(matches!(err, LdgrError::RolledBack), "{err:?}");
+    assert!(!vault.is_unlocked(), "nothing installed");
 }
 
 #[test]
