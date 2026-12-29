@@ -24,4 +24,9 @@ pub enum StorageError {
     /// Underlying `SQLite` error.
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
+
+    /// The schema runner refused the database or a migration step failed. The
+    /// message names the set and step only, never the database's contents.
+    #[error("schema: {0}")]
+    Migration(#[from] kafkade_store::StoreError),
 }

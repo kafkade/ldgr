@@ -82,6 +82,15 @@ fn migrate_plaintext_to_encrypted(db_path: &Path, session_key: &[u8; 32]) -> Res
         .context("failed to attach encrypted target for migration")?;
     src.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))
         .context("failed to export data into encrypted database")?;
+    // `sqlcipher_export` copies the schema and rows but not the header values the
+    // schema runner keeps its progress in (`application_id`, `user_version`).
+    for pragma in ["application_id", "user_version"] {
+        let value: i64 = src
+            .query_row(&format!("PRAGMA main.{pragma}"), [], |r| r.get(0))
+            .with_context(|| format!("failed to read {pragma}"))?;
+        src.execute_batch(&format!("PRAGMA encrypted.{pragma} = {value};"))
+            .with_context(|| format!("failed to copy {pragma}"))?;
+    }
     src.execute_batch("DETACH DATABASE encrypted;")
         .context("failed to detach encrypted database")?;
     drop(src);
@@ -193,8 +202,8 @@ mod tests {
     /// Create a plaintext `SQLite` database at `path` with the real schema plus a
     /// small custom table carrying known row counts.
     fn seed_plaintext_db(path: &Path) {
-        let conn = Connection::open(path).unwrap();
-        ldgr_core::storage::schema::initialize(&conn).unwrap();
+        let mut conn = Connection::open(path).unwrap();
+        ldgr_core::storage::schema::initialize(&mut conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE t_probe (id INTEGER); INSERT INTO t_probe VALUES (1),(2),(3);",
         )
@@ -211,8 +220,8 @@ mod tests {
 
             // A fresh encrypted database must NOT be detected as plaintext.
             let enc = dir.path().join("enc.db");
-            let conn = db::open_encrypted(&enc, &KEY).unwrap();
-            ldgr_core::storage::schema::initialize(&conn).unwrap();
+            let mut conn = db::open_encrypted(&enc, &KEY).unwrap();
+            ldgr_core::storage::schema::initialize(&mut conn).unwrap();
             drop(conn);
             assert!(!is_plaintext_sqlite(&enc).unwrap());
 

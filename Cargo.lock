@@ -145,6 +145,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -394,6 +395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -521,8 +523,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
+ "cipher",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
+]
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
+dependencies = [
+ "aead",
+ "chacha20",
+ "cipher",
+ "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -917,6 +934,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -1645,6 +1663,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kafkade-crypt"
+version = "0.2.1"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac",
+ "sha2 0.11.3",
+ "subtle",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "kafkade-store"
+version = "0.2.1"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.2.1#317929b49f20ecce2b356dcdd3b5dcc74264e8b5"
+dependencies = [
+ "kafkade-crypt",
+ "rusqlite",
+ "zeroize",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1722,6 +1766,8 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
  "hkdf",
+ "kafkade-crypt",
+ "kafkade-store",
  "num-bigint",
  "proptest",
  "rand 0.10.5",
@@ -1745,11 +1791,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures",
+ "kafkade-crypt",
+ "kafkade-store",
  "ldgr-core",
  "rand 0.10.5",
  "rusqlite",
  "rust_decimal",
- "same-file",
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.27",
@@ -2347,6 +2394,16 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "poly1305"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
+dependencies = [
+ "cpufeatures 0.3.1",
+ "universal-hash",
+]
 
 [[package]]
 name = "polyval"
@@ -3369,7 +3426,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -664,8 +664,8 @@ mod tests {
     use std::str::FromStr;
 
     fn vault() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        schema::initialize(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        schema::initialize(&mut conn).unwrap();
         conn
     }
 

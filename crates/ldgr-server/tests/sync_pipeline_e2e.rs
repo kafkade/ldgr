@@ -74,8 +74,8 @@ use rusqlite::Connection;
 
 /// A fresh, schema-initialized in-memory vault (one device's canonical store).
 fn fresh_vault() -> Connection {
-    let conn = Connection::open_in_memory().expect("open in-memory vault");
-    schema::initialize(&conn).expect("initialize schema");
+    let mut conn = Connection::open_in_memory().expect("open in-memory vault");
+    schema::initialize(&mut conn).expect("initialize schema");
     conn
 }
 

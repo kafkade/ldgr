@@ -816,6 +816,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "server-sync")]
     #[test]
     #[allow(clippy::too_many_lines)]
     fn profiles_and_rules_round_trip_match_and_sync_to_another_device() {
@@ -823,13 +824,13 @@ mod tests {
         let (vault_a, checking) = vault(dir_a.path());
         let dir_b = tempfile::tempdir().unwrap();
         std::fs::copy(
-            dir_a.path().join("vault.ldgr"),
-            dir_b.path().join("vault.ldgr"),
+            dir_a.path().join("library.khdr"),
+            dir_b.path().join("library.khdr"),
         )
         .unwrap();
         let vault_b = LdgrVault::new(dir_b.path().to_string_lossy().into()).unwrap();
         vault_b
-            .open_as_second_device_now(vault_a.export_session_key().unwrap())
+            .open_as_second_device_now(vault_a.export_vault_key().unwrap())
             .unwrap();
         let catch_up = vault_a.export_pending_batch().unwrap().unwrap();
         vault_b.ingest_batch(catch_up.ciphertext).unwrap();

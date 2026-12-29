@@ -1,5 +1,6 @@
 import XCTest
 import LdgrSwift
+import Security
 @testable import ldgr
 
 final class AppTests: XCTestCase {
@@ -45,6 +46,8 @@ final class AppTests: XCTestCase {
         defer { reopened.close() }
         await relaunched.refreshStoreState(client: reopened)
         XCTAssertEqual(relaunched.status, .locked)
+        // Read from the key header while locked, to name the Keychain items.
+        XCTAssertEqual(relaunched.libraryID?.count, 16)
         await client.closeAndWait()
         try await reopened.unlock(password: Self.password)
         relaunched.transitionToUnlocked()
@@ -70,7 +73,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(provider, "commoncrypto")
         await client.closeAndWait()
 
-        let bytes = try Data(contentsOf: directory.appendingPathComponent("vault.db"))
+        let bytes = try Data(contentsOf: directory.appendingPathComponent("library.db"))
         XCTAssertGreaterThan(bytes.count, 16)
         XCTAssertNotEqual(bytes.prefix(16), Data("SQLite format 3\0".utf8))
         XCTAssertNil(bytes.range(of: Data("Assets:AppCiphertextMarker".utf8)))
@@ -387,10 +390,23 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(state.status, .noVault)
         state.apply(.vault)
         XCTAssertEqual(state.status, .locked)
-        for problem in [StoreState.legacyPlaintext, .missingStore, .orphanStore, .unsupported] {
-            state.apply(problem)
-            XCTAssertEqual(state.status, .unusable(problem))
-        }
+        state.apply(.missingStore)
+        XCTAssertEqual(state.status, .unusable(.missingStore))
+        state.apply(.orphanStore)
+        XCTAssertEqual(state.status, .unusable(.orphanStore))
+        state.apply(.unsupported, reason: .earlierBuild)
+        XCTAssertEqual(state.status, .unusable(.earlierBuild))
+        state.apply(.unsupported, reason: .tooNew)
+        XCTAssertEqual(state.status, .unusable(.tooNew))
+        // Updating or reinstalling ldgr opens these: no reset.
+        XCTAssertFalse(StoreProblem.tooNew.allowsReset)
+        XCTAssertFalse(StoreProblem.unsafe.allowsReset)
+        XCTAssertTrue(StoreProblem.earlierBuild.allowsReset)
+        XCTAssertTrue(StoreProblem.damaged.allowsReset)
+        // Unlock failures that are store problems route there.
+        XCTAssertNil(state.unlockMessage(for: .storeMismatch))
+        XCTAssertEqual(state.status, .unusable(.mismatch))
+        XCTAssertEqual(state.unlockMessage(for: .invalidPassword), "That password doesn't open this vault.")
     }
 
     /// R-02: lock after inactivity and on return per setting, on a monotonic
@@ -424,7 +440,7 @@ final class AppTests: XCTestCase {
         state.inactivityLimit = .fiveMinutes
     }
 
-    /// Leaving the app during setup always ends it (a recovery key on screen
+    /// Leaving the app during setup always ends it (a recovery code on screen
     /// and a vault being created never outlive the app leaving the foreground).
     func testLeavingDuringSetupCancelsIt() {
         let state = AppState(vaultDirectory: FileManager.default.temporaryDirectory)
@@ -482,20 +498,124 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(LegacyCleanup.clean(containerURL: container, defaults: defaults), .cleaned(removedKeys: 0))
     }
 
-    /// ADR-013 §5 (provisional): current biometrics or the device passcode.
-    func testDeviceKeyAccessControl() {
-        XCTAssertEqual(
-            KeychainManager.sessionKeyAccessControlFlags,
-            [.biometryCurrentSet, .or, .devicePasscode]
-        )
+    // MARK: - Keychain items (spec 003, research R11)
+
+    /// The two items per library: named by the library id, device-only, the
+    /// vault key behind current biometrics or the passcode (ADR-013 §5,
+    /// provisional), the remembered revision readable after first unlock.
+    func testKeychainItemNamesAndAccess() throws {
+        let id = Data((0..<16).map { UInt8($0) })
+        XCTAssertEqual(KeychainManager.vaultKeyAccount(libraryID: id), "vault-key.000102030405060708090a0b0c0d0e0f")
+        XCTAssertEqual(KeychainManager.keyHeaderAccount(libraryID: id), "key-header.000102030405060708090a0b0c0d0e0f")
+
+        XCTAssertEqual(KeychainManager.vaultKeyAccessControlFlags, [.biometryCurrentSet, .or, .devicePasscode])
+        XCTAssertEqual(KeychainManager.vaultKeyAccessibility as String,
+                       kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        let vaultKey = try KeychainManager.vaultKeyAttributes(libraryID: id)
+        XCTAssertEqual(vaultKey[kSecAttrAccount as String] as? String, KeychainManager.vaultKeyAccount(libraryID: id))
+        XCTAssertNotNil(vaultKey[kSecAttrAccessControl as String])
+        XCTAssertNil(vaultKey[kSecAttrSynchronizable as String], "never synced")
+
+        let header = KeychainManager.keyHeaderAttributes(libraryID: id)
+        XCTAssertEqual(header[kSecAttrAccount as String] as? String, KeychainManager.keyHeaderAccount(libraryID: id))
+        XCTAssertEqual(header[kSecAttrAccessible as String] as? String,
+                       kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        XCTAssertNil(header[kSecAttrAccessControl as String], "no access control")
+        XCTAssertNil(header[kSecAttrSynchronizable as String], "never synced")
+        #if os(macOS)
+        XCTAssertEqual(header[kSecUseDataProtectionKeychain as String] as? Bool, true)
+        #endif
+    }
+
+    /// The earlier build's biometric item holds a key of the old vault format:
+    /// cleanup deletes it (and the older one) at every launch.
+    func testLegacyCleanupRemovesOldKeyItem() throws {
+        var deleted: [String] = []
+        LegacyCleanup.removeLegacyKeychainItems { deleted.append($0) }
+        XCTAssertEqual(deleted, ["vault-device-key-v1", "vault-session-key"])
+
+        // Against the real Keychain, where the test host can reach it.
+        var item = Self.itemQuery(account: "vault-device-key-v1")
+        item[kSecValueData as String] = Data(repeating: 1, count: 32)
+        let added = SecItemAdd(item as CFDictionary, nil)
+        try XCTSkipIf(added == errSecMissingEntitlement, "this test host has no Keychain access")
+        XCTAssertEqual(added, errSecSuccess)
+        LegacyCleanup.removeLegacyKeychainItems()
+        XCTAssertEqual(SecItemCopyMatching(Self.itemQuery(account: "vault-device-key-v1") as CFDictionary, nil),
+                       errSecItemNotFound)
+    }
+
+    /// Research R5: the Keychain's remembered revision never goes down, so an
+    /// unlock that finished late can't undo a newer one.
+    func testRememberedRevisionNeverGoesDown() throws {
+        let id = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        defer { try? KeychainManager.deleteItem(account: KeychainManager.keyHeaderAccount(libraryID: id)) }
+        let two = RememberedRevision(revision: 2, commit: Data(repeating: 2, count: 16))
+        let one = RememberedRevision(revision: 1, commit: Data(repeating: 1, count: 16))
+        do {
+            try KeychainManager.storeRemembered(two, libraryID: id)
+        } catch KeychainError.storeFailed(let status) where status == errSecMissingEntitlement {
+            throw XCTSkip("this test host has no Keychain access")
+        }
+        try KeychainManager.storeRemembered(one, libraryID: id)
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: id), two, "not lowered")
+        let three = RememberedRevision(revision: 3, commit: Data(repeating: 3, count: 16))
+        try KeychainManager.storeRemembered(three, libraryID: id)
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: id), three, "raised")
+        let conflict = RememberedRevision(revision: 3, commit: Data(repeating: 9, count: 16))
+        try KeychainManager.storeRemembered(conflict, libraryID: id)
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: id), three, "same revision, other commit: kept")
+    }
+
+    /// R-03 / FR-021: a reset deletes every ldgr Keychain item.
+    @MainActor
+    func testResetDeletesKeychainItems() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = AppState(vaultDirectory: directory)
+        let client = try LdgrClient(path: state.vaultPath)
+        defer { client.close() }
+        let pending = try await client.beginVaultCreation(password: Self.password, name: "Ledger")
+        let unlocked = try await client.confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
+        let libraryID = try await client.libraryID()
+        do {
+            try KeychainManager.storeRemembered(unlocked.remembered, libraryID: libraryID)
+        } catch KeychainError.storeFailed(let status) where status == errSecMissingEntitlement {
+            throw XCTSkip("this test host has no Keychain access")
+        }
+        XCTAssertEqual(KeychainManager.retrieveRemembered(libraryID: libraryID), unlocked.remembered)
+        var stale = Self.itemQuery(account: "vault-device-key-v1")
+        stale[kSecValueData as String] = Data(repeating: 1, count: 32)
+        XCTAssertEqual(SecItemAdd(stale as CFDictionary, nil), errSecSuccess)
+
+        await client.closeAndWait()
+        let after = try await client.resetVault()
+        XCTAssertEqual(after, .empty)
+        try state.didReset()
+        XCTAssertNil(state.libraryID)
+        XCTAssertNil(KeychainManager.retrieveRemembered(libraryID: libraryID))
+        XCTAssertEqual(SecItemCopyMatching(Self.itemQuery(account: "vault-device-key-v1") as CFDictionary, nil),
+                       errSecItemNotFound)
+    }
+
+    private static func itemQuery(account: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.kafkade.ldgr",
+            kSecAttrAccount as String: account,
+        ]
+        #if os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
     }
 }
 
 extension LdgrClient {
-    /// Test helper: both creation steps, confirming with the shown key.
+    /// Test helper: both creation steps, confirming with the shown code.
     func createVault(password: String, name: String) async throws(LdgrClientError) -> String {
         let pending = try await beginVaultCreation(password: password, name: name)
-        try await confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
-        return pending.recoveryKey
+        try await confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
+        return pending.recoveryCode
     }
 }

@@ -24,15 +24,36 @@ namespace ldgr {
 enum FfiStoreState {
     "Empty",
     "Vault",
-    "LegacyPlaintext",
     "MissingStore",
     "OrphanStore",
     "Unsupported",
 };
 
+enum FfiUnsupportedReason {
+    "EarlierBuild",
+    "TooNew",
+};
+
 dictionary FfiPendingVault {
     u64 attempt;
-    string recovery_key;
+    string recovery_code;
+};
+
+dictionary FfiPendingCode {
+    u64 attempt;
+    string recovery_code;
+};
+
+dictionary FfiRemembered {
+    u32 revision;
+    bytes commit;
+};
+
+dictionary FfiUnlocked {
+    FfiRemembered remembered;
+    boolean must_set_password;
+    boolean key_check_repaired;
+    boolean journal_repaired;
 };
 
 dictionary FfiPassphraseCheck {
@@ -57,6 +78,16 @@ enum LdgrError {
     "Internal",
     "StoreUnreadable",
     "StoreTooNew",
+    "RecoveryCodeTypo",
+    "RecoveryCodeCheck",
+    "RecoveryCodeNewerApp",
+    "RecoveryCodeDoesntOpen",
+    "RolledBack",
+    "StoreDamaged",
+    "StoreMismatch",
+    "StoreNeedsRepair",
+    "StoreBusy",
+    "StoreUnsafe",
 };
 
 dictionary FfiAccount {
@@ -71,13 +102,6 @@ dictionary FfiOpeningBalance {
     string account_id;
     string amount;
     string? commodity;
-};
-
-dictionary FfiKdfParams {
-    sequence<u8> salt;
-    u32 memory_cost_kib;
-    u32 iterations;
-    u32 parallelism;
 };
 
 dictionary FfiNewPosting {
@@ -348,19 +372,6 @@ dictionary FfiSyncStatus {
     string device_id;
 };
 
-dictionary FfiExportedBatch {
-    string batch_id;
-    string device_id;
-    sequence<u8> ciphertext;
-    sequence<string> event_ids;
-};
-
-dictionary FfiIngestOutcome {
-    u32 applied;
-    u32 conflicts;
-    u32 skipped;
-};
-
 dictionary FfiImportSummary {
     u32 accounts_created;
     u32 transactions_imported;
@@ -535,18 +546,46 @@ interface LdgrVault {
     FfiPendingVault begin_vault_creation(string password, string name, u64 generation);
 
     [Throws=LdgrError]
-    void confirm_vault_creation(u64 attempt, string recovery_key, u64 generation);
+    FfiUnlocked confirm_vault_creation(u64 attempt, string recovery_code, u64 generation);
 
     void cancel_vault_creation();
 
     [Throws=LdgrError]
     FfiStoreState store_state();
 
+    FfiUnsupportedReason? unsupported_reason();
+
     [Throws=LdgrError]
     FfiStoreState reset_vault();
 
     [Throws=LdgrError]
-    void open(string password, u64 generation);
+    FfiUnlocked unlock_with_password(string password, FfiRemembered? remembered, boolean allow_repair, u64 generation);
+
+    [Throws=LdgrError]
+    FfiUnlocked unlock_with_recovery_code(string code, FfiRemembered? remembered, boolean allow_repair, u64 generation);
+
+    [Throws=LdgrError]
+    FfiUnlocked unlock_with_vault_key(bytes key, FfiRemembered? remembered, boolean allow_repair, u64 generation);
+
+    [Throws=LdgrError]
+    bytes export_vault_key();
+
+    [Throws=LdgrError]
+    bytes library_id();
+
+    [Throws=LdgrError]
+    FfiRemembered set_password_after_recovery(string new_password);
+
+    [Throws=LdgrError]
+    FfiRemembered change_password(string current, string new_password);
+
+    [Throws=LdgrError]
+    FfiPendingCode begin_new_recovery_code(string current_password, u64 generation);
+
+    [Throws=LdgrError]
+    FfiRemembered confirm_new_recovery_code(u64 attempt, string recovery_code, u64 generation);
+
+    void cancel_new_recovery_code();
 
     u64 lock_generation();
 
@@ -557,24 +596,6 @@ interface LdgrVault {
     void finish_lock(u64 ticket);
 
     void close();
-
-    [Throws=LdgrError]
-    sequence<u8> export_session_key();
-
-    [Throws=LdgrError]
-    FfiKdfParams kdf_params();
-
-    [Throws=LdgrError]
-    void open_with_session_key(sequence<u8> key, u64 generation);
-
-    [Throws=LdgrError]
-    boolean needs_migration();
-
-    [Throws=LdgrError]
-    void migrate(string password, u64 generation);
-
-    [Throws=LdgrError]
-    void migrate_with_session_key(sequence<u8> key, u64 generation);
 
     boolean is_unlocked();
 
@@ -725,10 +746,4 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     void store_conflicts(sequence<FfiSyncConflict> conflicts);
-
-    [Throws=LdgrError]
-    FfiExportedBatch? export_pending_batch();
-
-    [Throws=LdgrError]
-    FfiIngestOutcome ingest_batch(sequence<u8> ciphertext);
 };

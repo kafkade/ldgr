@@ -29,6 +29,12 @@ repository = "https://github.com/kafkade/ldgr"
 keywords = ["personal-finance", "accounting", "encryption", "hledger", "bookkeeping"]
 
 [workspace.dependencies]
+# Shared kafkade vault format (ADR-016, spec 003): keys and key header, and safe
+# opening of the SQLCipher library with its migration runner. Taken from the
+# release tag, never a path (kafkade-core conventions).
+kafkade-crypt = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.2.1", version = "0.2.1" }
+kafkade-store = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.2.1", version = "0.2.1" }
+
 # Crypto (RustCrypto)
 aes-gcm = "0.11"
 argon2 = "0.6"
@@ -114,6 +120,14 @@ unsafe_code = "forbid"
 # shipped release binary already compiles everything at -O3, so it is unaffected.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
+
+# Argon2id is slow without optimization, and kafkade-crypt runs it at the
+# format's real settings (128 MiB) in tests too; as kafkade-core does.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

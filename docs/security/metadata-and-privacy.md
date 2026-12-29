@@ -217,6 +217,12 @@ The ledger store's encryption does not cover every local record:
   backup once the encrypted store opens with its key (or on explicit reset), and
   remove the widget summaries earlier builds left in the `group.com.kafkade.ldgr`
   App Group (#363). Older OS backups aren't affected.
+- The *app*'s vault ([ldgr's vault](./shared-vault.md)) leaves readable without a key: the key header's
+  format version, app id, library id, revision, commit, creation time and Argon2id settings
+  (`library.khdr`), the key check's salt (`library.db.kchk`), the file sizes and modification times, and
+  ldgr's lock files. In the device-only Keychain it keeps the vault key (biometric item) and the
+  highest header revision and commit it has seen. Nothing about the vault leaves the device until sync
+  lands.
 - CLI session metadata exposes the vault path and timestamps. The session key is
   cached in the OS keystore; Apple biometric/user-presence unlock caches the vault
   session key in the device-only Keychain, not the MEK.

@@ -2,8 +2,8 @@ import SwiftUI
 import LdgrSwift
 
 /// Vault creation (R-01): name and master password (strength checked in
-/// Rust), then the recovery key — shown once, written down, and confirmed by
-/// re-entry before anything is saved.
+/// Rust), then the recovery code — shown once, written down, and confirmed by
+/// typing it back before anything is saved.
 struct VaultSetupView: View {
     @Bindable var appState: AppState
     let client: LdgrClient
@@ -16,10 +16,11 @@ struct VaultSetupView: View {
     @State private var pending: PendingVault?
     @State private var error: String?
 
-    /// Compared as UTF-8 bytes: the key is derived from the bytes typed, so
-    /// two canonically equivalent strings must not count as a match.
+    /// Compared as Swift strings (canonical equivalence): the shared format
+    /// hashes the NFC form, so two canonically equivalent strings are the same
+    /// password.
     private var passwordsMatch: Bool {
-        !password.isEmpty && Array(password.utf8) == Array(confirmPassword.utf8)
+        !password.isEmpty && password == confirmPassword
     }
 
     private var canCreate: Bool {
@@ -40,7 +41,7 @@ struct VaultSetupView: View {
                             .accessibilityHidden(true)
                         Text("Create Your Vault")
                             .font(.title2.weight(.bold))
-                        Text("Your ledger is encrypted on this device. Only your master password or recovery key can open it — nobody can reset them for you.")
+                        Text("Your ledger is encrypted on this device. Only your master password or recovery code can open it — nobody can reset them for you.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -122,8 +123,8 @@ struct VaultSetupView: View {
                 }
             }
             .sheet(item: $pending) { pending in
-                RecoveryKeyView(
-                    recoveryKey: pending.recoveryKey,
+                RecoveryCodeView(
+                    recoveryCode: pending.recoveryCode,
                     onConfirm: { entry in await confirm(pending, entry: entry) },
                     onCancel: { cancel() }
                 )
@@ -138,10 +139,15 @@ struct VaultSetupView: View {
         defer { isCreating = false }
         error = nil
         do {
-            let started = try await client.beginVaultCreation(
-                password: password, name: vaultName.trimmingCharacters(in: .whitespaces)
-            )
-            // The app left the foreground meanwhile: never show this key.
+            let name = vaultName.trimmingCharacters(in: .whitespaces)
+            #if DEBUG
+            let started = try await UITestHooks.timed(.beginCreation) {
+                try await client.beginVaultCreation(password: password, name: name)
+            }
+            #else
+            let started = try await client.beginVaultCreation(password: password, name: name)
+            #endif
+            // The app left the foreground meanwhile: never show this code.
             guard appState.lockEpoch == epoch else {
                 client.cancelVaultCreation()
                 return
@@ -159,29 +165,30 @@ struct VaultSetupView: View {
     /// Returns an error message to show, or `nil` once the vault exists.
     private func confirm(_ pending: PendingVault, entry: String) async -> String? {
         let epoch = appState.lockEpoch
+        let unlocked: Unlocked
         do {
-            try await client.confirmVaultCreation(pending, recoveryKey: entry)
-        } catch LdgrClientError.invalidInput {
-            return "That doesn't match the recovery key. Check each group and try again."
-        } catch LdgrClientError.cancelled, LdgrClientError.vaultLocked {
-            self.pending = nil
-            error = "Setup was interrupted, so nothing was saved. Start again."
-            return nil
+            #if DEBUG
+            unlocked = try await UITestHooks.timed(.confirmCreation) { () async throws(LdgrClientError) in
+                try await client.confirmVaultCreation(pending, recoveryCode: entry)
+            }
+            #else
+            unlocked = try await client.confirmVaultCreation(pending, recoveryCode: entry)
+            #endif
         } catch {
-            return error.localizedDescription
+            switch error {
+            case .cancelled, .vaultLocked:
+                self.pending = nil
+                self.error = "Setup was interrupted, so nothing was saved. Start again."
+                return nil
+            default:
+                return recoveryCodeMessage(error)
+            }
         }
         self.pending = nil
-        // The vault exists. Set up device unlock now that its key has opened
-        // it, unless a lock happened meanwhile.
-        if appState.deviceUnlockEnabled, BiometricManager.canAuthenticateOwner(),
-           let key = try? await client.exportSessionKey(),
-           appState.lockEpoch == epoch, appState.deviceUnlockEnabled {
-            try? KeychainManager.storeSessionKey(key)
-        }
-        if appState.lockEpoch == epoch, client.isUnlocked {
-            appState.transitionToUnlocked()
-        } else {
-            // A lock arrived after it was written: it's complete, but locked.
+        // The vault exists. Save its remembered revision and set up device
+        // unlock now that its key has opened it, unless a lock happened
+        // meanwhile; then it's complete, but locked.
+        if await !appState.completeUnlock(unlocked, client: client, epoch: epoch, storeVaultKey: true) {
             appState.apply(.vault)
         }
         return nil
@@ -198,7 +205,7 @@ extension PendingVault: Identifiable {
 }
 
 /// Password strength from Rust's zxcvbn check, in words as well as a bar.
-private struct StrengthView: View {
+struct StrengthView: View {
     let check: PassphraseCheck
 
     private var label: String {

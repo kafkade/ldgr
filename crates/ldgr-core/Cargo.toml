@@ -13,7 +13,7 @@ readme = "../../README.md"
 [features]
 default = ["core"]
 core = []
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "dep:kafkade-store"]
 sync = ["dep:num-bigint"]
 import-export = []
 market = []
@@ -26,10 +26,14 @@ goals = []
 test-vectors = []
 # Passphrase strength policy (ADR-013 §4). Off by default so the dormant WASM
 # build doesn't carry the zxcvbn dictionaries; ldgr-ffi enables it.
-passphrase = ["dep:zxcvbn", "dep:unicode-normalization"]
+passphrase = ["dep:zxcvbn", "dep:unicode-normalization", "dep:kafkade-crypt"]
 full = ["core", "sqlite", "sync", "import-export", "market", "loans", "budget", "goals"]
 
 [dependencies]
+# The shared vault format's keys (password rules for new passwords) and the
+# migration runner (ADR-016, spec 003).
+kafkade-crypt = { workspace = true, optional = true }
+kafkade-store = { workspace = true, optional = true }
 zxcvbn = { workspace = true, optional = true }
 unicode-normalization = { workspace = true, optional = true }
 # Crypto

@@ -18,8 +18,10 @@
 > **Shared vault format (2026-12-26):** ldgr adopts kafkade-core's shared
 > [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy
 > ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). Its
-> [limits of the protection](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#limits-of-the-protection) then apply,
-> and this document is rewritten against it as ldgr adopts it. Until then it describes the current code.
+> [limits of the protection](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#limits-of-the-protection) apply.
+> Since spec 003 the iPhone and Mac app keeps its vault in that format ([ldgr's vault](./shared-vault.md)); the
+> rows and notes marked *app* below say so. The rest of this document still describes vault v1, which only the
+> dormant CLI, server and WASM code use, until #384 rewrites it for the Apple trust boundaries.
 
 ldgr is a **zero-knowledge, local-first** personal finance app. Financial data is
 client-encrypted in the vault container and canonical sync batches; native working
@@ -165,7 +167,7 @@ encrypted working store, provided keys and plaintext copies are unavailable:
 | Platform | Working-store persistence | Boundary |
 |----------|---------------------------|----------|
 | CLI | `vault.db` is SQLCipher-encrypted with an HKDF subkey of VK | Session key cached in the OS keystore; `session.json` holds plaintext vault path and timestamps, not the key |
-| iOS/iPadOS/macOS | Shared FFI opens `vault.db` with the same SQLCipher key derivation | Biometric/user-presence unlock can cache the vault session key in the device-only Keychain; sync configuration and widget/intent caches are separate |
+| iOS/iPadOS/macOS (*app*) | `library.db` is SQLCipher 4 keyed with the shared format's database key, created and opened only through `kafkade-store`'s safe opening; `library.khdr` holds the vault key wrapped for the password (Argon2id) and the recovery code | Biometric/user-presence unlock keeps the vault key in a device-only Keychain item; the header's settings, revision, commit and library id are readable without a key ([ldgr's vault](./shared-vault.md)) |
 | Web | sql.js runs in memory; database exports are encrypted as a vault item before the sealed container is saved to IndexedDB | The vault name used as the IndexedDB key is plaintext; admin session storage is separate from the sealed ledger |
 | watchOS | No vault database | Derived financial summaries are cached as JSON in shared `UserDefaults`, outside vault encryption |
 
@@ -347,10 +349,11 @@ minimum floor (≥ 8 KiB memory, ≥ 1 iteration, ≥ 1 lane) to reject obviousl
 - **Authentication failures are uniform.** Wrap/unwrap and seal/open paths return a generic
   `CryptoError` on any GCM tag mismatch and never include key material in the message, so an
   attacker learns only "decryption failed," not *why*.
-- **Session-key caching caveat.** To support biometric unlock, an unlocked session key can
-  be exported and later restored (`export_session_key` / `restore_vault_from_session`).
-  When used, protection depends on the OS keystore/Keychain and its access controls.
-  The cached material is the vault session key, not the password-derived MEK.
+- **Session-key caching caveat.** To support biometric unlock, an unlocked key can be exported and later
+  restored. When used, protection depends on the OS keystore/Keychain and its access controls. In the CLI
+  (dormant) it is the vault session key, not the password-derived MEK. In the *app* it is the shared format's
+  vault key; that path can't check the key header with it (kafkade-core's header check needs the password or
+  the code), so it proves the key by opening the database and never raises the remembered header revision.
 - **Padding is coarse, not perfect.** Size-bucket padding hides exact lengths but not bucket
   boundaries, envelope/blob counts, or timing (restated from §3/§6 because it is a genuine residual
   channel).

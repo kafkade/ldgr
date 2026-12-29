@@ -1269,8 +1269,8 @@ mod tests {
     /// would: an unlocked working store plus a `sync-config.json` naming it.
     fn configured_vault(vault_id: &str) -> (tempfile::TempDir, rusqlite::Connection) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = rusqlite::Connection::open_in_memory().expect("in-memory SQLite");
-        ldgr_core::storage::schema::initialize(&conn).expect("schema");
+        let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory SQLite");
+        ldgr_core::storage::schema::initialize(&mut conn).expect("schema");
 
         let config = TransportConfig::Server {
             base_url: "https://sync.example.com".into(),
@@ -1411,8 +1411,8 @@ mod tests {
 
         // Device B: unlocked store, no sync config, no stored identifier.
         let dir = tempfile::tempdir().unwrap();
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        ldgr_core::storage::schema::initialize(&conn).unwrap();
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        ldgr_core::storage::schema::initialize(&mut conn).unwrap();
 
         let adopted = claim_server_vault(&client, &conn, dir.path())
             .await

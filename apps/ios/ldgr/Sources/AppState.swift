@@ -2,6 +2,28 @@ import Foundation
 import SwiftUI
 import LdgrSwift
 
+/// What the store-problem screen explains (R-03, spec 003 `contracts/vault-ui.md`).
+enum StoreProblem: Equatable, Sendable {
+    /// Vault v1 files from an earlier test build.
+    case earlierBuild
+    /// Made by a newer ldgr: update, never reset.
+    case tooNew
+    /// The database is probably damaged.
+    case damaged
+    /// The database doesn't belong to the key file.
+    case mismatch
+    /// The key file without its data, or data that can't be read.
+    case missingStore
+    /// Data without a key file.
+    case orphanStore
+    /// This build can't open encrypted data safely: reinstall, never reset.
+    case unsafe
+
+    /// Whether resetting is offered: not when updating or reinstalling ldgr
+    /// would open the vault.
+    var allowsReset: Bool { self != .tooNew && self != .unsafe }
+}
+
 /// Central application state machine for the vault lifecycle (R-01…R-03).
 ///
 /// Drives which screen shows, owns the lock (one place that closes the store,
@@ -21,11 +43,14 @@ final class AppState {
         case locked
         /// Unlocking (password or device authentication in progress).
         case unlocking
+        /// Opened with the recovery code: only the new-password screen shows
+        /// until a new master password is saved (FR-012).
+        case recovered
         /// Open and ready.
         case unlocked
-        /// Something the app won't open: legacy, damaged or unsupported. Left
-        /// untouched until the user explicitly resets it.
-        case unusable(StoreState)
+        /// Something the app won't open: an earlier build's vault, damaged or
+        /// unsupported. Left untouched until the user explicitly resets it.
+        case unusable(StoreProblem)
     }
 
     private(set) var status: VaultStatus = .checking
@@ -42,10 +67,16 @@ final class AppState {
         BiometricManager.availableType()
     }
 
+    /// The library id, which names its Keychain items: read from the key
+    /// header (no key needed) when the store is checked and before every
+    /// unlock.
+    private(set) var libraryID: Data?
+
     /// Whether device unlock is offered: the user hasn't turned it off and the
-    /// device-only Keychain item exists.
+    /// library's device-only vault key item exists.
     var isBiometricEnabled: Bool {
-        deviceUnlockEnabled && KeychainManager.hasSessionKey()
+        guard deviceUnlockEnabled, let libraryID else { return false }
+        return KeychainManager.hasVaultKey(libraryID: libraryID)
     }
 
     /// Last error message for display.
@@ -158,12 +189,20 @@ final class AppState {
 
     /// Route from what's on disk. Only `.vault` can be unlocked; anything
     /// other than `.empty` is never treated as "no vault".
-    func apply(_ state: StoreState) {
+    func apply(_ state: StoreState, reason: UnsupportedReason? = nil) {
         switch state {
         case .empty: status = .noVault
-        case .vault: status = .locked
-        default: status = .unusable(state)
+        case .vault:
+            status = .locked
+        case .missingStore: status = .unusable(.missingStore)
+        case .orphanStore: status = .unusable(.orphanStore)
+        case .unsupported: status = .unusable(reason == .earlierBuild ? .earlierBuild : .tooNew)
         }
+    }
+
+    func showProblem(_ problem: StoreProblem) {
+        status = .unusable(problem)
+        errorMessage = nil
     }
 
     /// Read the vault directory and route accordingly. A read error is shown
@@ -171,10 +210,128 @@ final class AppState {
     @MainActor
     func refreshStoreState(client: LdgrClient) async {
         do {
-            apply(try await client.storeState())
+            let state = try await client.storeState()
+            let reason = state == .unsupported ? try await client.unsupportedReason() : nil
+            if state == .vault { await refreshLibraryID(client: client) }
+            apply(state, reason: reason)
         } catch {
             errorMessage = "Couldn't read the vault folder: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Keychain items (spec 003, research R5, R11)
+
+    /// Read the library id from the key header (no key needed); `nil` when
+    /// there is no readable header, so no Keychain item is used.
+    @MainActor
+    @discardableResult
+    func refreshLibraryID(client: LdgrClient) async -> Data? {
+        libraryID = try? await client.libraryID()
+        return libraryID
+    }
+
+    /// The Keychain's remembered revision for this vault's library, passed
+    /// into every unlock. Reads the library id first.
+    @MainActor
+    func rememberedForUnlock(client: LdgrClient) async -> RememberedRevision? {
+        await refreshLibraryID(client: client).flatMap(KeychainManager.retrieveRemembered(libraryID:))
+    }
+
+    /// Save the remembered revision Rust returned. A Keychain failure is not
+    /// fatal: the vault keeps its own copy.
+    func saveRemembered(_ remembered: RememberedRevision) {
+        guard let libraryID else { return }
+        try? KeychainManager.storeRemembered(remembered, libraryID: libraryID)
+    }
+
+    /// After any unlock or creation: learn the library id, save the returned
+    /// remembered revision and, after a password or code (`storeVaultKey`),
+    /// write the device unlock item. Then show the ledger, or only the
+    /// new-password screen after a recovery-code unlock. Returns `false` if a
+    /// lock meanwhile won (the store stays as the lock left it).
+    @MainActor
+    @discardableResult
+    func completeUnlock(
+        _ unlocked: Unlocked, client: LdgrClient, epoch: UInt64, storeVaultKey: Bool
+    ) async -> Bool {
+        // The id of the library that opened (bound to this unlock). The id read
+        // before unlocking was only a hint for finding the Keychain copy; if
+        // the header changed in between, that copy belonged to another library,
+        // so the returned revision isn't saved.
+        let hint = libraryID
+        if let id = try? await client.libraryID(), lockEpoch == epoch {
+            libraryID = id
+            if hint == nil || hint == id { saveRemembered(unlocked.remembered) }
+            // The key just opened the vault: (re)write the device-only item,
+            // e.g. after a biometry change invalidated the old one.
+            if storeVaultKey, deviceUnlockEnabled, BiometricManager.canAuthenticateOwner(),
+               let key = try? await client.exportVaultKey(),
+               lockEpoch == epoch, deviceUnlockEnabled {
+                try? KeychainManager.storeVaultKey(key, libraryID: id)
+            }
+        }
+        // Rechecked after the last suspension: a lock meanwhile wins.
+        guard lockEpoch == epoch, client.isUnlocked else {
+            unlockFailed()
+            return false
+        }
+        if unlocked.mustSetPassword {
+            status = .recovered
+            errorMessage = nil
+        } else {
+            transitionToUnlocked()
+        }
+        return true
+    }
+
+    /// The stored vault key no longer opens the vault: delete it and turn
+    /// device unlock off, so the password is asked for.
+    func forgetStaleVaultKey() {
+        if let libraryID { try? KeychainManager.deleteVaultKey(libraryID: libraryID) }
+        deviceUnlockEnabled = false
+    }
+
+    /// After a reset: every ldgr Keychain item is deleted.
+    func didReset() throws {
+        libraryID = nil
+        try KeychainManager.deleteAll()
+    }
+
+    /// The message an unlock failure shows on the unlock screen
+    /// (`unlock.error`), or `nil` when it routes to the store-problem screen
+    /// (``unlockMessage(for:)``) or needs no message. Changes nothing.
+    static func message(for error: LdgrClientError) -> String? {
+        switch error {
+        case .cancelled, .vaultLocked: nil
+        case .invalidPassword: "That password doesn't open this vault."
+        case .storeBusy: "ldgr is open somewhere else. Close it there and try again."
+        case .rolledBack: "This vault's key file is older than one this device has used, so ldgr won't open it."
+        case .recoveryCodeTypo: "That has a typo. Check each character against your paper."
+        case .recoveryCodeCheck: "A recovery code has 30 characters."
+        case .recoveryCodeNewerApp: "This code needs a newer version of ldgr."
+        case .recoveryCodeDoesntOpen: "This code doesn't open this vault."
+        case .storeDamaged, .storeMismatch, .storeUnreadable, .storeTooNew, .storeUnsafe: nil
+        default: error.localizedDescription
+        }
+    }
+
+    /// The store problem an unlock failure shows, if any.
+    static func problem(for error: LdgrClientError) -> StoreProblem? {
+        switch error {
+        case .storeDamaged: .damaged
+        case .storeMismatch: .mismatch
+        case .storeUnreadable: .missingStore
+        case .storeTooNew: .tooNew
+        case .storeUnsafe: .unsafe
+        default: nil
+        }
+    }
+
+    /// ``message(for:)``, routing to the store-problem screen when the
+    /// failure is one.
+    func unlockMessage(for error: LdgrClientError) -> String? {
+        if let problem = Self.problem(for: error) { showProblem(problem) }
+        return Self.message(for: error)
     }
 
     // MARK: - State Transitions
@@ -213,7 +370,7 @@ final class AppState {
         ImportStaging.purge()
         ExportStaging.purge()
         errorMessage = nil
-        if status == .unlocked || status == .unlocking {
+        if status == .unlocked || status == .unlocking || status == .recovered {
             status = .locked
         }
     }
@@ -227,25 +384,25 @@ final class AppState {
 
     /// Whether the unlocked vault has been idle past the inactivity limit.
     func shouldLockForInactivity(now: ContinuousClock.Instant = .now) -> Bool {
-        guard status == .unlocked else { return false }
+        guard status == .unlocked || status == .recovered else { return false }
         return now - lastActivity >= .seconds(inactivityLimit.rawValue)
     }
 
     /// The app left the foreground. Returns `true` if it should lock now:
     /// per setting when a vault is open, and always during setup, so a
-    /// recovery key on screen and a vault being created never outlive the app
+    /// recovery code on screen and a vault being created never outlive the app
     /// leaving the foreground.
     func didLeaveForeground(at now: ContinuousClock.Instant = .now) -> Bool {
         leftForeground = now
         if status == .noVault { return true }
-        return autoLockInterval == .immediate && (status == .unlocked || status == .unlocking)
+        return autoLockInterval == .immediate && (status == .unlocked || status == .unlocking || status == .recovered)
     }
 
     /// The app came back. Returns `true` if it should lock before showing
     /// anything (checked before the privacy cover is removed).
     func shouldLockOnReturn(now: ContinuousClock.Instant = .now) -> Bool {
         defer { leftForeground = nil }
-        guard status == .unlocked || status == .unlocking else { return false }
+        guard status == .unlocked || status == .unlocking || status == .recovered else { return false }
         if autoLockInterval == .immediate { return true }
         guard let left = leftForeground else { return shouldLockForInactivity(now: now) }
         return now - left >= .seconds(autoLockInterval.rawValue) || shouldLockForInactivity(now: now)

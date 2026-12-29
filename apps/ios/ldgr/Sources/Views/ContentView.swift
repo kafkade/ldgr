@@ -16,14 +16,16 @@ struct ContentView: View {
                     VaultSetupView(appState: appState, client: client)
                 case .locked, .unlocking:
                     UnlockView(appState: appState, client: client)
+                case .recovered:
+                    NewPasswordView(appState: appState, client: client, mode: .afterRecovery)
                 case .unlocked:
                     #if os(macOS)
                     MacRootView(appState: appState, client: client)
                     #else
                     MainTabView(appState: appState, client: client)
                     #endif
-                case .unusable(let state):
-                    StoreProblemView(appState: appState, client: client, state: state)
+                case .unusable(let problem):
+                    StoreProblemView(appState: appState, client: client, problem: problem)
                 }
             } else {
                 ProgressView("Initializing…")

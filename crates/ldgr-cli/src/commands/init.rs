@@ -62,9 +62,9 @@ pub fn run(vault_path: &Path) -> Result<()> {
     // Initialize the encrypted SQLite (SQLCipher) schema alongside the vault.
     let db_path = session::resolve_vault_dir(Some(vault_path)).join("vault.db");
     let session_key = vault.export_session_key();
-    let conn = crate::db::open_encrypted(&db_path, &session_key)
+    let mut conn = crate::db::open_encrypted(&db_path, &session_key)
         .with_context(|| format!("failed to create database at {}", db_path.display()))?;
-    ldgr_core::storage::schema::initialize(&conn)
+    ldgr_core::storage::schema::initialize(&mut conn)
         .context("failed to initialize database schema")?;
 
     // Display recovery key

@@ -8,10 +8,10 @@
 > `crates/ldgr-core/src/crypto/`. It does **not** cover sync wire formats,
 > the journal subset, or platform storage policy.
 >
-> **Being replaced (ADR-016, 2026-12-26).** ldgr adopts kafkade-core's shared
-> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy
-> ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). This document describes the current code, which stays until ldgr moves to
-> the shared code in kafkade-core's Phase 1. There is no import or compatibility path from this format.
+> **Replaced in the app (spec 003, ADR-016).** The iPhone and Mac app now uses kafkade-core's shared
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md) with the Protected key policy;
+> see [ldgr's vault](./shared-vault.md). This document describes vault v1, which only the dormant CLI, server and
+> WASM code still use. The app never opens a v1 vault and has no import or compatibility path from it.
 
 ## Related documents
 

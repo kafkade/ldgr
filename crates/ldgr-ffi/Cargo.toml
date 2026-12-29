@@ -18,10 +18,19 @@ name = "ldgr_ffi"
 # shipped XCFramework and its generated Swift bindings don't contain it. Enabled
 # by the dormant ldgr-server e2e tests and by `LDGR_FFI_FEATURES=server-sync`.
 server-sync = ["dep:async-trait", "dep:futures"]
+# Dormant and development builds only: SQLCipher with vendored OpenSSL on Apple
+# too, for builds that share one SQLCipher with ldgr-cli (whose vendored-OpenSSL
+# feature Cargo unifies into it). kafkade-store refuses a provider other than
+# the one named, so this also names OpenSSL. Never in the shipped app.
+sqlcipher-openssl = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
 ldgr-core = { path = "../ldgr-core", features = ["full", "passphrase"] }
 uniffi.workspace = true
+# The shared vault format (ADR-016, spec 003): the Protected key header and
+# recovery code, and safe creating and opening of the SQLCipher library.
+kafkade-crypt.workspace = true
+kafkade-store = { workspace = true, features = ["sqlcipher"] }
 async-trait = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 rand.workspace = true
@@ -31,8 +40,6 @@ rust_decimal.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 zeroize.workspace = true
-# OS-level file identity (device + inode / volume + file index) for vault creation.
-same-file = "1"
 
 # At-rest encryption for the working store (#315, #359): `PRAGMA key` only
 # encrypts when rusqlite is built with SQLCipher — plain SQLite ignores it and

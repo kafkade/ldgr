@@ -392,8 +392,8 @@ mod tests {
     use crate::storage::sync::{device_id, pending_events, tick_lamport};
 
     fn setup() -> (Connection, String) {
-        let conn = Connection::open_in_memory().unwrap();
-        initialize(&conn).unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize(&mut conn).unwrap();
         let id = accounts::create_account(
             &conn,
             &NewAccount {

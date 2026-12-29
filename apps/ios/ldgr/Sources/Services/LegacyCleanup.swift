@@ -6,9 +6,11 @@ import Foundation
 /// `group.com.kafkade.ldgr` App Group's shared preferences. The app keeps the
 /// App Group entitlement only so this cleanup can reach that container; nothing
 /// writes there any more (the widget and Siri writers are excluded from the
-/// build). It also deletes the Keychain item earlier builds used for biometric
-/// unlock. The plaintext `vault.db.plaintext.bak` is removed by the vault
-/// itself, only after the encrypted store opens with its key.
+/// build). It also deletes the Keychain items earlier builds used for
+/// biometric unlock (`vault-device-key-v1` and the older `vault-session-key`):
+/// they hold a key of the earlier vault format, which this build never opens
+/// (spec 003, research R11). An earlier build's vault files are left alone;
+/// only the explicit reset removes them.
 ///
 /// Idempotent; runs at every launch. Removes app-owned copies only, not
 /// historical OS backups.
@@ -31,13 +33,20 @@ enum LegacyCleanup {
     /// Run against the real App Group and Keychain.
     @discardableResult
     static func run() -> Outcome {
-        KeychainManager.deleteLegacySessionKey()
+        removeLegacyKeychainItems()
         let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupId
         )
         let outcome = clean(containerURL: container, defaults: UserDefaults(suiteName: appGroupId))
         lastOutcome = outcome
         return outcome
+    }
+
+    /// Delete the earlier builds' biometric items. Deleting never prompts.
+    static func removeLegacyKeychainItems(
+        delete: (String) -> Void = { try? KeychainManager.deleteItem(account: $0) }
+    ) {
+        KeychainManager.legacyAccounts.forEach(delete)
     }
 
     /// Remove the known keys from `defaults`, but only if `containerURL` shows

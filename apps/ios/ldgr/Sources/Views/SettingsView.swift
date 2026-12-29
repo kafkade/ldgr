@@ -1,8 +1,15 @@
 import SwiftUI
 import LdgrSwift
 
-/// Settings screen: biometrics toggle, auto-lock, lock vault.
+/// Settings screen: biometrics toggle, auto-lock, the master password and
+/// recovery code, lock vault.
 struct SettingsView: View {
+    /// The Security section's sheets.
+    private enum SecuritySheet: String, Identifiable {
+        case changePassword, newCode
+        var id: String { rawValue }
+    }
+
     @Bindable var appState: AppState
     let client: LdgrClient
     let store: VaultDataStore
@@ -16,6 +23,7 @@ struct SettingsView: View {
     @State private var vaultName: String?
     @State private var accountCount: Int?
     @State private var exporting = false
+    @State private var securitySheet: SecuritySheet?
 
     var body: some View {
         NavigationStack {
@@ -48,6 +56,10 @@ struct SettingsView: View {
                             Text(limit.label).tag(limit)
                         }
                     }
+                    Button("Change Master Password…") { securitySheet = .changePassword }
+                        .accessibilityIdentifier("settings.changePassword")
+                    Button("New Recovery Code…") { securitySheet = .newCode }
+                        .accessibilityIdentifier("settings.newCode")
                 } header: {
                     Text("Security")
                 } footer: {
@@ -140,6 +152,14 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .exportFlow(isPresented: $exporting, client: client, store: store)
+            .sheet(item: $securitySheet) { sheet in
+                switch sheet {
+                case .changePassword:
+                    NewPasswordView(appState: appState, client: client, mode: .change) { securitySheet = nil }
+                case .newCode:
+                    NewRecoveryCodeFlow(appState: appState, client: client) { securitySheet = nil }
+                }
+            }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -162,10 +182,11 @@ struct SettingsView: View {
 
     private func toggleBiometric(enabled: Bool) async {
         appState.deviceUnlockEnabled = enabled
+        let epoch = appState.lockEpoch
         if enabled {
-            let epoch = appState.lockEpoch
-            // Store session key for biometric unlock
-            guard let key = try? await client.exportSessionKey(),
+            // Store the vault key in the library's device-only biometric item.
+            guard let libraryID = try? await client.libraryID(),
+                  let key = try? await client.exportVaultKey(),
                   appState.lockEpoch == epoch, appState.deviceUnlockEnabled else {
                 if appState.lockEpoch == epoch {
                     biometricEnabled = false
@@ -174,15 +195,16 @@ struct SettingsView: View {
                 return
             }
             do {
-                try KeychainManager.storeSessionKey(key)
+                try KeychainManager.storeVaultKey(key, libraryID: libraryID)
             } catch {
                 biometricEnabled = false
                 appState.deviceUnlockEnabled = false
                 appState.setError("Couldn't turn on device unlock: \(error.localizedDescription)")
             }
         } else {
+            let libraryID = (try? await client.libraryID()) ?? appState.libraryID
             do {
-                try KeychainManager.deleteSessionKey()
+                if let libraryID { try KeychainManager.deleteVaultKey(libraryID: libraryID) }
             } catch {
                 // Still off (the unlock screen honours the setting), but say so.
                 appState.setError("Device unlock is off, but its Keychain item couldn't be removed: \(error.localizedDescription)")

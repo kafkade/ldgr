@@ -18,8 +18,8 @@ final class LdgrSwiftTests: XCTestCase {
         let client = try LdgrClient(path: tmpDir.path)
 
         // 1. Init vault
-        let recoveryKey = try await client.createVault(password: "correct horse battery staple wobbly", name: "Test Vault")
-        XCTAssertFalse(recoveryKey.isEmpty, "Recovery key should be non-empty")
+        let recoveryCode = try await client.createVault(password: "correct horse battery staple wobbly", name: "Test Vault")
+        XCTAssertFalse(recoveryCode.isEmpty, "Recovery code should be non-empty")
         XCTAssertTrue(client.isUnlocked)
         let name = try await client.vaultName()
         XCTAssertEqual(name, "Test Vault")
@@ -91,12 +91,14 @@ final class LdgrSwiftTests: XCTestCase {
         _ = try await client.addAccount(name: "Assets:SecretBank", type: .asset, commodity: "USD")
         client.close()
 
-        let dbURL = tmpDir.appendingPathComponent("vault.db")
+        await client.closeAndWait()
+
+        let dbURL = tmpDir.appendingPathComponent("library.db")
         let bytes = try Data(contentsOf: dbURL)
         XCTAssertGreaterThan(bytes.count, 16, "working store should be non-empty")
 
         let sqliteMagic = Data("SQLite format 3\0".utf8)
-        XCTAssertNotEqual(bytes.prefix(16), sqliteMagic, "vault.db must be encrypted at rest")
+        XCTAssertNotEqual(bytes.prefix(16), sqliteMagic, "library.db must be encrypted at rest")
         XCTAssertNil(
             bytes.range(of: Data("Assets:SecretBank".utf8)),
             "account name must not be readable in plaintext"
@@ -259,12 +261,6 @@ final class LdgrSwiftTests: XCTestCase {
         XCTAssertEqual(name, "Ledger")
         // The public sync calls honour an explicit session the same way.
         do {
-            _ = try await client.exportPendingBatch(session: old)
-            XCTFail("export bound to an ended session must not run")
-        } catch {
-            XCTAssertEqual(error, .cancelled)
-        }
-        do {
             try await client.markEventsSynced(eventIds: [], session: old)
             XCTFail("acknowledgement bound to an ended session must not run")
         } catch {
@@ -277,8 +273,8 @@ final class LdgrSwiftTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try await client.addAccount(name: "Assets:Cash", type: .asset)
         let ticket = SyncTicket()
-        let batch = try await client.exportPendingBatch(ticket: ticket)
-        let eventIds = try XCTUnwrap(batch?.eventIds)
+        let eventIds = try await client.pendingSyncEvents().map(\.id)
+        XCTAssertFalse(eventIds.isEmpty)
         ticket.revoke()
         do {
             try await client.markEventsSynced(eventIds: eventIds, ticket: ticket)
@@ -923,7 +919,7 @@ final class LdgrSwiftTests: XCTestCase {
 
     // MARK: - Vault creation and store safety (#363)
 
-    func testCreationNeedsTheRecoveryKeyBackAndAStrongPassword() async throws {
+    func testCreationNeedsTheRecoveryCodeBackAndAStrongPassword() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -943,14 +939,14 @@ final class LdgrSwiftTests: XCTestCase {
         let before = try await client.storeState()
         XCTAssertEqual(before, .empty, "nothing is written before confirmation")
         do {
-            try await client.confirmVaultCreation(pending, recoveryKey: "0000-0000")
-            XCTFail("a wrong key must not create the vault")
+            try await client.confirmVaultCreation(pending, recoveryCode: "0000-0000")
+            XCTFail("a wrong code must not create the vault")
         } catch {
-            guard case .invalidInput = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(error, .recoveryCodeCheck)
         }
-        try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey.lowercased())
+        try await client.confirmVaultCreation(pending, recoveryCode: pending.recoveryCode.lowercased())
         XCTAssertTrue(client.isUnlocked)
-        XCTAssertFalse("\(pending)".contains(pending.recoveryKey))
+        XCTAssertFalse("\(pending)".contains(pending.recoveryCode))
 
         do {
             _ = try await client.resetVault()
@@ -973,7 +969,7 @@ final class LdgrSwiftTests: XCTestCase {
         )
         client.close()
         do {
-            try await client.confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
+            try await client.confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
             XCTFail("a lock discards the attempt")
         } catch {
             XCTAssertEqual(error, .cancelled)
@@ -981,13 +977,342 @@ final class LdgrSwiftTests: XCTestCase {
         let state = try await client.storeState()
         XCTAssertEqual(state, .empty)
     }
+
+    // MARK: - Shared vault format (spec 003)
+
+    private static let password = "correct horse battery staple wobbly"
+    private static let newPassword = "violet tugboat marmalade pinwheel"
+
+    private func emptyFolder() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// `code` with its first character replaced by another one (C1).
+    private func typo(_ code: String) -> String {
+        let replacement: Character = code.first == "0" ? "1" : "0"
+        return String(replacement) + code.dropFirst()
+    }
+
+    /// T020: staged creation shows a 30-character code in six groups; the typed
+    /// code is checked (typo, length, another code) before anything is written.
+    func testVaultStagedCreationWithTheRecoveryCode() async throws {
+        let dir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        defer { client.close() }
+
+        let generation = client.lockGeneration
+        let pending = try await client.beginVaultCreation(
+            password: Self.password, name: "Home", generation: generation
+        )
+        let groups = pending.recoveryCode.split(separator: "-")
+        XCTAssertEqual(groups.count, 6)
+        XCTAssertTrue(groups.allSatisfy { $0.count == 5 })
+        XCTAssertEqual(groups.joined().count, 30)
+        let state = try await client.storeState()
+        XCTAssertEqual(state, .empty, "nothing is written before confirmation")
+
+        for (entry, expected) in [
+            (typo(pending.recoveryCode), LdgrClientError.recoveryCodeTypo),
+            ("ABC", .recoveryCodeCheck),
+        ] {
+            do {
+                try await client.confirmVaultCreation(pending, recoveryCode: entry)
+                XCTFail("\(expected) must not create the vault")
+            } catch {
+                XCTAssertEqual(error, expected)
+            }
+        }
+        // A valid code that isn't the one shown.
+        let otherDir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: otherDir) }
+        let otherClient = try LdgrClient(path: otherDir.path)
+        let other = try await otherClient.beginVaultCreation(password: Self.password, name: "Other")
+        otherClient.cancelVaultCreation()
+        do {
+            try await client.confirmVaultCreation(pending, recoveryCode: other.recoveryCode)
+            XCTFail("another code must not create the vault")
+        } catch {
+            XCTAssertEqual(error, .recoveryCodeDoesntOpen)
+        }
+
+        let spaced = groups.joined(separator: " ").lowercased()
+        let unlocked = try await client.confirmVaultCreation(
+            attempt: pending.attempt, recoveryCode: spaced, generation: generation
+        )
+        XCTAssertEqual(unlocked.remembered.revision, 1)
+        XCTAssertEqual(unlocked.remembered.commit.count, 16)
+        XCTAssertFalse(unlocked.mustSetPassword)
+        XCTAssertTrue(client.isUnlocked)
+        let libraryID = try await client.libraryID()
+        XCTAssertEqual(libraryID.count, 16)
+    }
+
+    /// T020: password unlock with the remembered revision, a wrong password,
+    /// a rolled-back header, the biometric vault key and a stale generation.
+    func testVaultUnlocksWithPasswordAndVaultKey() async throws {
+        let dir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        defer { client.close() }
+        let pending = try await client.beginVaultCreation(password: Self.password, name: "Home")
+        let created = try await client.confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
+        let vaultKey = try await client.exportVaultKey()
+        XCTAssertEqual(vaultKey.count, 32)
+        await client.closeAndWait()
+
+        do {
+            try await client.unlock(password: "not the password at all", remembered: created.remembered)
+            XCTFail("a wrong password must not unlock")
+        } catch {
+            XCTAssertEqual(error, .invalidPassword)
+        }
+        let newer = RememberedRevision(revision: created.remembered.revision + 1, commit: Data(count: 16))
+        do {
+            try await client.unlock(password: Self.password, remembered: newer)
+            XCTFail("a header older than the remembered one must be refused")
+        } catch {
+            XCTAssertEqual(error, .rolledBack)
+        }
+        XCTAssertFalse(client.isUnlocked)
+
+        let unlocked = try await client.unlock(password: Self.password, remembered: created.remembered)
+        XCTAssertEqual(unlocked.remembered, created.remembered)
+        XCTAssertFalse(unlocked.mustSetPassword)
+        await client.closeAndWait()
+
+        let byKey = try await client.unlock(vaultKey: vaultKey, remembered: created.remembered)
+        XCTAssertEqual(byKey.remembered, created.remembered)
+        let name = try await client.vaultName()
+        XCTAssertEqual(name, "Home")
+        await client.closeAndWait()
+
+        do {
+            try await client.unlock(vaultKey: Data(repeating: 7, count: 32))
+            XCTFail("a stale vault key must not unlock")
+        } catch {
+            XCTAssertEqual(error, .invalidPassword, "the app turns device unlock off")
+        }
+        let generation = client.lockGeneration
+        client.close()
+        do {
+            try await client.unlock(vaultKey: vaultKey, generation: generation)
+            XCTFail("an unlock queued before a lock must not unlock")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+        XCTAssertFalse(client.isUnlocked)
+    }
+
+    /// T026: the recovery code opens a recovered session that must set a new
+    /// password before the ledger opens; afterwards the old password fails.
+    func testVaultRecoveryCodeUnlockSetsANewPassword() async throws {
+        let dir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        defer { client.close() }
+        let code = try await client.createVault(password: Self.password, name: "Home")
+        await client.closeAndWait()
+
+        for (entry, expected) in [
+            (typo(code), LdgrClientError.recoveryCodeTypo), ("ABC", .recoveryCodeCheck),
+        ] {
+            do {
+                try await client.unlock(recoveryCode: entry)
+                XCTFail("\(expected) must not unlock")
+            } catch {
+                XCTAssertEqual(error, expected)
+            }
+        }
+        let recovered = try await client.unlock(recoveryCode: code.lowercased())
+        XCTAssertTrue(recovered.mustSetPassword)
+        let name = try await client.vaultName()
+        XCTAssertEqual(name, "Home")
+        do {
+            _ = try await client.listAccounts()
+            XCTFail("the ledger stays closed until a new password is set")
+        } catch {
+            XCTAssertEqual(error, .vaultLocked)
+        }
+        do {
+            _ = try await client.setPasswordAfterRecovery("password1234")
+            XCTFail("a weak password is refused")
+        } catch {
+            guard case .invalidInput = error else { return XCTFail("\(error)") }
+        }
+        let remembered = try await client.setPasswordAfterRecovery(Self.newPassword)
+        XCTAssertEqual(remembered.revision, recovered.remembered.revision + 1)
+        _ = try await client.listAccounts()
+        await client.closeAndWait()
+
+        do {
+            try await client.unlock(password: Self.password, remembered: remembered)
+            XCTFail("the old password no longer opens the vault")
+        } catch {
+            XCTAssertEqual(error, .invalidPassword)
+        }
+        let unlocked = try await client.unlock(password: Self.newPassword, remembered: remembered)
+        XCTAssertEqual(unlocked.remembered, remembered)
+    }
+
+    /// T035: change the password and make a new recovery code; the old
+    /// credential is refused afterwards and the vault key stays the same.
+    func testVaultChangePasswordAndNewRecoveryCode() async throws {
+        let dir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        defer { client.close() }
+        let oldCode = try await client.createVault(password: Self.password, name: "Home")
+        let key = try await client.exportVaultKey()
+
+        do {
+            _ = try await client.changePassword(current: "not the password at all", new: Self.newPassword)
+            XCTFail("a wrong current password is refused")
+        } catch {
+            XCTAssertEqual(error, .invalidPassword)
+        }
+        let changed = try await client.changePassword(current: Self.password, new: Self.newPassword)
+        XCTAssertEqual(changed.revision, 2)
+        let keyAfter = try await client.exportVaultKey()
+        XCTAssertEqual(keyAfter, key, "a password change keeps the vault key")
+
+        // A cancelled code change writes nothing.
+        let cancelled = try await client.beginNewRecoveryCode(
+            currentPassword: Self.newPassword, generation: client.lockGeneration
+        )
+        await client.cancelNewRecoveryCode()
+        do {
+            _ = try await client.confirmNewRecoveryCode(cancelled, recoveryCode: cancelled.recoveryCode)
+            XCTFail("a cancelled code change can't be confirmed")
+        } catch {
+            XCTAssertEqual(error, .cancelled)
+        }
+
+        let pending = try await client.beginNewRecoveryCode(
+            currentPassword: Self.newPassword, generation: client.lockGeneration
+        )
+        XCTAssertNotEqual(pending.recoveryCode, oldCode)
+        XCTAssertFalse("\(pending) \(String(reflecting: pending))".contains(pending.recoveryCode))
+        do {
+            _ = try await client.confirmNewRecoveryCode(pending, recoveryCode: typo(pending.recoveryCode))
+            XCTFail("a typo is refused")
+        } catch {
+            XCTAssertEqual(error, .recoveryCodeTypo)
+        }
+        let newCode = try await client.confirmNewRecoveryCode(
+            attempt: pending.attempt, recoveryCode: pending.recoveryCode, generation: pending.generation
+        )
+        XCTAssertEqual(newCode.revision, 3)
+        await client.closeAndWait()
+
+        do {
+            try await client.unlock(password: Self.password, remembered: newCode)
+            XCTFail("the old password is refused")
+        } catch {
+            XCTAssertEqual(error, .invalidPassword)
+        }
+        do {
+            try await client.unlock(recoveryCode: oldCode, remembered: newCode)
+            XCTFail("the old code is refused")
+        } catch {
+            XCTAssertEqual(error, .recoveryCodeDoesntOpen)
+        }
+        let recovered = try await client.unlock(recoveryCode: pending.recoveryCode, remembered: newCode)
+        XCTAssertTrue(recovered.mustSetPassword)
+        await client.closeAndWait()
+        try await client.unlock(vaultKey: key, remembered: newCode)
+        XCTAssertTrue(client.isUnlocked)
+    }
+
+    /// An earlier build's vault is reported, never opened, and removed by reset.
+    func testVaultFromAnEarlierBuildIsUnsupported() async throws {
+        let dir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("old vault".utf8).write(to: dir.appendingPathComponent("vault.ldgr"))
+        let client = try LdgrClient(path: dir.path)
+        let state = try await client.storeState()
+        XCTAssertEqual(state, .unsupported)
+        let reason = try await client.unsupportedReason()
+        XCTAssertEqual(reason, .earlierBuild)
+        let after = try await client.resetVault()
+        XCTAssertEqual(after, .empty)
+        let none = try await client.unsupportedReason()
+        XCTAssertNil(none)
+    }
+
+    /// The library id names the Keychain items before any unlock: it's read
+    /// from the key header without a key, and missing when there's no vault.
+    func testVaultLibraryIDReadsWhileLocked() async throws {
+        let dir = try emptyFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = try LdgrClient(path: dir.path)
+        defer { client.close() }
+        do {
+            _ = try await client.libraryID()
+            XCTFail("no vault, no library id")
+        } catch {
+            guard case .notFound = error else { return XCTFail("\(error)") }
+        }
+        _ = try await client.createVault(password: Self.password, name: "Home")
+        let open = try await client.libraryID()
+        await client.closeAndWait()
+        XCTAssertFalse(client.isUnlocked)
+        let locked = try await client.libraryID()
+        XCTAssertEqual(locked, open)
+        XCTAssertEqual(locked.count, 16)
+        // A second handle on the same folder reads it too.
+        let other = try await LdgrClient(path: dir.path).libraryID()
+        XCTAssertEqual(other, open)
+    }
+
+    /// The Keychain value of the remembered revision round trips.
+    func testRememberedRevisionKeychainValue() {
+        let commit = Data((0..<16).map { UInt8($0) })
+        let remembered = RememberedRevision(revision: 0x0102_0304, commit: commit)
+        XCTAssertEqual(remembered.keychainValue, Data([1, 2, 3, 4]) + commit)
+        XCTAssertEqual(RememberedRevision(keychainValue: remembered.keychainValue), remembered)
+        XCTAssertNil(RememberedRevision(keychainValue: Data(count: 19)))
+    }
+
+    /// FR-023: records that carry a code show only their attempt, and every
+    /// new error maps one to one.
+    func testVaultRecordsAreRedactedAndErrorsMapOneToOne() {
+        let code = "7QK2M-R4XHT-9BWDN-EF3PA-Z6YCV-1GJ8S"
+        let vault = FfiPendingVault(attempt: 3, recoveryCode: code)
+        let change = FfiPendingCode(attempt: 4, recoveryCode: code)
+        var dumped = ""
+        dump(vault, to: &dumped)
+        dump(change, to: &dumped)
+        let printed = "\(vault) \(String(reflecting: change)) \(change)"
+        for text in [dumped, printed] {
+            XCTAssertFalse(text.contains("7QK2M"), text)
+        }
+        let pairs: [(LdgrError, LdgrClientError)] = [
+            (.RecoveryCodeTypo(message: "x"), .recoveryCodeTypo),
+            (.RecoveryCodeCheck(message: "x"), .recoveryCodeCheck),
+            (.RecoveryCodeNewerApp(message: "x"), .recoveryCodeNewerApp),
+            (.RecoveryCodeDoesntOpen(message: "x"), .recoveryCodeDoesntOpen),
+            (.RolledBack(message: "x"), .rolledBack),
+            (.StoreDamaged(message: "x"), .storeDamaged),
+            (.StoreMismatch(message: "x"), .storeMismatch),
+            (.StoreNeedsRepair(message: "x"), .storeNeedsRepair),
+            (.StoreBusy(message: "x"), .storeBusy),
+            (.StoreUnsafe(message: "x"), .storeUnsafe),
+        ]
+        for (ffi, expected) in pairs {
+            XCTAssertEqual(LdgrClientError(from: ffi), expected)
+        }
+    }
+
 }
 
 extension LdgrClient {
-    /// Test helper: both creation steps, confirming with the shown key.
+    /// Test helper: both creation steps, confirming with the shown code.
     func createVault(password: String, name: String) async throws(LdgrClientError) -> String {
         let pending = try await beginVaultCreation(password: password, name: name)
-        try await confirmVaultCreation(pending, recoveryKey: pending.recoveryKey)
-        return pending.recoveryKey
+        try await confirmVaultCreation(pending, recoveryCode: pending.recoveryCode)
+        return pending.recoveryCode
     }
 }

@@ -1,0 +1,63 @@
+# ldgr's vault: the shared kafkade format
+
+ldgr keeps the ledger in kafkade-core's shared
+[vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md), with the **Protected** key
+policy ([ADR-016](../adr/016-adopt-shared-kafkade-vault-format.md)). The format, its keys and every check on them
+are kafkade-core's; ldgr uses `kafkade-crypt` and `kafkade-store` from a kafkade-core release and doesn't copy or
+restate them. This page says only what ldgr adds and where things live. Spec
+[003](../../specs/003-shared-vault-pilot/spec.md) is the change that adopted it.
+
+The format is at version 0 until kafkade-core's Phase 4: use only data you can afford to lose.
+
+## What is kafkade-core's
+
+- The vault key, the database key derived from it, and the key header (`KHDR`) with a password slot and a
+  recovery slot ([Protected: the key header](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#protected-the-key-header)).
+- Password hashing (ldgr uses kafkade-core's default settings) and which passwords are valid at all.
+- The 30-character recovery code and its typo check
+  ([the code](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#the-code)).
+- Changing the password or the code, revisions and refusing older headers
+  ([changing them, Protected](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#changing-them-protected)).
+- The key check (`KCHK`) and safe opening of the SQLCipher database
+  ([local library](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#local-library)), and the
+  schema migration runner.
+
+## What ldgr adds
+
+- **A stronger password rule**: a `zxcvbn` score of at least 3, with the vault's name as a hint, on top of the
+  format's rules (ADR-013 §4, provisional).
+- **Two-step creation**: nothing is written until the recovery code is typed back.
+- **Recovery on this device**: the code opens the vault, and a new master password must be set before the ledger
+  shows.
+- **Face ID / Touch ID** through a device-only Keychain item that holds the vault key.
+- **Lock files** that keep two creations, or a reset and an open library, from meeting.
+
+## Files in the vault directory
+
+| File | What it is |
+| --- | --- |
+| `library.khdr` | Key header, complete form. Written last when a vault is created |
+| `library.khdr.pending` | A changed header before it replaces `library.khdr`. Discarded at the next open |
+| `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database |
+| `library.db.kchk` | The key check |
+| `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files; backup and export skip them |
+| `vault.ldgr`, `vault.db…` | A vault from an earlier test build ([vault v1](vault-format-spec.md)). Never opened or changed; only reset removes it |
+
+## Keychain items (device only, never synced)
+
+| Item | Holds | Access |
+| --- | --- | --- |
+| `vault-key.<library id>` | The vault key, for Face ID / Touch ID | Current biometric set or the device passcode, when unlocked |
+| `key-header.<library id>` | The highest header revision and commit this device has seen | After first unlock |
+
+The password is never stored. Reset deletes both items with the vault.
+
+## Limits
+
+- **Face ID / Touch ID can't check the key header.** kafkade-crypt's header check needs a password or the code,
+  so this path proves the key by opening the database, and never raises the remembered revision. Reported to
+  kafkade-core.
+- **Nothing leaves the device yet.** iCloud sync, the recovery-only header in CloudKit, recovery on a new device
+  and backups come with kafkade-core's Phases 2 and 3.
+- **A new recovery code doesn't change the key.** Someone who saw the old code could still open an older copy.
+  Moving to a new library, the format's answer, isn't built yet.
