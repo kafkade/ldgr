@@ -52,8 +52,8 @@ import SwiftUI
 /// - `LDGR_EXPORT_FAIL=1`: with `LDGR_EXPORT_DIR`, that write fails.
 /// - `LDGR_EXPORT_HOLD=1` (iPhone): Save stages the file and stops, without
 ///   presenting the picker (the forced-quit cleanup test).
-/// - `LDGR_EXPORT_SLOW=1`: preparing an export waits 5 s first, so a test
-///   can cancel it.
+/// - `LDGR_EXPORT_SLOW=1`: preparing an export waits until it is cancelled
+///   (or a lock ends it) before starting, so a test can cancel it.
 /// - `LDGR_EXPORT_DEBUG=1`: a 1 pt `export.debug.staging` element at the
 ///   window's root reads `staged:<files in the staging folder>
 ///   saved:<bytes saved under LDGR_EXPORT_DIR> names:<their names>`.

@@ -107,7 +107,11 @@ final class ExportModel: Identifiable {
         step = .preparing
         errorMessage = nil
         #if DEBUG
-        if UITestHooks.slowsExport { try? await Task.sleep(for: .seconds(5)) }
+        // Held until the test cancels (or a lock ends it), not for a fixed time a
+        // slow runner can outlast before its tap lands.
+        while UITestHooks.slowsExport, mine == request, step == .preparing {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+        }
         #endif
         guard mine == request, step == .preparing else { return }
         do {

@@ -114,7 +114,7 @@ compiled out of Release; `scripts/check-apple-artifacts.sh project` enforces thi
 | `LDGR_EXPORT_DIR=<name>` | Export's Save skips the system picker or save panel: the iPhone stages the file and copies it to `<name>` in the app's temporary directory; the Mac writes it there. |
 | `LDGR_EXPORT_FAIL=1` | With `LDGR_EXPORT_DIR`, that write fails (a file stands where the folder should be). |
 | `LDGR_EXPORT_HOLD=1` | iPhone: Save stages the file and stops before the picker (the forced-quit cleanup test). |
-| `LDGR_EXPORT_SLOW=1` | Preparing an export waits 5 s first, so a test can cancel it. |
+| `LDGR_EXPORT_SLOW=1` | Preparing an export waits until it is cancelled (or a lock ends it) before starting, so a test can cancel it. |
 | `LDGR_EXPORT_DEBUG=1` | Shows `export.debug.staging`: files in the export staging folder, and bytes and names saved under `LDGR_EXPORT_DIR`; no ledger data. |
 
 `LdgrUITestCase.makeApp` sets both, turns device unlock off and pins auto-lock so a run
