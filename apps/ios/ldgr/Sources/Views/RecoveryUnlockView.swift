@@ -43,6 +43,10 @@ struct RecoveryUnlockView: View {
                     if let error {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
+                            // One element whose label is the message: otherwise the icon is its own
+                            // element with the label "Warning", and VoiceOver or a query can land on it.
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(error)
                             .accessibilityIdentifier("recovery.unlockError")
                     }
                 }
