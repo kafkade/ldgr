@@ -42,7 +42,10 @@
 ## Checklist
 
 - [ ] I have read [CONTRIBUTING.md](../CONTRIBUTING.md)
-- [ ] Tests pass (`cargo test --workspace`)
-- [ ] Clippy passes (`cargo clippy --workspace -- -D warnings`)
-- [ ] Formatting passes (`cargo fmt --check`)
+- [ ] Tests pass (`cargo test -p ldgr-core --all-features && cargo test -p ldgr-ffi -p uniffi-bindgen`)
+- [ ] Clippy passes (`cargo clippy -p ldgr-core --all-features --all-targets -- -D warnings` and `cargo clippy -p ldgr-ffi -p uniffi-bindgen --all-targets -- -D warnings`)
+- [ ] Formatting passes (`cargo fmt -p ldgr-core -p ldgr-ffi -p uniffi-bindgen -- --check`)
+
+<!-- These are the gating CI checks in AGENTS.md ("Build & Test"). `cargo test --workspace` also builds the dormant
+crates, which turn on ldgr-ffi's dormant `server-sync` feature (#464). -->
 - [ ] I have updated documentation (if applicable)
