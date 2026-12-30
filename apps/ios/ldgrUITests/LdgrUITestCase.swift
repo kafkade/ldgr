@@ -210,6 +210,22 @@ class LdgrUITestCase: XCTestCase {
         #endif
     }
 
+    /// Open `element` and wait for `opened` (a field of the form it opens). On
+    /// a slow runner a list can drop a row's tap without acting on it, so the
+    /// tap is repeated while nothing opened and `element` can still be tapped.
+    @MainActor
+    func open(
+        _ element: XCUIElement, showing opened: XCUIElement,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        for _ in 0..<3 {
+            open(element)
+            if opened.waitForExistence(timeout: 10) { return }
+            guard element.exists && element.isHittable else { break }
+        }
+        try waitFor(opened, timeout: 5, file: file, line: line)
+    }
+
     /// Turn a toggle on and wait until it reports on. On iOS the identifier
     /// names the whole row; the control is the switch inside it, whose place in
     /// the row depends on the device's width, so it's tapped directly.
