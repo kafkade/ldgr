@@ -77,7 +77,7 @@ the Mac sandbox (`ldgr-macos/ldgr-macos.entitlements`), iOS complete Data Protec
 prefixed `com.kafkade.ldgr` Keychain group. The vault lives in Documents inside
 the signed app's container.
 
-kafkade-core's Swift package `KafkadeKit` (tag `v0.2.2`, `exactVersion: 0.2.2` in
+kafkade-core's Swift package `KafkadeKit` (tag `v0.3.0`, `exactVersion: 0.3.0` in
 `project.yml`; AGPL-3.0-only, kafkade's own) provides `KafkadeKeychain` and
 `KafkadeProtection` to the app and `KafkadeTestSupport` to `ldgrTests` only. The app
 finds its Keychain group in `ldgr/Info.plist`'s `LdgrKeychainAccessGroup`, which the

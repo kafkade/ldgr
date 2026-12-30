@@ -1531,11 +1531,14 @@ fn reset_is_explicit_and_refused_while_the_vault_is_open() {
 #[test]
 fn reset_removes_library_and_v1_files() {
     let (dir, vault) = library();
+    // Exact names only (spec 004, FR-005): ldgr's and kafkade-store's leftovers go; look-alikes stay.
     for name in [
         PENDING_HEADER,
-        "library.khdr.tmp-1",
+        "library.khdr.tmp-0123456789abcdef0123456789abcdef",
         "library.db-journal",
-        "library.db.creating-1",
+        "library.db.creating-0123456789abcdef",
+        "library.db.creating-0123456789abcdef-journal",
+        "library.db.kchk.tmp-0123456789abcdef",
         CREATE_MARKER,
         "vault.ldgr",
         "vault.db",
@@ -1544,9 +1547,201 @@ fn reset_removes_library_and_v1_files() {
     ] {
         std::fs::write(dir.path().join(name), b"made-up").unwrap();
     }
+    for name in LOOK_ALIKES {
+        std::fs::write(dir.path().join(name), b"not the vault's").unwrap();
+    }
     std::fs::write(dir.path().join("notes.txt"), b"not the vault's").unwrap();
     assert_eq!(vault.reset_vault().unwrap(), FfiStoreState::Empty);
-    assert_eq!(names(dir.path()), ["notes.txt"]);
+    let mut kept: Vec<String> = LOOK_ALIKES.iter().map(|n| (*n).to_string()).collect();
+    kept.push("notes.txt".into());
+    kept.sort();
+    assert_eq!(names(dir.path()), kept);
+}
+
+/// Names that only start like the library's files or leftovers: nothing removes them (spec 004, SC-003).
+const LOOK_ALIKES: [&str; 5] = [
+    "library.db.creating-xyz",
+    "library.db.creating-0123456789abcdef0",
+    "library.khdr.tmp-1",
+    "library.khdr.tmp-0123456789abcdef0123456789abcdeg",
+    "library.notes",
+];
+
+#[test]
+fn creation_leftovers_are_removed_by_exact_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    // An interrupted creation: the marker, no header, the library's files and every kind of leftover.
+    for name in [
+        CREATE_MARKER,
+        "library.db",
+        "library.db-journal",
+        "library.db-wal",
+        "library.db-shm",
+        "library.db.kchk",
+        "library.db.creating-0123456789abcdef",
+        "library.db.creating-0123456789abcdef-journal",
+        "library.db.kchk.tmp-0123456789abcdef",
+        PENDING_HEADER,
+        "library.khdr.tmp-0123456789abcdef0123456789abcdef",
+    ] {
+        std::fs::write(path(name), b"made-up").unwrap();
+    }
+    for name in LOOK_ALIKES {
+        std::fs::write(path(name), b"not the vault's").unwrap();
+    }
+    let vault = handle(dir.path());
+    assert_eq!(vault.store_state().unwrap(), FfiStoreState::Empty);
+    let (code, _) = create(&vault, NAME);
+    for name in LOOK_ALIKES {
+        assert_eq!(
+            std::fs::read(path(name)).unwrap(),
+            b"not the vault's",
+            "{name}"
+        );
+    }
+    let mut expected: Vec<String> = LOOK_ALIKES.iter().map(|n| (*n).to_string()).collect();
+    expected.extend(["library.db", "library.db.kchk", HEADER].map(String::from));
+    expected.sort();
+    assert_eq!(names(dir.path()), expected);
+    vault.close();
+    by_code(&vault, &code).unwrap();
+}
+
+#[test]
+fn a_foreign_store_appearing_between_the_two_steps_survives() {
+    // FR-006: kafkade-store's inspection refuses a library file that appeared after `begin_vault_creation`.
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    std::fs::write(dir.path().join("library.db-wal"), b"someone else's log").unwrap();
+    refused_unchanged(dir.path(), &LdgrError::Conflict(String::new()), || {
+        vault.confirm_vault_creation(pending.attempt, pending.recovery_code.clone(), g)
+    });
+}
+
+// ── Rows L27 and L28 (spec 004) ───────────────────────────────────────────────
+
+/// The child process of [`another_process_finds`]: its library, key and what it must find.
+const CHILD_LIBRARY: &str = "LDGR_TEST_CHILD_LIBRARY";
+const CHILD_KEY: &str = "LDGR_TEST_CHILD_KEY";
+const CHILD_ID: &str = "LDGR_TEST_CHILD_ID";
+const CHILD_EXPECT: &str = "LDGR_TEST_CHILD_EXPECT";
+
+fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+fn from_hex<const N: usize>(text: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+/// Runs only as the child of [`another_process_finds`] (it does nothing in a normal run): opens the library with
+/// kafkade-store, read-only check included, and fails unless the result is the one the parent expects.
+#[test]
+fn child_process_opens_the_library() {
+    let Ok(db) = std::env::var(CHILD_LIBRARY) else {
+        return;
+    };
+    let key: [u8; 32] = from_hex(&std::env::var(CHILD_KEY).unwrap());
+    let id: [u8; 16] = from_hex(&std::env::var(CHILD_ID).unwrap());
+    let db_key =
+        VaultKey::from_bytes(&key).database_key(&app(), &kafkade_crypt::LibraryId::from_bytes(id));
+    let result = kafkade_store::open(Path::new(&db), &db_key, &app(), PROVIDER, Repair::Refuse);
+    match std::env::var(CHILD_EXPECT).unwrap().as_str() {
+        "busy" => assert_eq!(result.err(), Some(OpenError::Busy)),
+        "opens" => assert!(result.is_ok(), "{:?}", result.err()),
+        other => panic!("unknown expectation {other}"),
+    }
+}
+
+/// Whether another process opening the template's library at `dir` finds what `expect` says ("busy" or "opens").
+/// SQLite shares locks between the connections of one process, so only another process can see them dropped.
+fn another_process_finds(dir: &Path, expect: &str) -> bool {
+    let t = template();
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "vault::tests::child_process_opens_the_library",
+            "--nocapture",
+        ])
+        .env(CHILD_LIBRARY, dir.join(DATABASE))
+        .env(CHILD_KEY, to_hex(&t.key))
+        .env(CHILD_ID, to_hex(&t.library_id))
+        .env(CHILD_EXPECT, expect)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn refusal_l28_an_open_library_keeps_its_locks() {
+    let (dir, _vault) = library();
+    assert!(another_process_finds(dir.path(), "opens"));
+    // A write in flight in this process, as a save holds it.
+    let holder = kafkade_store::open(
+        &dir.path().join(DATABASE),
+        &template_db_key(),
+        &app(),
+        PROVIDER,
+        Repair::Refuse,
+    )
+    .unwrap()
+    .library
+    .into_connection();
+    holder
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    assert!(another_process_finds(dir.path(), "busy"));
+    // ldgr opens the library again in this process, through another handle, and is refused.
+    let other = handle(dir.path());
+    assert!(matches!(
+        by_password(&other, PASSWORD),
+        Err(LdgrError::StoreBusy)
+    ));
+    assert!(
+        another_process_finds(dir.path(), "busy"),
+        "opening released this process's locks"
+    );
+    holder.execute_batch("ROLLBACK;").unwrap();
+    drop(holder);
+    assert!(another_process_finds(dir.path(), "opens"));
+}
+
+#[test]
+fn refusal_l27_wal_with_a_stray_journal() {
+    let (dir, vault) = library();
+    let db = dir.path().join(DATABASE);
+    {
+        let conn = kafkade_store::open(&db, &template_db_key(), &app(), PROVIDER, Repair::Refuse)
+            .unwrap()
+            .library
+            .into_connection();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
+    std::fs::write(dir.path().join("library.db-journal"), b"").unwrap();
+    // A refusal leaves every file as it was, and its read-only check creates no log or index.
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_key(&vault, &[7u8; 32], false)
+    });
+    by_password(&vault, PASSWORD).unwrap();
+    assert_eq!(vault.vault_name().unwrap(), NAME);
 }
 
 // ── Changes (T033) ────────────────────────────────────────────────────────────
@@ -1793,6 +1988,34 @@ fn key_header_unlock_baseline() {
         let (median, max) = stats(unlock_ms);
         println!("VAULT unlock lanes={lanes} median={median:.0}ms max={max:.0}ms");
     }
+}
+
+/// Host baseline for writing a new vault (spec 004, SC-002): 10 confirmed creations, timing only the second step
+/// (creating the library, its name, the header and the unlock after it), since password hashing is the first's.
+/// `cargo test -p ldgr-ffi --release vault_creation_write_baseline -- --ignored --nocapture`.
+#[test]
+#[ignore = "performance measurement"]
+fn vault_creation_write_baseline() {
+    let mut ms = Vec::new();
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = handle(dir.path());
+        let g = vault.lock_generation();
+        let pending = vault
+            .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+            .unwrap();
+        let t = Instant::now();
+        vault
+            .confirm_vault_creation(pending.attempt, pending.recovery_code, g)
+            .unwrap();
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "VAULT write median={:.1}ms max={:.1}ms",
+        ms[ms.len() / 2],
+        ms[ms.len() - 1]
+    );
 }
 
 // ── Redaction (T041) ──────────────────────────────────────────────────────────

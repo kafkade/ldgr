@@ -2786,11 +2786,16 @@ impl LdgrVault {
             let bytes: [u8; 32] = key.as_slice().try_into().expect("a 32-byte key");
             let db_key = kafkade_crypt::VaultKey::from_bytes(&bytes)
                 .database_key(&app, &header.library_id());
-            let library =
-                kafkade_store::create(&self.path(vault::DATABASE), &db_key, &app, vault::PROVIDER)
-                    .map_err(|e| vault::open_error(e, vault::UnlockedBy::Password))?;
-            let mut conn = library.into_connection();
-            ldgr_core::storage::schema::initialize(&mut conn)?;
+            let library = kafkade_store::create(
+                &self.path(vault::DATABASE),
+                &db_key,
+                &app,
+                vault::PROVIDER,
+                &ldgr_core::storage::schema::MIGRATIONS,
+                ldgr_core::storage::schema::MIGRATIONS.last_step(),
+            )
+            .map_err(vault::create_error)?;
+            let conn = library.into_connection();
             conn.execute(
                 "INSERT INTO vault_metadata (id, name) VALUES (1, 'Second device')",
                 [],

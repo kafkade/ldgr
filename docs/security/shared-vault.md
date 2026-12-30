@@ -38,10 +38,16 @@ The format is at version 0 until kafkade-core's Phase 4: use only data you can a
 | --- | --- |
 | `library.khdr` | Key header, complete form. Written last when a vault is created |
 | `library.khdr.pending` | A changed header before it replaces `library.khdr`. Discarded at the next open |
-| `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database |
+| `library.khdr.tmp-` + 32 hexadecimal digits | The header's temporary file while a new vault's header is written |
+| `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database. It appears only once fully created and migrated |
 | `library.db.kchk` | The key check |
+| `library.db.creating-…`, `library.db.kchk.tmp-…` (16 hexadecimal digits) | kafkade-store's temporary files while it creates the database or writes the key check; never a library |
 | `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files; backup and export skip them |
 | `vault.ldgr`, `vault.db…` | A vault from an earlier test build ([vault v1](vault-format-spec.md)). Never opened or changed; only reset removes it |
+
+Creating a vault asks kafkade-store whether any of the library's files is already there, and refuses if one is.
+Cleaning up an interrupted creation, and reset, remove only the names in this table (the vault v1 names too, for
+reset); any other file in the folder is left alone.
 
 ## Keychain items (device only, never synced)
 
