@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-30
 
-**Status**: Draft
+**Status**: Accepted
 
 **Input**: User description: "there are some screens in ldgr that don't follow the design adopted by the app, I have noticed the settings screen, the new master password screen and some import and export screens. Take a look at those screens and propose mockups for all the screens that are currently not following the app design"
 
@@ -126,7 +126,8 @@ accessibility text size.
   never system white on the dark-mode accent (#432).
 - Mac: the same screens open as sheets or panes. Prominent buttons in Mac sheets use Accent
   Fill with a white label (#432). Mac UI tests still find dialog buttons by title.
-- Disabled prominent actions read as unavailable in words and tone, not only by opacity.
+- Disabled prominent actions step down in fill and label tone, not only by opacity, and the
+  reason is written nearby (FR-008).
 - Multi-commodity totals in the account tree stack one amount per line, all ink.
 - A long vault name, account name or error message wraps; nothing is clipped.
 
@@ -134,7 +135,7 @@ accessibility text size.
 
 ### Functional Requirements
 
-- **FR-001**: Every in-scope screen (listed under Current behavior) MUST show the concourse
+- **FR-001**: Every in-scope screen (listed in [contracts/ui.md](contracts/ui.md)) MUST show the concourse
   ground behind white grouped cards in both appearances, like the conforming screens.
 - **FR-002**: No in-scope screen MAY use system red, green, orange or blue, or the system
   accent, for text, icons, bars or fills. Errors and destructive actions MUST use ember text,
@@ -143,9 +144,10 @@ accessibility text size.
   figures and show negatives with the true minus sign (−), whatever its sign or origin.
 - **FR-004**: Inferred amounts MUST be marked by the word "inferred" in muted text, never by
   colour alone.
-- **FR-005**: Dates on in-scope screens MUST be shown in the owner's locale in the abbreviated
-  form the Transactions list uses, never as ISO `YYYY-MM-DD` strings. Dates that are typed
-  keep the system date picker.
+- **FR-005**: Dates on in-scope screens MUST be shown in the owner's locale, never as ISO
+  `YYYY-MM-DD` strings: abbreviated month and day ("Dec 5", as the Transactions list) in lists
+  and registers, and with the year ("Dec 1, 2026") where nothing else on screen gives the year.
+  Dates that are typed keep the system date picker.
 - **FR-006**: Password strength MUST be stated in words. Any bar beside it MUST carry no
   meaning by colour alone and use no green or orange.
 - **FR-007**: Vault creation and the new master password after recovery MUST show ldgr's glyph
@@ -155,13 +157,16 @@ accessibility text size.
   Unlock now does. This absorbs the vault-creation and recovery-kit scope of #402.
 - **FR-008**: The primary in-form action of each in-scope form (Continue, Save, Save and
   Continue, Confirm and Create Vault, Open Vault) MUST be a prominent ldgr action, not a plain
-  text row. Its unavailable state MUST read in tone and words.
+  text row. Its unavailable state MUST differ in fill and label tone, not by opacity alone, and
+  the reason it's unavailable MUST be on screen in words (for example the strength word, "Passwords
+  don't match", or "30 of 30 characters").
 - **FR-009**: Mac sheets on in-scope screens MUST use Accent Fill with a white label for their
   default action in both appearances (#432).
-- **FR-010**: Settings MUST NOT show entries for features that are dormant in the alpha (D2).
+- **FR-010**: No screen, toolbar, sidebar or menu MAY show entries for features that are dormant
+  in the alpha (D2).
 - **FR-011**: Behaviour, copy, accessibility identifiers and VoiceOver labels MUST stay as they
-  are, except copy changes this spec names (D4) and labels that must change because an
-  element changes.
+  are, except the copy changes listed under "Copy changes the mockups propose" (Decisions) and
+  labels that must change because an element changes.
 - **FR-012**: Every in-scope screen MUST meet the accessibility baseline (N-10): VoiceOver
   labels, Dynamic Type up to accessibility sizes without truncating names or amounts, and text
   contrast of at least 4.5:1 in both appearances.
@@ -170,13 +175,16 @@ accessibility text size.
   so later screens can follow it.
 - **FR-014**: The opt-in design screenshots MUST cover every in-scope screen in light, dark and
   large text, so later drift is visible in review.
-- **FR-015**: On the Mac, in-scope sheets and windows MUST be sized to their content (no sheet
-  that cuts off its content), MUST NOT clip labels or show placeholders as labels, and MUST lay
-  out cards on the ground like the Mac Transactions surfaces.
+- **FR-015**: On the Mac, in-scope sheets and windows MUST be sized so that none of their content
+  is cut off (fitted to their content, or a fixed size that fits it, such as Settings and its
+  sub-screens), MUST NOT clip labels or show placeholders as labels, and MUST lay out cards on
+  the ground like the Mac Transactions surfaces.
 
 ### Key Entities
 
-None: this feature changes presentation only.
+No persisted entities. One read-only field is added for display: each register row also lists
+the accounts of the transaction's other postings, so the register can show its route
+("Utilities ← Checking"); see [data-model.md](data-model.md).
 
 ## Success Criteria *(mandatory)*
 
@@ -191,8 +199,8 @@ None: this feature changes presentation only.
   by the maintainer from the screenshot set.
 - **SC-005**: Every in-scope screen passes the iPhone accessibility audit in its UI tests, with
   no new findings.
-- **SC-006**: Existing UI tests pass unchanged, apart from tests updated for a copy change this
-  spec names.
+- **SC-006**: Existing UI tests pass unchanged, apart from tests updated for a copy change listed
+  under "Copy changes the mockups propose".
 
 ## Assumptions
 
@@ -395,3 +403,4 @@ instead of "Sync & Settings".
 
 | Date | Gate | Decision |
 | --- | --- | --- |
+| 2026-12-30 | Spec | Accepted by the maintainer (D1–D13 decided: the recommendations) |
