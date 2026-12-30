@@ -89,6 +89,10 @@ struct UnlockView: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             #else
             .toolbarBackground(.hidden, for: .windowToolbar)
+            // The system draws the window title in dark text, unreadable on the
+            // navy; the wordmark names the app. The window keeps its title for
+            // the Window menu and VoiceOver.
+            .toolbar(removing: .title)
             #endif
             .task {
                 // Offer device unlock right away. The attempt is bound to the
