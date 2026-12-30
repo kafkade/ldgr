@@ -70,7 +70,8 @@ and unlock again. `VaultUITests` covers the same journey:
 On the same Mac, on `main` (v0.2.2) and then on this branch:
 
 ```sh
-cargo test -p ldgr-ffi --release key_header_unlock_baseline -- --ignored --nocapture
+cargo test -p ldgr-ffi --release vault_creation_write_baseline -- --ignored --nocapture
 ```
 
-Compare the `VAULT create … median=` lines; this branch's is within 10% of `main`'s.
+Compare the `VAULT write median=` lines; this branch's is within 10% of `main`'s. On `main` the test doesn't exist:
+add it there temporarily (plan Revision 1).

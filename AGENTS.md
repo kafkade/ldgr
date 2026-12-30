@@ -16,7 +16,7 @@ key policy ([ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)): XChaC
 header and 30-character recovery code, the shared pointer instead of ADR-013's registry, and the shared backup
 file, which only its own passphrase opens. Storage and keys come in kafkade-core's Phase 1 (ldgr is the
 Protected pilot), backups in Phase 2 and sync in Phase 3. The app uses kafkade-core's keys and safe store since
-spec 003 (kafkade-core `v0.2.2`); backups and sync are still to come. Old ldgr formats get no import or
+spec 003 (kafkade-core `v0.3.0` since spec 004); backups and sync are still to come. Old ldgr formats get no import or
 compatibility path.
 Until kafkade-core's Phase 4, use only data you can afford to lose.
 

@@ -128,28 +128,45 @@ None.
 
 | Criterion | Command or procedure | Result | Evidence |
 | --- | --- | --- | --- |
-| FR-001 | `grep -n 'kafkade-core' Cargo.toml apps/ios/project.yml` and `cargo tree -p ldgr-ffi -e normal,dev` show only `0.3.0`; CI builds both Apple jobs | Pending | |
-| FR-002 | Code review: no `migrate`/`schema::initialize` after `create`; `interrupted_creation_after_every_step` and `vault_lifecycle_create_lock_unlock` pass | Pending | |
-| FR-003 | `interrupted_creation_after_every_step`, `lock_before_the_header_cancels_creation_cleanly`, `c3_c4_an_interrupted_creation` | Pending | |
-| FR-004 | `a_foreign_store_appearing_before_creation_survives` (`NotCreated`), `interrupted_creation_after_every_step` at `CreateSchema` and `CreateHeaderTemp` (published library removed by the next creation) | Pending | |
-| FR-005 | `creation_leftovers_are_removed_by_exact_name`; reset test with a look-alike file | Pending | |
-| FR-006 | `a_foreign_store_appearing_between_the_two_steps_survives`, `a_store_without_a_header_is_not_overwritten` | Pending | |
-| FR-007 | `cargo test -p ldgr-ffi` (every refusal and lifecycle test from spec 003); `VaultUITests` on iPhone Simulator and macOS | Pending | |
-| FR-008 | Code review against the [error mapping](data-model.md#error-mapping); `c2_no_secret_in_error_text`; `git diff --exit-code main -- crates/ldgr-ffi/src/ldgr.udl bindings/swift/Sources` | Pending | |
-| FR-009 | `refusal_l27_wal_with_a_stray_journal`, `refusal_l28_an_open_library_keeps_its_locks`, plus FR-004–FR-006's tests for L23–L26 as they apply | Pending | |
-| FR-010 | `cargo test -p ldgr-ffi vault::shared_checks` | Pending | |
-| FR-011 | `cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features`; `cargo test -p ldgr-ffi --features server-sync` | Pending | |
-| FR-012 | `npx markdownlint-cli2`; review of the four documents, `CHANGELOG.md` and the pilot report | Pending | |
-| SC-001 | `interrupted_creation_after_every_step` and `c3_c4_an_interrupted_creation` (every point and tick) | Pending | |
-| SC-002 | `cargo test -p ldgr-ffi --release key_header_unlock_baseline -- --ignored --nocapture` on `main` and on this branch, same Mac: `VAULT create` median within 10% | Pending | |
-| SC-003 | `creation_leftovers_are_removed_by_exact_name` | Pending | |
-| SC-004 | `refusal_l28_an_open_library_keeps_its_locks` (child process finds the library busy) | Pending | |
-| SC-005 | The pull request's CI: aggregate `CI` green, including both Apple jobs and the shared checks | Pending | |
+| FR-001 | `grep -n 'kafkade-core' Cargo.toml apps/ios/project.yml` and `cargo tree -p ldgr-ffi -e normal,dev` show only `0.3.0`; CI builds both Apple jobs | Pass | `Cargo.lock`: kafkade-crypt, -store, -testkit `v0.3.0#b8be6546`; `project.yml` KafkadeKit `exactVersion: 0.3.0`; both Apple builds ran locally |
+| FR-002 | Code review: no `migrate`/`schema::initialize` after `create`; `interrupted_creation_after_every_step` and `vault_lifecycle_create_lock_unlock` pass | Pass | `publish_new_vault` calls `create(…, &schema::MIGRATIONS, last_step())` with no `initialize` after it; `interrupted_creation_after_every_step`, `vault_lifecycle_create_lock_unlock` pass |
+| FR-003 | `interrupted_creation_after_every_step`, `lock_before_the_header_cancels_creation_cleanly`, `c3_c4_an_interrupted_creation` | Pass | Those tests plus `lock_before_the_header_cancels_creation_cleanly` and `c3_c4_an_interrupted_creation` pass |
+| FR-004 | `a_foreign_store_appearing_before_creation_survives` (`NotCreated`), `interrupted_creation_after_every_step` at `CreateSchema` and `CreateHeaderTemp` (published library removed by the next creation) | Pass | `create_error` + `created.set(e.published())`; `a_foreign_store_appearing_before_creation_survives` (`NotCreated(AlreadyExists)`) and the `CreateSchema`/`CreateHeaderTemp` interruption cases pass |
+| FR-005 | `creation_leftovers_are_removed_by_exact_name`; reset test with a look-alike file | Pass | `creation_leftovers_are_removed_by_exact_name`, `reset_removes_library_and_v1_files` (look-alikes kept) pass |
+| FR-006 | `a_foreign_store_appearing_between_the_two_steps_survives`, `a_store_without_a_header_is_not_overwritten` | Pass | `a_foreign_store_appearing_between_the_two_steps_survives`, `a_store_without_a_header_is_not_overwritten` pass |
+| FR-007 | `cargo test -p ldgr-ffi` (every refusal and lifecycle test from spec 003); `VaultUITests` on iPhone Simulator and macOS | Pass | `cargo test -p ldgr-ffi -p uniffi-bindgen`: 141 passed; `VaultUITests` 5/5 on iPhone Simulator and macOS; ldgrTests 47 (iOS) / 46 (macOS) |
+| FR-008 | Code review against the [error mapping](data-model.md#error-mapping); `c2_no_secret_in_error_text`; `git diff --exit-code main -- crates/ldgr-ffi/src/ldgr.udl bindings/swift/Sources` | Pass | Mapping as data-model; `c2_no_secret_in_error_text` passes; `git diff --exit-code main -- crates/ldgr-ffi/src/ldgr.udl bindings/swift/Sources` empty |
+| FR-009 | `refusal_l27_wal_with_a_stray_journal`, `refusal_l28_an_open_library_keeps_its_locks`, plus FR-004–FR-006's tests for L23–L26 as they apply | Pass | `refusal_l27_wal_with_a_stray_journal`, `refusal_l28_an_open_library_keeps_its_locks` pass; L23–L26 through FR-004–FR-006 tests; L25 left to kafkade-store (research R10) |
+| FR-010 | `cargo test -p ldgr-ffi vault::shared_checks` | Pass | `cargo test -p ldgr-ffi vault::shared_checks`: C1–C4 pass with unchanged expected points |
+| FR-011 | `cargo test -p ldgr-cli -p ldgr-server -p ldgr-wasm --all-features`; `cargo test -p ldgr-ffi --features server-sync` | Pass (with a pre-existing failure) | Dormant crates: 145 passed. `cargo test -p ldgr-ffi --features server-sync`: 5 sync tests fail at the stand-in's device-unlock refusal, identically on `main` (Revision 4); the stand-in moved to the new `create` |
+| FR-012 | `npx markdownlint-cli2`; review of the four documents, `CHANGELOG.md` and the pilot report | Pass | `AGENTS.md`, `apps/ios/README.md`, `docs/security/shared-vault.md`, `CHANGELOG.md`, pilot report updated; `npx markdownlint-cli2`: 0 issues |
+| SC-001 | `interrupted_creation_after_every_step` and `c3_c4_an_interrupted_creation` (every point and tick) | Pass | `interrupted_creation_after_every_step` and `c3_c4_an_interrupted_creation` (every point and tick) pass |
+| SC-002 | `cargo test -p ldgr-ffi --release vault_creation_write_baseline -- --ignored --nocapture` on `main` and on this branch, same Mac: `VAULT write` median within 10% (Revision 1) | Pass | `VAULT write` median 29.7 / 30.2 ms (v0.3.0) vs 29.1 / 30.2 ms (v0.2.2), maintainer's Mac, release |
+| SC-003 | `creation_leftovers_are_removed_by_exact_name` | Pass | `creation_leftovers_are_removed_by_exact_name` passes |
+| SC-004 | `refusal_l28_an_open_library_keeps_its_locks` (child process finds the library busy) | Pass | `refusal_l28_an_open_library_keeps_its_locks`: the child finds the library busy after ldgr's second open |
+| SC-005 | The pull request's CI: aggregate `CI` green, including both Apple jobs and the shared checks | Pending | Local equivalents pass (gating Rust checks, both Apple platforms); CI on the pull request will confirm |
 
 ## Revisions
+
+### 2026-12-29 — implementation (for the maintainer's review)
+
+1. **SC-002's measurement.** `key_header_unlock_baseline` times only kafkade-crypt's `create_vault` (password
+   hashing), which `v0.3.0` doesn't change, so it can't show creation time. Implementation adds
+   `vault_creation_write_baseline` (`#[ignore]`, in `crates/ldgr-ffi/src/vault/tests.rs`), which times
+   `confirm_vault_creation`: the library, its name, the header and the unlock after it. The verification row uses it.
+2. **T010** updated the existing `reset_removes_library_and_v1_files` instead of adding a separate reset test: it
+   used `library.khdr.tmp-1` and `library.db.creating-1`, which only the old prefix rule removed. It now uses the
+   generated names and checks look-alikes stay.
+3. **Order.** Removing `DATABASE_FILES` and `LIBRARY_PREFIX` (T003) needed the exact-name cleanup and reset
+   (T012, T013) in the same step to build, so those were written before their tests (T008, T010).
+4. **Dormant `server-sync` tests.** Five tests that use the second-device stand-in fail with "unlock with your
+   master password once to use device unlock again", on `main` (`v0.2.2`) as on this branch: spec 003's rule for a
+   vault-key unlock with nothing remembered. The stand-in moved to the new `create` (T006); the dormant sync path is
+   paused (ADR-016), so the failures are left as they are and reported here.
 
 ## Approval
 
 | Date | Gate | Decision |
 | --- | --- | --- |
 | 2026-12-29 | Plan | Approved by the maintainer. Implementation isn't authorized by this |
+| 2026-12-29 | Implementation | Authorized by the maintainer (`/speckit-implement`) |

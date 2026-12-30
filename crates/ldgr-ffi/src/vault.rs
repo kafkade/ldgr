@@ -10,8 +10,10 @@
 //! | --- | --- |
 //! | `library.khdr` | The Protected key header, complete form. Written last when creating; replaced by a rename |
 //! | `library.khdr.pending` | A changed header before it replaces `library.khdr`; discarded if found at open |
+//! | `library.khdr.tmp-<32 hex>` | The header's temporary file while it is published |
 //! | `library.db` (+ `-journal`, `-wal`, `-shm`) | The `SQLCipher` library, created and opened only by `kafkade-store` |
 //! | `library.db.kchk` | Its key check, written by `kafkade-store` |
+//! | `library.db.creating-<16 hex>`, `library.db.kchk.tmp-<16 hex>` | `kafkade-store`'s leftovers, never a library |
 //! | `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files (kafkade-store has no lease, S2) |
 //! | `vault.ldgr`, `vault.db*`, `vault.db.plaintext.bak*`, … | Vault v1 from earlier builds: detected by name only, never opened or changed, removed only by reset |
 //!
@@ -19,10 +21,13 @@
 //!
 //! [`LdgrVault::begin_vault_creation`] checks ldgr's policy, then `NewPassword::new`, then
 //! `kafkade_crypt::create_vault` at `HashingSettings::DEFAULT`, and keeps the new vault in memory: nothing is
-//! written. Confirming reads the typed code with `RecoveryCode::read_typed`, then, under `.create.lock`, writes
-//! `.create.pending`, creates `library.db` with `kafkade_store::create`, runs the `ldgr` migration set, writes the
-//! name and the remembered revision, and writes `library.khdr` last (temporary file and link). A library without
-//! `library.khdr` was never finished; `.create.pending` proves which leftovers the next creation may remove.
+//! written. Confirming reads the typed code with `RecoveryCode::read_typed`, then, under `.create.lock`, asks
+//! `kafkade_store::inspect` whether any of the library's files is there (refused if so), writes `.create.pending`,
+//! creates `library.db` with `kafkade_store::create` and the `ldgr` migration set (the library appears only once
+//! migrated), writes the name and the remembered revision, and writes `library.khdr` last (temporary file and
+//! link). A library without `library.khdr` was never finished; `.create.pending` proves which files the next
+//! creation may remove. Cleanup and reset remove files by exact name only: the library's files and leftovers as
+//! `kafkade_store::LibraryPaths` names them, and ldgr's own above (spec 004).
 //!
 //! # Unlocking (research R4, R5, R7)
 //!
@@ -47,8 +52,11 @@ use kafkade_crypt::{
     AppId, CodeError, CryptError, DatabaseKey, HashingSettings, KeyHeader, LibraryId, NewPassword,
     NewVault, Password, RecoveryCode, Remembered, VaultKey,
 };
-use kafkade_store::{KeyCheckState, OpenError, Opened, Progress, Provider, Repair};
+use kafkade_store::{
+    CreateError, KeyCheckState, LibraryPaths, OpenError, Opened, Progress, Provider, Repair,
+};
 use ldgr_core::crypto::passphrase::{self, PassphraseError};
+use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::schema;
 use rusqlite::{Connection, OptionalExtension};
 use zeroize::Zeroizing;
@@ -79,17 +87,21 @@ pub(crate) const CREATE_MARKER: &str = ".create.pending";
 pub(crate) const CREATE_LOCK: &str = ".create.lock";
 pub(crate) const OPEN_LOCK: &str = ".open.lock";
 
-/// The database and the files SQLite and kafkade-store keep beside it.
-const DATABASE_FILES: [&str; 5] = [
-    "library.db",
-    "library.db-journal",
-    "library.db-wal",
-    "library.db-shm",
-    "library.db.kchk",
-];
+/// The start of the header's temporary file while it is published (`publish_new_file`), followed by 32 lowercase
+/// hexadecimal digits.
+const HEADER_TEMP_PREFIX: &str = "library.khdr.tmp-";
 
-/// Prefix of every file of the library, including temporaries.
-const LIBRARY_PREFIX: &str = "library.";
+/// ldgr's own leftovers beside the library, by exact name (spec 004, research R5): a changed header that never
+/// replaced `library.khdr`, and the header's temporary file.
+fn is_ldgr_leftover(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name == PENDING_HEADER
+        || name.strip_prefix(HEADER_TEMP_PREFIX).is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
 
 /// Vault v1 (earlier builds), including leftovers of its creation and plaintext migration. Recognised by name only.
 pub(crate) const V1_FILES: &[&str] = &[
@@ -337,6 +349,18 @@ pub(crate) fn open_error(e: OpenError, by: UnlockedBy) -> LdgrError {
     }
 }
 
+/// `kafkade-store`'s creation results (spec 004, data model "Error mapping"): the opening error it carries, or a
+/// migration failure mapped as running the migration set maps it.
+pub(crate) fn create_error(e: CreateError) -> LdgrError {
+    match e {
+        CreateError::NotCreated(e)
+        | CreateError::PublishedWithoutKeyCheck(e)
+        | CreateError::Published(e) => open_error(e, UnlockedBy::Password),
+        CreateError::Migration(e) => StorageError::Migration(e).into(),
+        _ => LdgrError::StoreUnreadable,
+    }
+}
+
 // ── Remembered revision (research R5) ──────────────────────────────────────────
 
 pub(crate) fn remembered_to_ffi(r: Remembered) -> FfiRemembered {
@@ -545,8 +569,23 @@ impl LdgrVault {
         V1_FILES.iter().any(|n| self.path(n).exists())
     }
 
+    /// The library's five files, named by kafkade-store.
+    fn library_files(&self) -> Vec<PathBuf> {
+        LibraryPaths::new(&self.path(DATABASE)).map_or_else(Vec::new, |p| {
+            [
+                p.database(),
+                p.journal(),
+                p.log(),
+                p.log_index(),
+                p.key_check(),
+            ]
+            .map(Path::to_path_buf)
+            .to_vec()
+        })
+    }
+
     fn has_database_files(&self) -> bool {
-        DATABASE_FILES.iter().any(|n| self.path(n).exists())
+        self.library_files().iter().any(|p| p.exists())
     }
 
     /// Whether `library.khdr` is a newer key-header format than this build reads (K10), read without a key.
@@ -698,23 +737,60 @@ impl LdgrVault {
         self.publish_new_vault(pending, generation)
     }
 
-    /// Remove what an interrupted creation left (proved by `.create.pending`): never `library.khdr`.
+    /// Remove what an interrupted creation left (proved by `.create.pending`), by exact name only: the library's
+    /// files, kafkade-store's leftovers and ldgr's own (spec 004, research R5). Never `library.khdr`.
     fn remove_creation_leftovers(&self) {
-        if let Ok(entries) = std::fs::read_dir(&self.vault_dir) {
-            for entry in entries.filter_map(Result::ok) {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with(LIBRARY_PREFIX) && name != HEADER {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
+        for path in self.library_files() {
+            let _ = std::fs::remove_file(path);
+        }
+        for path in self.named_leftovers() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
+    /// The folder entries that are kafkade-store's or ldgr's leftovers, by exact name.
+    fn named_leftovers(&self) -> Vec<PathBuf> {
+        let Some(paths) = LibraryPaths::new(&self.path(DATABASE)) else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(&self.vault_dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| paths.leftover(name).is_some() || is_ldgr_leftover(name))
+            .map(|name| self.vault_dir.join(name))
+            .collect()
+    }
+
     fn remove_database_files(&self) {
-        for name in DATABASE_FILES {
-            let _ = std::fs::remove_file(self.path(name));
+        for path in self.library_files() {
+            let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// Make the place for a new library empty, under the creation lock: an interrupted attempt's files go (proved by
+    /// the marker), then kafkade-store decides (spec 004, research R4). Any of the library's files refuses; its
+    /// leftovers don't count, and `create` removes them.
+    fn ensure_empty_for_creation(
+        &self,
+        db_key: &DatabaseKey,
+        app: &AppId,
+    ) -> Result<(), LdgrError> {
+        if self.path(CREATE_MARKER).exists() {
+            // Without a header nothing can open these files (the vault key was never kept), so they are the
+            // interrupted attempt's to discard.
+            self.remove_creation_leftovers();
+        }
+        let inspection = kafkade_store::inspect(&self.path(DATABASE), db_key, app, PROVIDER)
+            .map_err(|e| open_error(e, UnlockedBy::Password))?;
+        if inspection.present.any_library_file() {
+            return Err(LdgrError::Conflict(
+                "a working store exists without a vault header; not overwriting it".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn publish_new_vault(
@@ -736,15 +812,11 @@ impl LdgrVault {
             ));
         }
         let marker = self.path(CREATE_MARKER);
-        if marker.exists() {
-            // Without a header nothing can open these files (the vault key was never kept), so they are the
-            // interrupted attempt's to discard.
-            self.remove_creation_leftovers();
-        } else if self.has_database_files() {
-            return Err(LdgrError::Conflict(
-                "a working store exists without a vault header; not overwriting it".to_string(),
-            ));
-        }
+        let app = app();
+        let vault = &pending.vault;
+        let header = header_remembered(&vault.header);
+        let db_key = vault.vault_key.database_key(&app, &vault.library_id);
+        self.ensure_empty_for_creation(&db_key, &app)?;
 
         // Last point to cancel with nothing written.
         self.hook("create_after_kdf");
@@ -765,20 +837,21 @@ impl LdgrVault {
         };
         fail_after(Step::CreateMarker).map_err(abort)?;
 
-        let app = app();
-        let vault = &pending.vault;
-        let header = header_remembered(&vault.header);
-        let db_key = vault.vault_key.database_key(&app, &vault.library_id);
         self.hook("before_store_create");
-        let library = match kafkade_store::create(&self.path(DATABASE), &db_key, &app, PROVIDER) {
+        // The store builds and migrates the library before it appears at its path (spec 004, research R2), and says
+        // what a failed call left (R3): only a library this call published is this attempt's to remove.
+        let library = match kafkade_store::create(
+            &self.path(DATABASE),
+            &db_key,
+            &app,
+            PROVIDER,
+            &schema::MIGRATIONS,
+            schema::MIGRATIONS.last_step(),
+        ) {
             Ok(library) => library,
             Err(e) => {
-                // Under the creation lock, with no database files before this attempt, any there now are this
-                // attempt's (`create` can fail after putting the database in place): discard them with the marker.
-                if e != OpenError::AlreadyExists && self.has_database_files() {
-                    created.set(true);
-                }
-                return Err(abort(open_error(e, UnlockedBy::Password)));
+                created.set(e.published());
+                return Err(abort(create_error(e)));
             }
         };
         created.set(true);
@@ -788,7 +861,6 @@ impl LdgrVault {
         (|| -> Result<(), LdgrError> {
             tick_on(&mut conn)?;
             conn.busy_timeout(Duration::from_secs(5))?;
-            schema::initialize(&mut conn)?;
             conn.execute(
                 "INSERT INTO vault_metadata (id, name) VALUES (1, ?1)",
                 [&pending.name],
@@ -1219,20 +1291,15 @@ impl LdgrVault {
         let _create = CreationLock::acquire(&self.vault_dir)?;
         let _lease = OpenLease::exclusive_now(&self.vault_dir)?;
         self.hook("reset_locked");
-        let mut names: Vec<std::ffi::OsString> = V1_FILES.iter().map(Into::into).collect();
-        names.push(CREATE_MARKER.into());
-        for entry in std::fs::read_dir(&self.vault_dir)?.filter_map(Result::ok) {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(LIBRARY_PREFIX)
-            {
-                names.push(entry.file_name());
-            }
-        }
+        let mut names: Vec<PathBuf> = V1_FILES.iter().map(|n| self.path(n)).collect();
+        names.push(self.path(CREATE_MARKER));
+        names.push(self.path(HEADER));
+        // By exact name only (spec 004, research R5): a file nobody named stays, and blocks nothing.
+        names.extend(self.library_files());
+        names.extend(self.named_leftovers());
         let mut failed = 0usize;
-        for name in names {
-            match std::fs::remove_file(self.vault_dir.join(name)) {
+        for path in names {
+            match std::fs::remove_file(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => failed += 1,

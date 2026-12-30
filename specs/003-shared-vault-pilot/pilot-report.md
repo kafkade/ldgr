@@ -2,7 +2,8 @@
 
 Draft for the maintainer to file in kafkade-core (kafkade/kafkade-core#25) and link from #455. From
 spec [003](spec.md), implemented 2026-12-27 against kafkade-core `v0.2.0` (`542b1b2`), moved to `v0.2.1`
-(`317929b`) on 2026-12-28, with KafkadeKit and `kafkade-testkit` adopted on 2026-12-29, all moved to `v0.2.2` (`0e481cc`) the same day.
+(`317929b`) on 2026-12-28, with KafkadeKit and `kafkade-testkit` adopted on 2026-12-29, all moved to `v0.2.2` (`0e481cc`) the same day,
+and to `v0.3.0` (`b8be654`) by spec [004](../004-kafkade-core-v0-3-0/spec.md) (see [below](#kafkade-core-v030)).
 
 ## Password hashing (spec 004 D2)
 
@@ -29,7 +30,7 @@ any of them with its own format code.
 | S3 | `argon2` is built without its `parallel` feature | 4 lanes take as long as 1 (table above), so lanes above 1 give the app nothing | Decide the lane count with the device timings; enable `parallel` if lanes above 1 are meant to shorten unlocks |
 | S4 | The header's hashing settings and salt aren't readable | ldgr's dormant two-secret sign-in can't read them; ldgr's tests read the settings at byte offsets | Read-only accessors for the settings |
 | S5 | `RecoveryCode` has no equality | Confirming a typed code compares `display()` strings | `PartialEq` in constant time |
-| S6 | `kafkade_store::create` uses its own temporary name | ldgr can only prove which leftover files an interrupted creation owns through its own marker file | Document the temporary name, or report it from `create` |
+| S6 | `kafkade_store::create` uses its own temporary name | ldgr can only prove which leftover files an interrupted creation owns through its own marker file | Fixed in `v0.3.0`: `LibraryPaths` and `Leftover` name the files and leftovers. ldgr keeps its marker for a library created but not yet given its key header |
 | S7 | The provider check is exact, and Cargo can unify an OpenSSL SQLCipher into an Apple build when other crates in the workspace need it | A workspace that builds dormant crates alongside the app had to add a feature to name OpenSSL there | Note it in the conventions for apps with several crates |
 | S8 | The NFC-normalized password isn't exposed | ldgr normalizes once more, only to score the password with `zxcvbn` | `NewPassword` exposes the normalized text for scoring |
 | S9 | `open` repairs a journal before the app can check its remembered revision | A rolled-back library's journal may be repaired before ldgr refuses it | A read-only step that lets the app check before any repair |
@@ -40,3 +41,25 @@ any of them with its own format code.
 | S14 | `KafkadeTestSupport` links its own copy of `KafkadeKeychain` into an app's test bundle | Builds and runs, but two copies of the module exist in app-hosted tests | Consider a dynamic product or document it |
 | S15 | An `Interruption`'s secrets are fixed when it's built, but vaults made in each run have random keys | ldgr's runs name only the made-up password as a secret, and each check scans the run's folder for that run's keys before reopening | Let a check add secrets found during the run |
 | S16 | The shared checks can't see SQLite's temporary files, and SQLCipher doesn't encrypt them | ldgr's temporary test was replaced once `v0.2.2` made `kafkade-store` keep temporary storage in memory and refuse code that can't (L19, L20) | Fixed in `v0.2.2` |
+| S17 | `inspect` needs the database key, and the conventions' launch rule reads as if every app has its key at launch | A Protected app can't inspect before unlock; ldgr inspects only while creating, and its keyless store state checks names through `LibraryPaths` | A keyless report of which names are present (`Present` without the key), or say in the conventions that Protected apps inspect when they hold the key |
+| S18 | Showing row L28 for an app's own calls needs a second process | ldgr's tests run the test binary again as a child to see whether the library is busy | A helper in `kafkade-testkit` that opens a library from another process |
+| S19 | Apps keep files beside a library (ldgr: `library.khdr`, `library.khdr.pending`, `library.khdr.tmp-…`) under names the store doesn't reserve | Exact-name cleanup works, but nothing stops a future store name from meeting an app's | A documented namespace for app files beside a library |
+
+## kafkade-core v0.3.0
+
+Moved on 2026-12-29 by spec [004](../004-kafkade-core-v0-3-0/spec.md): every `kafkade-*` crate and KafkadeKit at
+`v0.3.0` (`b8be654`). What changed in ldgr:
+
+- Creating passes the `ldgr` migration set to `kafkade_store::create`, so the database appears only once migrated;
+  a failed attempt is undone from what `CreateError` says it published.
+- Before creating, `kafkade_store::inspect` with the new key decides whether the place is empty; leftovers don't
+  count.
+- Cleanup after an interrupted creation, and reset, remove only exact names: the library's files and leftovers from
+  `LibraryPaths`, and ldgr's own. Look-alike names stay (test `creation_leftovers_are_removed_by_exact_name`).
+- ldgr's own tests show rows L27 (`refusal_l27_wal_with_a_stray_journal`) and L28
+  (`refusal_l28_an_open_library_keeps_its_locks`, with a child process) through ldgr's calls. Both pass.
+- The shared checks C1–C4 pass with the same expected points as on `v0.2.2`.
+- Writing a new vault (`vault_creation_write_baseline`, release, maintainer's Mac, two runs each): 29.7 and 30.2 ms
+  median on `v0.3.0`, 29.1 and 30.2 ms on `v0.2.2`.
+
+New findings: S17 to S19 above; S6 is answered.
