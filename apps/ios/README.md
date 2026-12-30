@@ -135,6 +135,12 @@ and a screenshot and say which screen is showing. Screens carry accessibility id
 named `screen.element` (`setup.password`, `recovery.code`, `unlock.submit`,
 `sidebar.accounts`, `account.Assets:Bank:Checking`, `register.balance`).
 
+A `Label` with an SF Symbol and a message (an error, a warning) gets
+`.accessibilityElement(children: .ignore)`, so it is one element whose label is the message.
+Otherwise the symbol is a separate element labelled "Warning", and on iOS 26.5 a test
+looking for the message, or VoiceOver, can land on the symbol instead
+(`RecoveryCodeView`, `RecoveryUnlockView`, `StoreProblemView`).
+
 No hook writes a recovery code or key anywhere: tests read the recovery code from
 `recovery.code` on screen (its spoken label, six groups of five characters) and keep it in
 memory. `LdgrUITestCase.createVault()` creates a vault through setup and returns the code.
