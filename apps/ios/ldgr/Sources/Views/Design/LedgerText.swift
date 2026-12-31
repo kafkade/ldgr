@@ -8,12 +8,16 @@ struct AmountText: View {
     enum Tone { case ink, paper }
 
     let amount: CommodityAmount
-    var precisions = DisplayPrecisions()
+    /// `nil`: the environment's (the owner's number format).
+    var precisions: DisplayPrecisions?
     var tone: Tone = .ink
     var mutedCommodity = false
     var font: Font = .body
 
+    @Environment(\.displayPrecisions) private var environmentPrecisions
+
     var body: some View {
+        let precisions = self.precisions ?? environmentPrecisions
         let shown = amount.shown(precisions)
         Group {
             if mutedCommodity && !amount.commodity.isEmpty {

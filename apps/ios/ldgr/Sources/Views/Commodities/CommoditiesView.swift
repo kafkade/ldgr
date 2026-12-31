@@ -355,6 +355,8 @@ struct CommodityFormView: View {
 
     private var trimmedSymbol: String { symbol.trimmingCharacters(in: .whitespaces) }
 
+    @Environment(\.displayPrecisions) private var precisions
+
     var body: some View {
         NavigationStack {
             Form {
@@ -369,7 +371,7 @@ struct CommodityFormView: View {
                         .autocorrectionDisabled()
                     Stepper("Decimal places: \(places)", value: $places, in: 0...28)
                 } footer: {
-                    Text("Amounts in \(trimmedSymbol.isEmpty ? "this commodity" : trimmedSymbol) are shown with \(places) decimal places, e.g. \(LdgrAmount.display("1234.5", decimalPlaces: UInt32(places)) ?? ""). Stored amounts never change.")
+                    Text("Amounts in \(trimmedSymbol.isEmpty ? "this commodity" : trimmedSymbol) are shown with \(places) decimal places, e.g. \(LdgrAmount.shown("1234.5", decimalPlaces: UInt32(places), format: precisions.format) ?? ""). Stored amounts never change.")
                         .foregroundStyle(Color("LedgerMuted"))
                 }
                 if let errorMessage {

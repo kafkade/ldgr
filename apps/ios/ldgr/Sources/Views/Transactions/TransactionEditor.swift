@@ -22,6 +22,7 @@ struct TransactionEditor: View {
     var onDelete: (() -> Void)?
 
     @Environment(\.locale) private var locale
+    @Environment(\.displayPrecisions) private var precisions
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -325,7 +326,7 @@ struct TransactionEditor: View {
         for (i, p) in check.postings.enumerated() where p.inferred && i < draft.legs.count {
             if let amount = p.amount {
                 inferred[draft.legs[i].id] = InferredAmount(
-                    number: TransactionDraft.trueMinus(LdgrAmount.localized(amount, locale: locale) ?? amount),
+                    number: precisions.exact(amount),
                     commodity: p.commodity
                 )
                 inferredText = inferredText ?? shown(amount, p.commodity)
@@ -344,8 +345,10 @@ struct TransactionEditor: View {
         return (check.problem.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Doesn't balance", false, inferred)
     }
 
+    /// Read-only amounts (inferred, residuals) in the owner's number format,
+    /// unrounded; the amount fields themselves stay ungrouped (spec 006 FR-005).
     private func shown(_ amount: String, _ commodity: String) -> String {
-        let text = TransactionDraft.trueMinus(LdgrAmount.localized(amount, locale: locale) ?? amount)
+        let text = precisions.exact(amount)
         return commodity.isEmpty ? text : "\(text) \(commodity)"
     }
 

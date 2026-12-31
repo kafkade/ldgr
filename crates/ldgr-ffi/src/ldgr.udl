@@ -3,7 +3,7 @@ namespace ldgr {
     string normalize_amount(string amount);
 
     [Throws=LdgrError]
-    string format_amount(string amount, u32 decimal_places);
+    string show_amount(string amount, u32? decimal_places, FfiNumberFormat format);
 
     [Throws=LdgrError]
     string normalize_localized_amount(string amount, FfiNumberFormat format);
@@ -123,6 +123,7 @@ dictionary FfiNumberFormat {
     string? grouping_separator;
     u8 primary_group;
     u8 secondary_group;
+    u8 minimum_grouping_digits = 1;
 };
 
 dictionary FfiTag {
@@ -171,6 +172,7 @@ dictionary FfiRegisterQuery {
     string? end_date;
     sequence<string> statuses;
     string? search;
+    FfiNumberFormat? search_format = null;
     u32 offset;
     u32 limit;
 };

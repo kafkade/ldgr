@@ -79,6 +79,36 @@ final class TransactionDraftTests: XCTestCase {
         XCTAssertEqual(try note.postings(locale: us).map(\.amount), reclass.postings.map(\.amount))
     }
 
+    /// Spec 006 (FR-005, SC-004): in every region the amount fields hold the
+    /// stored amount with only the region's decimal separator, never grouped,
+    /// and an untouched draft sends exactly the stored amounts.
+    @MainActor
+    func testUntouchedDraftsSaveUnchangedInEveryRegion() async throws {
+        let journal = Self.journal + """
+
+        2024-03-06 Reserve
+            Assets:Bank:Savings  1234567.89 USD
+            Equity:Opening
+
+        """
+        let (client, directory, txs) = try await vault(journal)
+        defer { client.close(); try? FileManager.default.removeItem(at: directory) }
+        for id in ["en_US", "de_DE", "fr_FR", "en_IN"] {
+            let locale = Locale(identifier: id)
+            let grouping = NumberFormat(locale: locale).groupingSeparator ?? ""
+            for tx in txs {
+                let draft = TransactionDraft(transaction: tx, locale: locale)
+                let fields = [draft.amountText] + draft.legs.map(\.amountText)
+                XCTAssertFalse(fields.contains { !$0.isEmpty && $0.contains(grouping) }, "\(id) \(tx.description): \(fields)")
+                XCTAssertFalse(draft.hasChanges, "\(id) \(tx.description)")
+                XCTAssertEqual(try draft.postings(locale: locale).map(\.amount), tx.postings.map(\.amount),
+                               "\(id) \(tx.description)")
+            }
+        }
+        let reserve = try XCTUnwrap(txs.first { $0.description == "Reserve" })
+        XCTAssertEqual(TransactionDraft(transaction: reserve, locale: de).amountText, "1234567,89")
+    }
+
     /// The list shows "To ← From" and one amount only for a transfer of one
     /// amount in one commodity; anything else names the accounts.
     @MainActor

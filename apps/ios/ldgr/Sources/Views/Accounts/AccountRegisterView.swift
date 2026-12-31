@@ -49,6 +49,7 @@ struct AccountRegisterView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .searchable(text: $model.search, prompt: "Payee, description or amount")
+            .onChange(of: precisions.format, initial: true) { model.searchFormat = precisions.format }
             .autocorrectionDisabled()
             #if os(iOS)
             .textInputAutocapitalization(.never)

@@ -4,29 +4,69 @@ import LdgrSwift
 
 // MARK: - Display helpers
 
-/// Display precision (decimal places) per defined commodity symbol (R-11).
-/// Amounts in other commodities show exactly as stored.
+/// How amounts are shown: the display precision (decimal places) per defined
+/// commodity symbol (R-11) and the owner's number format (spec 006). Amounts
+/// in other commodities keep every stored decimal. Every read-only amount goes
+/// through here (`LdgrAmount.shown`, one rule in Rust); editable fields don't.
 struct DisplayPrecisions: Equatable {
     var places: [String: UInt32] = [:]
+    var format: NumberFormat = .canonical
 
-    init(_ commodities: [Commodity] = []) {
+    init(_ commodities: [Commodity] = [], format: NumberFormat = .canonical) {
         for c in commodities where c.isDefined {
             if let p = c.decimalPlaces { places[c.symbol] = p }
         }
+        self.format = format
+    }
+
+    /// The same precisions in another number format.
+    func with(format: NumberFormat) -> DisplayPrecisions {
+        var copy = self
+        copy.format = format
+        return copy
     }
 
     /// The number as shown: rounded to the commodity's precision when it has
-    /// one. Never changes what is stored.
+    /// one, grouped and separated in the owner's format, with the true minus.
+    /// Never changes what is stored.
     func number(_ amount: String, commodity: String) -> String {
-        guard let p = places[commodity], let shown = LdgrAmount.display(amount, decimalPlaces: p) else {
-            return amount
-        }
-        return shown
+        LdgrAmount.shown(amount, decimalPlaces: places[commodity], format: format) ?? amount
+    }
+
+    /// The number as shown without rounding (every stored decimal), for the
+    /// transaction editor's read-only parts.
+    func exact(_ amount: String) -> String {
+        LdgrAmount.shown(amount, decimalPlaces: nil, format: format) ?? amount
     }
 }
 
 extension EnvironmentValues {
     @Entry var displayPrecisions = DisplayPrecisions()
+}
+
+/// Passes `precisions` on in the owner's number format (spec 006), read once
+/// per region change rather than per amount: SwiftUI's locale, plus the
+/// system's notice for custom separators (macOS).
+struct AmountFormatting: ViewModifier {
+    let precisions: DisplayPrecisions
+    @Environment(\.locale) private var locale
+    @State private var format: NumberFormat?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.displayPrecisions, precisions.with(format: format ?? NumberFormat(locale: locale)))
+            .onChange(of: locale, initial: true) { format = NumberFormat(locale: locale) }
+            .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
+                format = NumberFormat(locale: locale)
+            }
+    }
+}
+
+extension View {
+    /// Show amounts with `precisions` in the owner's number format.
+    func amountFormatting(_ precisions: DisplayPrecisions) -> some View {
+        modifier(AmountFormatting(precisions: precisions))
+    }
 }
 
 extension CommodityAmount {
@@ -38,11 +78,10 @@ extension CommodityAmount {
     }
 
     /// Exact stored text, e.g. `-50.004 USD`.
-    var display: String { display(DisplayPrecisions()) }
+    var display: String { commodity.isEmpty ? amount : "\(amount) \(commodity)" }
 
-    /// As shown on screen: `display(_:)` with the true minus (U+2212), e.g.
-    /// `−50.00 USD` (The True Minus Rule). Never changes the stored amount;
-    /// `display` stays the exact text for spoken labels and tests.
+    /// As shown on screen, e.g. `−50.00 USD` (The True Minus Rule). Never
+    /// changes the stored amount; `display` stays the exact stored text.
     func shown(_ precisions: DisplayPrecisions) -> String {
         Self.trueMinus(display(precisions))
     }
@@ -59,7 +98,8 @@ extension CommodityAmount {
 
     /// Negative as shown (an amount that rounds to zero isn't).
     func isNegative(_ precisions: DisplayPrecisions) -> Bool {
-        precisions.number(amount, commodity: commodity).hasPrefix("-")
+        let shown = precisions.number(amount, commodity: commodity)
+        return shown.hasPrefix("\u{2212}") || shown.hasPrefix("-")
     }
 }
 
@@ -73,7 +113,7 @@ enum BalanceState: Equatable {
         self = .available(amounts, partial: incomplete)
     }
 
-    /// Spoken/plain form, e.g. "-5.00 USD, 2 EUR", "zero", "unavailable".
+    /// Spoken/plain form, e.g. "−5.00 USD, 2 EUR", "zero", "unavailable".
     func spoken(_ precisions: DisplayPrecisions = DisplayPrecisions()) -> String {
         switch self {
         case .notLoaded: return "not loaded"
@@ -206,6 +246,9 @@ final class RegisterModel {
     // Filters (the view debounces changes to `search`).
     var includeSubaccounts = false
     var search = ""
+    /// The owner's number format, so a search reads amounts as they're shown
+    /// (`1.950,00` in German; spec 006).
+    var searchFormat: NumberFormat?
     var statuses: Set<TransactionKind> = []
     var limitDates = false
     var beginDate = Date()
@@ -228,7 +271,8 @@ final class RegisterModel {
             ? "\(CivilDate.string(from: beginDate))…\(CivilDate.string(from: endDate))"
             : ""
         let kinds = statuses.map(\.rawValue).sorted().joined(separator: ",")
-        return "\(includeSubaccounts)|\(search)|\(kinds)|\(dates)"
+        let format = searchFormat.map { "\($0.decimalSeparator)\($0.groupingSeparator ?? "")" } ?? ""
+        return "\(includeSubaccounts)|\(search)|\(format)|\(kinds)|\(dates)"
     }
 
     func query(offset: Int) -> RegisterQuery {
@@ -246,6 +290,7 @@ final class RegisterModel {
             endDate: end,
             statuses: TransactionKind.allCases.filter(statuses.contains),
             search: trimmed.isEmpty ? nil : trimmed,
+            searchFormat: searchFormat,
             offset: UInt32(clamping: offset),
             limit: Self.pageSize
         )

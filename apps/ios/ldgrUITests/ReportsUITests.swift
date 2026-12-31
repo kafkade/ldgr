@@ -21,9 +21,9 @@ final class ReportsUITests: LdgrUITestCase {
     func testBalanceSheetIsTheFirstScreen() throws {
         try start()
         try waitFor(element("reports.board"))
-        try waitFor(element("reports.figure.Assets"), toShow: "55182.63")
-        try waitFor(element("reports.figure.Liabilities"), toShow: "1284.33")
-        try waitFor(element("reports.figure.Net worth"), toShow: "53898.30")
+        try waitFor(element("reports.figure.Assets"), toShow: "55,182.63")
+        try waitFor(element("reports.figure.Liabilities"), toShow: "1,284.33")
+        try waitFor(element("reports.figure.Net worth"), toShow: "53,898.30")
         try waitFor(element("reports.status"))
         try waitFor(element("reports.line.netIncomeNotClosed"))
     }
@@ -34,9 +34,9 @@ final class ReportsUITests: LdgrUITestCase {
     func testIncomeStatementForTheMonth() throws {
         try start()
         try chooseReport(iPhone: "Income", mac: "Income Statement")
-        try waitFor(element("reports.figure.Income"), toShow: "3412.00")
-        try waitFor(element("reports.figure.Expenses"), toShow: "2036.42")
-        try waitFor(element("reports.figure.Net income"), toShow: "1375.58")
+        try waitFor(element("reports.figure.Income"), toShow: "3,412.00")
+        try waitFor(element("reports.figure.Expenses"), toShow: "2,036.42")
+        try waitFor(element("reports.figure.Net income"), toShow: "1,375.58")
     }
 
     /// Valued in USD: EUR converts with the price shown; FUND has no price and
@@ -66,7 +66,7 @@ final class ReportsUITests: LdgrUITestCase {
         let checking = element("reports.line.Assets:Bank:Checking")
         try reveal(checking)
         open(checking)
-        try waitFor(element("register.balance"), toShow: "4820.15 USD")
+        try waitFor(element("register.balance"), toShow: "4,820.15 USD")
         try waitFor(text("Rent"))
     }
 
@@ -99,7 +99,7 @@ final class ReportsUITests: LdgrUITestCase {
     func testParentShowsOwnPostings() throws {
         try start("reports")
         try chooseReport(iPhone: "Income", mac: "Income Statement")
-        try waitFor(element("reports.figure.Expenses"), toShow: "2156.42")
+        try waitFor(element("reports.figure.Expenses"), toShow: "2,156.42")
         let housing = element("reports.line.Expenses:Housing")
         try reveal(housing)
         let title = "Show Housing\u{2019}s Own Postings"
@@ -113,7 +113,7 @@ final class ReportsUITests: LdgrUITestCase {
         try waitFor(item)
         open(item)
         // The header is the account's own balance, all dates: 300.00 + 1950.00.
-        try waitFor(element("register.balance"), toShow: "2250.00 USD")
+        try waitFor(element("register.balance"), toShow: "2,250.00 USD")
         try waitFor(text("Rent"))
         XCTAssertFalse(text("Movers").exists, "November is outside the report's period")
         XCTAssertFalse(text("Electric bill").exists, "the sub-account's posting isn't Housing's own")
@@ -121,18 +121,18 @@ final class ReportsUITests: LdgrUITestCase {
 
     /// With USD shown with no decimal places, each figure is the exact total
     /// rounded once, never a sum of rounded figures (FR-010): the asset lines
-    /// show 4820 + 18400 + 31962 = 55182, but Assets shows 55183 (55182.63),
-    /// and net worth 53898 (53898.30), not 55183 − 1284.
+    /// show 4,820 + 18,400 + 31,962 = 55,182, but Assets shows 55,183
+    /// (55182.63), and net worth 53,898 (53898.30), not 55,183 − 1,284.
     @MainActor
     func testDisplayPrecisionOnlyRoundsWhatIsShown() throws {
         try start("precision")
         let assets = element("reports.figure.Assets")
-        try waitFor(assets, toShow: "55183")
-        XCTAssertFalse(shown(assets).contains("55182"), "Assets: \(shown(assets))")
-        try waitFor(element("reports.figure.Liabilities"), toShow: "1284")
+        try waitFor(assets, toShow: "55,183")
+        XCTAssertFalse(shown(assets).contains("55,182"), "Assets: \(shown(assets))")
+        try waitFor(element("reports.figure.Liabilities"), toShow: "1,284")
         let netWorth = element("reports.figure.Net worth")
-        try waitFor(netWorth, toShow: "53898")
-        XCTAssertFalse(shown(netWorth).contains("53898.30"), "Net worth: \(shown(netWorth))")
+        try waitFor(netWorth, toShow: "53,898")
+        XCTAssertFalse(shown(netWorth).contains("53,898.30"), "Net worth: \(shown(netWorth))")
         #if os(iOS)
         let bank = element("reports.toggle.Assets:Bank")
         try reveal(bank)
@@ -140,8 +140,8 @@ final class ReportsUITests: LdgrUITestCase {
         #endif
         let checking = element("reports.line.Assets:Bank:Checking")
         try reveal(checking)
-        try waitFor(checking, toShow: "4820")
-        XCTAssertFalse(shown(checking).contains("4820.15"), "Checking: \(shown(checking))")
+        try waitFor(checking, toShow: "4,820")
+        XCTAssertFalse(shown(checking).contains("4,820.15"), "Checking: \(shown(checking))")
     }
 
     /// An amount the report can't total exactly is flagged in words on its
@@ -154,7 +154,7 @@ final class ReportsUITests: LdgrUITestCase {
         try start("flags")
         try waitFor(element("reports.board"))
         try waitFor(element("reports.figure.Assets"), toShow: "unavailable")
-        try waitFor(element("reports.figure.Liabilities"), toShow: "1284.33")
+        try waitFor(element("reports.figure.Liabilities"), toShow: "1,284.33")
         try waitFor(element("reports.flag.partial"), toShow: "Too large to total exactly: USD")
         let vault = element("reports.line.Assets:Vault")
         try reveal(vault)
@@ -166,7 +166,7 @@ final class ReportsUITests: LdgrUITestCase {
     @MainActor
     func testReportRefreshesAfterEdit() throws {
         try start()
-        try waitFor(element("reports.figure.Assets"), toShow: "55182.63")
+        try waitFor(element("reports.figure.Assets"), toShow: "55,182.63")
         try openSection("Transactions")
         let new = element("tx.new")
         try waitFor(new)
@@ -180,8 +180,8 @@ final class ReportsUITests: LdgrUITestCase {
         open(element("tx.save"))
         try waitFor(element("tx.row.Bakery"))
         try openSection("Reports")
-        try waitFor(element("reports.figure.Assets"), toShow: "55157.63")
-        try waitFor(element("reports.figure.Net worth"), toShow: "53873.30")
+        try waitFor(element("reports.figure.Assets"), toShow: "55,157.63")
+        try waitFor(element("reports.figure.Net worth"), toShow: "53,873.30")
     }
 
     /// The system accessibility audit finds nothing on each report (N-10,

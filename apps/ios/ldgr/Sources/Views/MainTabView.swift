@@ -40,7 +40,7 @@ struct MainTabView: View {
                 iPhoneLayout
             }
         }
-        .environment(\.displayPrecisions, store.displayPrecisions)
+        .amountFormatting(store.displayPrecisions)
         // Export is presented from here once Settings has closed
         // (`contracts/export-ui.md`), not stacked on the Settings sheet.
         .sheet(isPresented: $showSettings, onDismiss: {

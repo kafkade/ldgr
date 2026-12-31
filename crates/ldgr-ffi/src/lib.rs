@@ -234,12 +234,16 @@ pub struct FfiTransactionNotes {
 }
 
 /// How the user's locale writes numbers (from the platform's number
-/// formatter), for [`normalize_localized_amount`].
+/// formatter), for [`normalize_localized_amount`], [`show_amount`] and
+/// register search.
+#[derive(Clone)]
 pub struct FfiNumberFormat {
     pub decimal_separator: String,
     pub grouping_separator: Option<String>,
     pub primary_group: u8,
     pub secondary_group: u8,
+    /// Display only: group from `primary_group` + this many digits.
+    pub minimum_grouping_digits: u8,
 }
 
 /// One posting as [`check_postings`] resolves it: `amount` is `None` when it
@@ -277,6 +281,9 @@ pub struct FfiRegisterQuery {
     /// Empty for every status.
     pub statuses: Vec<String>,
     pub search: Option<String>,
+    /// The owner's number format: `search` counts as an amount only if it
+    /// reads as one in it (spec 006); `None` for canonical numbers only.
+    pub search_format: Option<FfiNumberFormat>,
     pub offset: u32,
     /// 1 to 500.
     pub limit: u32,
@@ -788,12 +795,19 @@ pub fn normalize_amount(amount: String) -> Result<String, LdgrError> {
     guard(|| quantity::normalize(&amount).map_err(amount_error))
 }
 
-/// Show an exact amount with a commodity's display precision (R-11), rounding
-/// half away from zero. Display only: stored amounts are never rounded.
-pub fn format_amount(amount: String, decimal_places: u32) -> Result<String, LdgrError> {
+/// Show an exact amount in the owner's number format (R-11, spec 006): rounded
+/// half away from zero to `decimal_places` when given, else every stored
+/// decimal; grouped and separated as `format` says; the true minus for
+/// negatives. Display only: stored amounts are never rounded.
+pub fn show_amount(
+    amount: String,
+    decimal_places: Option<u32>,
+    format: FfiNumberFormat,
+) -> Result<String, LdgrError> {
     guard(|| {
         let q = quantity::parse_exact(&amount).map_err(amount_error)?;
-        Ok(quantity::display(q, decimal_places))
+        quantity::display_localized(q, decimal_places, separators(&format)?)
+            .map_err(|e| LdgrError::InvalidInput(format!("invalid number format: {e}")))
     })
 }
 
@@ -807,6 +821,21 @@ fn single_char(text: &str, what: &str) -> Result<char, LdgrError> {
     }
 }
 
+fn separators(format: &FfiNumberFormat) -> Result<quantity::LocaleSeparators, LdgrError> {
+    Ok(quantity::LocaleSeparators {
+        decimal: single_char(&format.decimal_separator, "the decimal separator")?,
+        grouping: format
+            .grouping_separator
+            .as_deref()
+            .filter(|g| !g.is_empty())
+            .map(|g| single_char(g, "the grouping separator"))
+            .transpose()?,
+        primary_group: format.primary_group,
+        secondary_group: format.secondary_group,
+        minimum_grouping_digits: format.minimum_grouping_digits,
+    })
+}
+
 /// Parse an amount typed in the user's locale (`1.234,56`) into the canonical
 /// exact text the vault stores (`1234.56`). Strict: anything that could be
 /// misread is rejected with the expected format (see
@@ -816,18 +845,7 @@ pub fn normalize_localized_amount(
     format: FfiNumberFormat,
 ) -> Result<String, LdgrError> {
     guard(|| {
-        let separators = quantity::LocaleSeparators {
-            decimal: single_char(&format.decimal_separator, "the decimal separator")?,
-            grouping: format
-                .grouping_separator
-                .as_deref()
-                .filter(|g| !g.is_empty())
-                .map(|g| single_char(g, "the grouping separator"))
-                .transpose()?,
-            primary_group: format.primary_group,
-            secondary_group: format.secondary_group,
-        };
-        quantity::normalize_localized(&amount, separators)
+        quantity::normalize_localized(&amount, separators(&format)?)
             .map_err(|e| LdgrError::InvalidInput(format!("invalid amount: {e}")))
     })
 }
@@ -2480,6 +2498,7 @@ fn register_query(q: FfiRegisterQuery) -> Result<register::RegisterQuery, LdgrEr
             .map(|s| parse_transaction_status(s))
             .collect::<Result<_, _>>()?,
         search: q.search,
+        search_separators: q.search_format.as_ref().map(separators).transpose()?,
         offset: q.offset as usize,
         limit: q.limit as usize,
     })
@@ -4007,9 +4026,10 @@ mod tests {
             grouping_separator: Some(".".into()),
             primary_group: 3,
             secondary_group: 0,
+            minimum_grouping_digits: 1,
         };
         assert_eq!(
-            super::normalize_localized_amount("1.234,50".into(), de).unwrap(),
+            super::normalize_localized_amount("1.234,50".into(), de.clone()).unwrap(),
             "1234.50"
         );
         let us = || super::FfiNumberFormat {
@@ -4017,6 +4037,7 @@ mod tests {
             grouping_separator: Some(",".into()),
             primary_group: 3,
             secondary_group: 0,
+            minimum_grouping_digits: 1,
         };
         let err = super::normalize_localized_amount("12,5".into(), us()).unwrap_err();
         assert!(
@@ -4026,7 +4047,28 @@ mod tests {
             decimal_separator: "..".into(),
             ..us()
         };
-        assert!(super::normalize_localized_amount("1".into(), bad).is_err());
+        assert!(super::normalize_localized_amount("1".into(), bad.clone()).is_err());
+        assert_eq!(
+            super::show_amount("-1234567.891".into(), Some(2), de.clone()).unwrap(),
+            "\u{2212}1.234.567,89"
+        );
+        assert_eq!(
+            super::show_amount("0.00012345".into(), None, us()).unwrap(),
+            "0.00012345"
+        );
+        assert!(matches!(
+            super::show_amount("1e3".into(), Some(2), us()),
+            Err(LdgrError::InvalidInput(_))
+        ));
+        assert!(super::show_amount("1".into(), Some(2), bad).is_err());
+        let clash = super::FfiNumberFormat {
+            grouping_separator: Some(",".into()),
+            ..de
+        };
+        assert!(matches!(
+            super::show_amount("1".into(), Some(2), clash),
+            Err(LdgrError::InvalidInput(_))
+        ));
         assert_eq!(
             super::localize_amount("-1234.50".into(), ",".into()).unwrap(),
             "-1234,50"
@@ -4284,6 +4326,7 @@ mod tests {
             end_date: None,
             statuses,
             search: Some("7".into()),
+            search_format: None,
             offset: 0,
             limit: 10,
         };
@@ -4326,6 +4369,61 @@ mod tests {
         ));
     }
 
+    /// Spec 006: the register's search reads amounts in the owner's number
+    /// format, strictly, and refuses an unusable format.
+    #[test]
+    fn register_search_reads_the_owners_number_format() {
+        let (_dir, vault) = unlocked_vault();
+        vault
+            .import_journal(
+                "2024-01-01 Rent\n    Expenses:Rent  1950.00 USD\n    Assets:Checking\n\n\
+                 2024-01-02 Lunch\n    Expenses:Food  7 USD\n    Assets:Checking\n"
+                    .into(),
+            )
+            .unwrap();
+        let checking = vault
+            .list_accounts(true)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Assets:Checking")
+            .unwrap()
+            .id;
+        let de = FfiNumberFormat {
+            decimal_separator: ",".into(),
+            grouping_separator: Some(".".into()),
+            primary_group: 3,
+            secondary_group: 0,
+            minimum_grouping_digits: 1,
+        };
+        let query = |search: &str, format: Option<FfiNumberFormat>| FfiRegisterQuery {
+            account_ids: vec![checking.clone()],
+            include_subaccounts: false,
+            begin_date: None,
+            end_date: None,
+            statuses: vec![],
+            search: Some(search.into()),
+            search_format: format,
+            offset: 0,
+            limit: 10,
+        };
+        let found = |search: &str, format: Option<FfiNumberFormat>| -> Vec<String> {
+            let page = vault.register(query(search, format)).unwrap();
+            page.rows.into_iter().map(|r| r.description).collect()
+        };
+        assert_eq!(found("1.950,00", Some(de.clone())), ["Rent"]);
+        assert_eq!(found("7,00", Some(de.clone())), ["Lunch"]);
+        assert_eq!(found("7.00", Some(de.clone())), Vec::<String>::new());
+        assert_eq!(found("7.00", None), ["Lunch"]);
+        let bad = FfiNumberFormat {
+            decimal_separator: "..".into(),
+            ..de
+        };
+        assert!(matches!(
+            vault.register(query("7", Some(bad))),
+            Err(LdgrError::InvalidInput(_))
+        ));
+    }
+
     /// N-09 baseline (run with `--release --ignored --nocapture`): register
     /// pages over 10 years of data (50,000 transactions, 150,000 postings).
     #[test]
@@ -4363,6 +4461,7 @@ mod tests {
                     end_date: None,
                     statuses: vec![],
                     search: search.map(Into::into),
+                    search_format: None,
                     offset,
                     limit: 100,
                 })
@@ -5118,9 +5217,22 @@ mod tests {
         assert_eq!(events(), before + 6);
 
         // Stored amounts are untouched by display precision.
-        assert_eq!(format_amount("1.005".into(), 2).unwrap(), "1.01");
-        assert_eq!(format_amount("1.005".into(), 0).unwrap(), "1");
-        assert!(format_amount("1e3".into(), 2).is_err());
+        let plain = FfiNumberFormat {
+            decimal_separator: ".".into(),
+            grouping_separator: None,
+            primary_group: 3,
+            secondary_group: 0,
+            minimum_grouping_digits: 1,
+        };
+        assert_eq!(
+            show_amount("1.005".into(), Some(2), plain.clone()).unwrap(),
+            "1.01"
+        );
+        assert_eq!(
+            show_amount("1.005".into(), Some(0), plain.clone()).unwrap(),
+            "1"
+        );
+        assert!(show_amount("1e3".into(), Some(2), plain).is_err());
         let t = vault.list_transactions().unwrap().remove(0);
         assert_eq!(t.postings[0].amount.as_deref(), Some("1.005"));
     }

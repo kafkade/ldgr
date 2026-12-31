@@ -29,7 +29,9 @@
 //! - **Filters.** Inclusive date range, any of the given statuses, and a search
 //!   term matched case-insensitively against the description (which holds the
 //!   payee) or, when it is a decimal number, against the row's amount ignoring
-//!   sign (`50` matches `-50.00`, including inferred amounts).
+//!   sign (`50` matches `-50.00`, including inferred amounts). With
+//!   `search_separators` the number is read in the owner's format
+//!   (`1.950,00` in German), strictly, as entry reads it.
 //! - **Paging.** `total` counts all matching rows. Each call is its own
 //!   snapshot; callers reload after a write.
 
@@ -58,6 +60,10 @@ pub struct RegisterQuery {
     /// Empty matches every status.
     pub statuses: Vec<TransactionStatus>,
     pub search: Option<String>,
+    /// The owner's number format (spec 006): when set, `search` counts as an
+    /// amount only if it reads as one in this format (`1.950,00` in German),
+    /// never guessed; when `None`, only canonical numbers (`1950.00`).
+    pub search_separators: Option<quantity::LocaleSeparators>,
     pub offset: usize,
     /// 1 to [`MAX_PAGE_SIZE`].
     pub limit: usize,
@@ -139,7 +145,7 @@ pub fn register(
         )));
     }
     let scope = scope_accounts(conn, query)?;
-    let search = Search::new(query.search.as_deref());
+    let search = Search::new(query.search.as_deref(), query.search_separators);
 
     let mut sql = String::from(
         "SELECT t.id, t.version, t.date, t.status, t.description,
@@ -496,13 +502,17 @@ struct Search {
 }
 
 impl Search {
-    fn new(term: Option<&str>) -> Self {
+    fn new(term: Option<&str>, separators: Option<quantity::LocaleSeparators>) -> Self {
         let term = term.map(str::trim).filter(|t| !t.is_empty());
+        let amount = |t: &str| match separators {
+            Some(sep) => quantity::normalize_localized(t, sep)
+                .ok()
+                .and_then(|canonical| quantity::parse_exact(&canonical).ok()),
+            None => quantity::parse_exact(t).ok(),
+        };
         Self {
             text: term.map(str::to_lowercase),
-            amount: term
-                .and_then(|t| quantity::parse_exact(t).ok())
-                .map(|d| d.abs()),
+            amount: term.and_then(amount).map(|d| d.abs()),
         }
     }
 
@@ -747,6 +757,49 @@ mod tests {
         assert_eq!(descs(&run(&l.conn, &q)), ["Grocer"]);
         q.search = Some("-20.0".into());
         assert_eq!(descs(&run(&l.conn, &q)), ["Bakery"]);
+    }
+
+    fn separators(decimal: char, grouping: char) -> quantity::LocaleSeparators {
+        quantity::LocaleSeparators {
+            decimal,
+            grouping: Some(grouping),
+            primary_group: 3,
+            secondary_group: 0,
+            minimum_grouping_digits: 1,
+        }
+    }
+
+    #[test]
+    fn search_reads_amounts_in_the_owners_number_format() {
+        let l = ledger();
+        let mut q = query(&[&l.cash]);
+        q.search_separators = Some(separators(',', '.'));
+        q.search = Some("30,00".into());
+        assert_eq!(descs(&run(&l.conn, &q)), ["Grocer"]);
+        q.search = Some("\u{2212}20,0".into());
+        assert_eq!(descs(&run(&l.conn, &q)), ["Bakery"]);
+        // A decimal point in a German format isn't guessed: text only.
+        q.search = Some("30.00".into());
+        assert_eq!(descs(&run(&l.conn, &q)), Vec::<&str>::new());
+        q.search = Some("gRoC".into());
+        assert_eq!(descs(&run(&l.conn, &q)), ["Grocer"]);
+
+        let de = Search::new(Some("1.950,00"), Some(separators(',', '.')));
+        assert_eq!(de.amount, Some(Decimal::new(195_000, 2)));
+        let de = Search::new(Some("1950"), Some(separators(',', '.')));
+        assert_eq!(de.amount, Some(Decimal::new(1950, 0)));
+        let us = Search::new(Some("1,950.00"), Some(separators('.', ',')));
+        assert_eq!(us.amount, Some(Decimal::new(195_000, 2)));
+        assert_eq!(
+            Search::new(Some("12.50"), Some(separators(',', '.'))).amount,
+            None
+        );
+        // Without a format: today's canonical numbers only.
+        assert_eq!(Search::new(Some("1,950.00"), None).amount, None);
+        assert_eq!(
+            Search::new(Some("1950.00"), None).amount,
+            Some(Decimal::new(195_000, 2))
+        );
     }
 
     #[test]

@@ -246,6 +246,70 @@ pub fn display(q: Decimal, decimal_places: u32) -> String {
     format!("{int}.{frac:0<width$}", width = places as usize)
 }
 
+/// Text for showing `q` in a locale's number format (release-alpha R-11):
+/// rounded half away from zero to `decimal_places` when given (as
+/// [`display`]), else every decimal it has; the whole-number part grouped as
+/// the locale groups it; the locale's decimal separator; and the true minus
+/// (U+2212) for a value that isn't zero once rounded. Decimals are never
+/// grouped. For display only: [`normalize_localized`] reads it back as the
+/// rounded value, and stored amounts are never rounded.
+///
+/// # Errors
+///
+/// [`LocalizedAmountError::Separators`] if the separators can't be told apart.
+pub fn display_localized(
+    q: Decimal,
+    decimal_places: Option<u32>,
+    separators: LocaleSeparators,
+) -> Result<String, LocalizedAmountError> {
+    separators.validate()?;
+    let text = match decimal_places {
+        Some(places) => display(q, places),
+        None if q.is_zero() => q.abs().to_string(),
+        None => q.to_string(),
+    };
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.as_str()),
+    };
+    let (int, frac) = match unsigned.split_once('.') {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (unsigned, None),
+    };
+
+    let mut shown = String::with_capacity(text.len() * 2);
+    if negative {
+        shown.push('\u{2212}');
+    }
+    let primary = usize::from(separators.primary_group);
+    let minimum = usize::from(separators.minimum_grouping_digits.max(1));
+    match separators.grouping {
+        Some(g) if int.len() >= primary + minimum => {
+            // Groups from the right: one primary group, then secondary ones.
+            let mut groups = Vec::new();
+            let (mut end, mut size) = (int.len(), primary);
+            while end > size {
+                groups.push(&int[end - size..end]);
+                end -= size;
+                size = separators.secondary();
+            }
+            groups.push(&int[..end]);
+            for (i, group) in groups.iter().rev().enumerate() {
+                if i > 0 {
+                    shown.push(g);
+                }
+                shown.push_str(group);
+            }
+        }
+        _ => shown.push_str(int),
+    }
+    if let Some(frac) = frac {
+        shown.push(separators.decimal);
+        shown.push_str(frac);
+    }
+    Ok(shown)
+}
+
 /// How the locale an amount was typed in writes numbers (release-alpha R-05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocaleSeparators {
@@ -257,6 +321,11 @@ pub struct LocaleSeparators {
     /// Digits in each group before that one; 0 means the same as
     /// `primary_group` (2 in Indian locales: `12,34,567`).
     pub secondary_group: u8,
+    /// For display only: group the whole-number part only when it has at
+    /// least `primary_group` + this many digits (2 in Spanish and Polish
+    /// locales: `1234,50` but `12.345,50`; 0 is read as 1). Entry ignores it,
+    /// as grouping is optional there.
+    pub minimum_grouping_digits: u8,
 }
 
 /// Why a locale-formatted amount was rejected. Messages show the expected
@@ -314,6 +383,29 @@ impl LocaleSeparators {
             None => false,
         }
     }
+
+    /// Whether these separators can be told apart from digits, signs and
+    /// each other (`Err(Separators)` otherwise).
+    fn validate(self) -> Result<(), LocalizedAmountError> {
+        let bad_separator = |c: char| {
+            c.is_ascii_digit()
+                || c == '-'
+                || c == '\u{2212}'
+                || c.is_whitespace() && c != ' ' && !is_space_separator(c)
+        };
+        if bad_separator(self.decimal)
+            || is_space_separator(self.decimal)
+            || self.grouping.is_some_and(|g| {
+                g == self.decimal
+                    || bad_separator(g)
+                    || self.is_grouping(self.decimal)
+                    || self.primary_group == 0
+            })
+        {
+            return Err(LocalizedAmountError::Separators);
+        }
+        Ok(())
+    }
 }
 
 /// Parse an amount typed in a locale's format into canonical text (see
@@ -335,27 +427,10 @@ pub fn normalize_localized(
 ) -> Result<String, LocalizedAmountError> {
     let LocaleSeparators {
         decimal,
-        grouping,
         primary_group,
         ..
     } = separators;
-    let bad_separator = |c: char| {
-        c.is_ascii_digit()
-            || c == '-'
-            || c == '\u{2212}'
-            || c.is_whitespace() && c != ' ' && !is_space_separator(c)
-    };
-    if bad_separator(decimal)
-        || is_space_separator(decimal)
-        || grouping.is_some_and(|g| {
-            g == decimal
-                || bad_separator(g)
-                || separators.is_grouping(decimal)
-                || primary_group == 0
-        })
-    {
-        return Err(LocalizedAmountError::Separators);
-    }
+    separators.validate()?;
     let format = || LocalizedAmountError::Format {
         example: separators.example(),
     };
@@ -624,6 +699,112 @@ mod tests {
             grouping,
             primary_group: primary,
             secondary_group: secondary,
+            minimum_grouping_digits: 1,
+        }
+    }
+
+    fn min_grouping(sep: LocaleSeparators, digits: u8) -> LocaleSeparators {
+        LocaleSeparators {
+            minimum_grouping_digits: digits,
+            ..sep
+        }
+    }
+
+    #[test]
+    fn shown_amounts_follow_the_number_format() {
+        let d = |s: &str| parse_exact(s).unwrap();
+        let us = locale('.', Some(','), 3, 0);
+        let de = locale(',', Some('.'), 3, 0);
+        let fr = locale(',', Some('\u{202F}'), 3, 0);
+        let ch = locale('.', Some('\''), 3, 0);
+        let india = locale('.', Some(','), 3, 2);
+        let es = min_grouping(de, 2);
+        let pl = min_grouping(locale(',', Some('\u{00A0}'), 3, 0), 2);
+        let plain = locale(',', None, 3, 0);
+        for (sep, amount, places, shown) in [
+            (us, "55182.63", Some(2), "55,182.63"),
+            (us, "-1284.33", Some(2), "\u{2212}1,284.33"),
+            (us, "950", Some(2), "950.00"),
+            (us, "1234567.891", Some(2), "1,234,567.89"),
+            (us, "1000", Some(0), "1,000"),
+            (us, "999.995", Some(2), "1,000.00"),
+            (us, "-0.004", Some(2), "0.00"),
+            (us, "-0.00", None, "0.00"),
+            (us, "0", Some(0), "0"),
+            (us, "12345.678901", None, "12,345.678901"),
+            (us, "0.00012345", None, "0.00012345"),
+            (de, "55182.63", Some(2), "55.182,63"),
+            (de, "-1950", None, "\u{2212}1.950"),
+            (fr, "55182.63", Some(2), "55\u{202F}182,63"),
+            (ch, "1234.5", Some(2), "1'234.50"),
+            (india, "1234567.89", Some(2), "12,34,567.89"),
+            (india, "123456789", Some(0), "12,34,56,789"),
+            (india, "12345", Some(0), "12,345"),
+            (es, "1234.5", Some(2), "1234,50"),
+            (es, "12345.5", Some(2), "12.345,50"),
+            (es, "1234567.5", Some(2), "1.234.567,50"),
+            (pl, "1234.5", Some(2), "1234,50"),
+            (pl, "12345.5", Some(2), "12\u{00A0}345,50"),
+            (plain, "1234567.5", Some(2), "1234567,50"),
+            (
+                us,
+                "7922816251426433759354395033",
+                Some(2),
+                "7,922,816,251,426,433,759,354,395,033.00",
+            ),
+        ] {
+            assert_eq!(
+                display_localized(d(amount), places, sep).unwrap(),
+                shown,
+                "{amount} {places:?} {sep:?}"
+            );
+        }
+        // 0 reads as 1.
+        assert_eq!(
+            display_localized(d("1234"), Some(0), min_grouping(us, 0)).unwrap(),
+            "1,234"
+        );
+    }
+
+    #[test]
+    fn shown_amounts_refuse_unusable_separators() {
+        for sep in [
+            locale('.', Some('.'), 3, 0),
+            locale('1', Some(','), 3, 0),
+            locale('.', Some('-'), 3, 0),
+            locale('.', Some(','), 0, 0),
+        ] {
+            assert_eq!(
+                display_localized(Decimal::ONE, Some(2), sep),
+                Err(LocalizedAmountError::Separators)
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn shown_amounts_read_back_as_the_rounded_value(
+            n in -1_000_000_000_000_000i64..1_000_000_000_000_000,
+            scale in 0u32..12,
+            places in proptest::option::of(0u32..8),
+            which in 0usize..7,
+        ) {
+            let seps = [
+                locale('.', Some(','), 3, 0),
+                locale(',', Some('.'), 3, 0),
+                locale(',', Some('\u{202F}'), 3, 0),
+                locale('.', Some('\''), 3, 0),
+                locale('.', Some(','), 3, 2),
+                min_grouping(locale(',', Some('.'), 3, 0), 2),
+                locale(',', None, 3, 0),
+            ];
+            let q = Decimal::new(n, scale);
+            let shown = display_localized(q, places, seps[which]).unwrap();
+            let expected = match places {
+                Some(p) => normalize(&display(q, p)).unwrap(),
+                None => normalize(&q.to_string()).unwrap(),
+            };
+            proptest::prop_assert_eq!(normalize_localized(&shown, seps[which]).unwrap(), expected);
         }
     }
 
