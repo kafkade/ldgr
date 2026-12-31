@@ -104,6 +104,16 @@ extension View {
         self
         #endif
     }
+
+    /// A segmented picker whose selected segment is filled: on the Mac, Accent
+    /// Fill, since white on the dark-mode accent is about 2.8:1 (#432).
+    func ledgerSegments() -> some View {
+        #if os(macOS)
+        tint(Color("AccentFill"))
+        #else
+        self
+        #endif
+    }
 }
 
 /// An error from the core as the person reads it: without a technical prefix

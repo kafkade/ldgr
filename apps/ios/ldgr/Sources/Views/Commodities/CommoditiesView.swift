@@ -386,6 +386,7 @@ struct CommodityFormView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
                         .disabled(trimmedSymbol.isEmpty || isSaving)
+                        .macDefaultAction()
                 }
             }
             .interactiveDismissDisabled(isSaving)
@@ -502,6 +503,7 @@ struct PriceFormView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
                         .disabled(!isValid || isSaving)
+                        .macDefaultAction()
                 }
             }
             .interactiveDismissDisabled(isSaving)

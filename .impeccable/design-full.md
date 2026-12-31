@@ -192,7 +192,7 @@ Navy and paper carry the system; grey holds the room; ember appears only when so
 
 **The Ember Text Rule.** Ember words use Ember Text; the bright Ember is only ever the dot on navy. Body-size ember text must reach 4.5:1 on its card in both appearances.
 
-**The Brand Accent Rule.** Use ldgr's assets, never `Color.accentColor`, so a Mac user's system accent can't replace navy. A prominent fill is either Accent Fill with the system white label, or the accent with `Color.onAccent`; never system white on the dark-mode accent.
+**The Brand Accent Rule.** Use ldgr's assets, never `Color.accentColor`, so a Mac user's system accent can't replace navy. A prominent fill is either Accent Fill with the system white label, or the accent with `Color.onAccent`; never system white on the dark-mode accent. That covers every Mac default button (`.macDefaultAction()` / `.ledgerDefaultAction()`) and a segmented picker's selected segment on the Mac (`.ledgerSegments()`), whose white label is about 2.8:1 on the system accent in dark mode and 4.8:1 on Accent Fill.
 
 ## Typography
 

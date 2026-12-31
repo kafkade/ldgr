@@ -190,6 +190,7 @@ struct NewPasswordView: View {
             if changed {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { close() }
+                        .macDefaultAction()
                 }
             } else {
                 ToolbarItem(placement: .cancellationAction) {

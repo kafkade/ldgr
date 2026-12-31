@@ -281,6 +281,20 @@ final class ScreenshotsUITests: LdgrUITestCase {
             #endif
             sleep(2)
             shot("commodities", look)
+
+            // The commodity sheets, Save as the default button (#432).
+            openAddMenu("Define Commodity…")
+            let symbol = app.textFields.firstMatch
+            try waitFor(symbol)
+            open(symbol)
+            symbol.typeText("GBP")
+            sleep(1)
+            shot("define-commodity", look)
+            open(dialogButton("Cancel"))
+            openAddMenu("Add Price…")
+            sleep(2)
+            shot("add-price", look)
+            open(dialogButton("Cancel"))
         }
     }
 
