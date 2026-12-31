@@ -117,11 +117,11 @@ struct CommoditiesView: View {
     var body: some View {
         List {
             if let message = model.errorMessage {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                EmberMessage(message)
             }
             if model.hasLoaded && model.commodities.isEmpty {
                 Text("No commodities yet. Amounts you enter, and commodities you define, appear here.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color("LedgerMuted"))
             }
             ForEach(model.commodities) { commodity in
                 NavigationLink {
@@ -139,6 +139,7 @@ struct CommoditiesView: View {
                 #endif
             }
         }
+        .ledgerGround()
         .navigationTitle("Commodities")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -163,18 +164,23 @@ struct CommoditiesView: View {
         }
     }
 
+    /// The list row's grammar: the symbol, then its precision (and name) in
+    /// muted text; the latest price trailing in ink with its date.
     private func row(_ c: Commodity) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(c.symbol).font(.headline)
-                if let name = c.name { Text(name).font(.caption).foregroundStyle(.secondary) }
+                Text(c.symbol).font(.body.weight(.semibold))
+                Text([c.name, precisionLabel(c)].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote)
+                    .foregroundStyle(Color("LedgerMuted"))
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(precisionLabel(c)).font(.caption).foregroundStyle(.secondary)
-                if let price = model.latestPrice(of: c.symbol) {
-                    Text("\(price.price) \(price.currency)").monospacedDigit()
-                    Text(price.date).font(.caption).foregroundStyle(.secondary)
+            if let price = model.latestPrice(of: c.symbol) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    AmountText(amount: CommodityAmount(amount: price.price, commodity: price.currency), mutedCommodity: true)
+                    Text(CivilDateText.string(price.date, style: .full))
+                        .font(.footnote)
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
             }
         }
@@ -238,27 +244,32 @@ struct CommodityDetailView: View {
                 if let name = commodity?.name { LabeledContent("Name", value: name) }
                 if let c = commodity, c.isDefined {
                     Button("Edit Definition…") { present(.edit(c)) }
+                        .foregroundStyle(Color("LedgerInk"))
                     Button("Remove Definition", role: .destructive) { deleteDefinition() }
+                        .foregroundStyle(Color("EmberText"))
                 } else {
                     Button("Define…") { present(.define(symbol: symbol)) }
+                        .foregroundStyle(Color("LedgerInk"))
                 }
             } header: {
                 Text("Definition")
             } footer: {
                 Text("The display precision rounds amounts on screen only; stored amounts never change.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
             Section("Prices") {
                 let prices = model.prices(of: symbol)
                 if prices.isEmpty {
-                    Text("No prices").foregroundStyle(.secondary)
+                    Text("No prices").foregroundStyle(Color("LedgerMuted"))
                 }
                 ForEach(prices) { price in
                     Button { present(.editPrice(price)) } label: {
                         HStack {
-                            Text(price.date).monospacedDigit()
+                            Text(CivilDateText.string(price.date, style: .full))
                             Spacer()
-                            Text("\(price.price) \(price.currency)").monospacedDigit()
+                            AmountText(amount: CommodityAmount(amount: price.price, commodity: price.currency), mutedCommodity: true)
                         }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(price.date), 1 \(symbol) = \(price.price) \(price.currency)")
@@ -275,11 +286,13 @@ struct CommodityDetailView: View {
                     .accessibilityAction(named: "Delete") { delete(price) }
                 }
                 Button("Add Price…", systemImage: "plus") { present(.addPrice(commodity: symbol)) }
+                    .foregroundStyle(Color("LedgerInk"))
             }
             if let actionError {
-                Label(actionError, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                EmberMessage(actionError)
             }
         }
+        .ledgerGround()
         .navigationTitle(symbol)
         .sheet(item: $sheet) { CommoditySheetContent(sheet: $0, client: client, store: store) }
     }
@@ -357,11 +370,13 @@ struct CommodityFormView: View {
                     Stepper("Decimal places: \(places)", value: $places, in: 0...28)
                 } footer: {
                     Text("Amounts in \(trimmedSymbol.isEmpty ? "this commodity" : trimmedSymbol) are shown with \(places) decimal places, e.g. \(LdgrAmount.display("1234.5", decimalPlaces: UInt32(places)) ?? ""). Stored amounts never change.")
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
                 if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    EmberMessage(readableError(errorMessage))
                 }
             }
+            .ledgerForm()
             .navigationTitle(editing == nil ? "Define Commodity" : "Edit \(trimmedSymbol)")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -471,11 +486,13 @@ struct PriceFormView: View {
                     )
                 } footer: {
                     Text("1 \(commodity.isEmpty ? "unit" : commodity) = \(price.isEmpty ? "…" : price) \(currency). Use digits and “.” only; one price per pair and day.")
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
                 if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    EmberMessage(readableError(errorMessage))
                 }
             }
+            .ledgerForm()
             .navigationTitle(editing == nil ? "Add Price" : "Edit Price")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

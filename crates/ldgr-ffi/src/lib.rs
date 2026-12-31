@@ -290,6 +290,9 @@ pub struct FfiRegisterRow {
     pub description: String,
     pub posting_id: String,
     pub account_id: String,
+    /// The accounts of the transaction's other postings, each once, in
+    /// posting order, without `account_id` (spec 005, the register's route).
+    pub counterpart_account_ids: Vec<String>,
     /// `None` when the amount was omitted and can't be inferred.
     pub amount: Option<FfiAmount>,
     pub amount_inferred: bool,
@@ -2565,6 +2568,7 @@ fn to_ffi_register_row(r: register::RegisterRow) -> Result<FfiRegisterRow, LdgrE
         description: r.description,
         posting_id: r.posting_id,
         account_id: r.account_id,
+        counterpart_account_ids: r.counterpart_account_ids,
         amount_inferred: r.amount.as_ref().is_some_and(|a| a.inferred),
         amount: r.amount.map(|a| FfiAmount {
             amount: a.quantity.to_string(),

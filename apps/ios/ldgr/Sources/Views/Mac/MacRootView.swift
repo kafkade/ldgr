@@ -89,11 +89,16 @@ struct MacRootView: View {
         }
         .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 320)
         .navigationTitle(store.vaultName.isEmpty ? "ldgr" : store.vaultName)
+        #if LDGR_SERVER_SYNC
         .safeAreaInset(edge: .bottom) {
             sidebarFooter
         }
+        #endif
     }
 
+    // Sync is dormant in the alpha (spec 005 D2): its footer and menu item
+    // exist only in builds with the self-hosted server client.
+    #if LDGR_SERVER_SYNC
     private var sidebarFooter: some View {
         HStack(spacing: 10) {
             SyncStatusIndicator(syncManager: syncManager)
@@ -127,6 +132,7 @@ struct MacRootView: View {
         }
         return "Up to date"
     }
+    #endif
 
     // MARK: - Detail
 
@@ -150,7 +156,7 @@ struct MacRootView: View {
             } label: {
                 Image(systemName: "gearshape")
             }
-            .help("Sync & Settings")
+            .help("Settings")
             .accessibilityLabel("Settings")
             .accessibilityIdentifier("toolbar.settings")
         }

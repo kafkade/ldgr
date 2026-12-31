@@ -40,6 +40,23 @@ extension CommodityAmount {
     /// Exact stored text, e.g. `-50.004 USD`.
     var display: String { display(DisplayPrecisions()) }
 
+    /// As shown on screen: `display(_:)` with the true minus (U+2212), e.g.
+    /// `−50.00 USD` (The True Minus Rule). Never changes the stored amount;
+    /// `display` stays the exact text for spoken labels and tests.
+    func shown(_ precisions: DisplayPrecisions) -> String {
+        Self.trueMinus(display(precisions))
+    }
+
+    /// The number alone as shown, e.g. `−50.00`.
+    func shownNumber(_ precisions: DisplayPrecisions) -> String {
+        Self.trueMinus(precisions.number(amount, commodity: commodity))
+    }
+
+    /// A leading hyphen-minus as the true minus.
+    static func trueMinus(_ text: String) -> String {
+        text.hasPrefix("-") ? "\u{2212}" + text.dropFirst() : text
+    }
+
     /// Negative as shown (an amount that rounds to zero isn't).
     func isNegative(_ precisions: DisplayPrecisions) -> Bool {
         precisions.number(amount, commodity: commodity).hasPrefix("-")

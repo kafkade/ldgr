@@ -190,7 +190,35 @@ for layer in ("dot.svg", "equals.svg"):
     require((root / "ldgr/Resources/AppIcon.icon/Assets" / layer).read_bytes() ==
             (Path("brand/assets/app-icon/layers") / layer).read_bytes(),
             f"AppIcon.icon/Assets/{layer} differs from the brand layer; run brand/build.py")
-print("project: one iPhone + Mac app, hosted and UI tests, capabilities, app icon and dormant exclusions ok")
+# The design's colour rules (DESIGN.md; spec 005 SC-001): screens brought onto
+# the Departure Board use ldgr's colour assets, never the system's red, green,
+# orange or blue, or a Mac's system accent in place of navy.
+import re
+designed = [
+    "Views/Design", "Views/VaultSetupView.swift", "Views/RecoveryCodeView.swift",
+    "Views/RecoveryUnlockView.swift", "Views/NewPasswordView.swift",
+    "Views/NewRecoveryCodeFlow.swift", "Views/StoreProblemView.swift",
+    "Views/UnlockView.swift", "Views/SettingsView.swift",
+    "Views/Accounts/AccountListView.swift", "Views/Accounts/AccountRegisterView.swift",
+    "Views/Accounts/AccountFormView.swift", "Views/Accounts/OpeningBalancesView.swift",
+    "Views/Commodities/CommoditiesView.swift", "Views/Export/ExportFlow.swift",
+    "Views/Import/StatementImportView.swift", "Views/Import/JournalImportView.swift",
+    "Views/Import/ImportRulesView.swift",
+]
+system_colour = re.compile(
+    r"(?<![\w\"])\.(red|green|orange|blue|yellow|pink|purple)\b|Color\.(red|green|orange|blue|accentColor)\b")
+for entry in designed:
+    path = sources / entry
+    files = sorted(path.rglob("*.swift")) if path.is_dir() else [path]
+    require(files and all(f.exists() for f in files), f"{entry}: in the design check but missing")
+    for source in files:
+        for number, text in enumerate(source.read_text().splitlines(), 1):
+            code = text.split("//", 1)[0]
+            match = system_colour.search(code)
+            require(match is None,
+                    f"{source.relative_to(sources)}:{number}: system colour {match.group(0) if match else ''}"
+                    " (use ldgr's colour assets: DESIGN.md)")
+print("project: one iPhone + Mac app, hosted and UI tests, capabilities, app icon, design colours and dormant exclusions ok")
 PY
 }
 

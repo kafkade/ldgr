@@ -25,14 +25,11 @@ struct StoreProblemView: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(message)
+                        EmberMessage(message, font: .body)
                             .accessibilityIdentifier("storeProblem.message")
                         if let detail {
                             Text(detail)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color("LedgerMuted"))
                                 .font(.subheadline)
                         }
                     }
@@ -51,25 +48,38 @@ struct StoreProblemView: View {
                             Button("Delete Vault Data", role: .destructive) {
                                 Task { await reset() }
                             }
+                            .foregroundStyle(Color("EmberText"))
                             .disabled(typed != Self.phrase || isResetting)
                             .accessibilityIdentifier("storeProblem.delete")
                             Button("Cancel") {
                                 confirming = false
                                 typed = ""
                             }
+                            .foregroundStyle(Color("LedgerInk"))
                         } else {
                             Button("Reset…", role: .destructive) { confirming = true }
+                                .foregroundStyle(Color("EmberText"))
                                 .accessibilityIdentifier("storeProblem.reset")
                         }
                     } footer: {
                         Text("Reset permanently deletes everything in this app's vault folder. Type \(Self.phrase) to confirm.")
+                            .foregroundStyle(Color("LedgerMuted"))
                     }
                 }
 
                 if let error {
-                    Label(error, systemImage: "xmark.octagon").foregroundStyle(.red)
+                    Section {
+                        EmberMessage(error, systemImage: "xmark.octagon")
+                    }
                 }
             }
+            .ledgerForm()
+            #if os(macOS)
+            // A column of cards in the window, not controls floating in it.
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
+            .background(Color("LedgerGround"))
+            #endif
             .navigationTitle("Vault Can't Be Opened")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

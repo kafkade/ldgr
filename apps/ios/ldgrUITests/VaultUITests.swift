@@ -87,7 +87,7 @@ final class VaultUITests: LdgrUITestCase {
         try type("not the password at all", into: "changePassword.current")
         try type(Self.newPassword, into: "changePassword.new")
         try type(Self.newPassword, into: "changePassword.confirm")
-        let save = element("changePassword.save")
+        let save = actionButton("changePassword.save")
         try waitFor(save, toBe: "enabled") { $0.isEnabled }
         open(save)
         try waitFor(text("That password doesn't open this vault."), timeout: 60)
@@ -103,6 +103,51 @@ final class VaultUITests: LdgrUITestCase {
         try unlock(password: Self.newPassword)
     }
 
+    // MARK: Accessibility
+
+    #if os(iOS)
+    /// FR-012, SC-005: setup, the recovery code, unlock, Settings, Change
+    /// Master Password and New Recovery Code pass Apple's audit.
+    @MainActor
+    func testVaultScreensPassAccessibilityAudit() throws {
+        makeApp("audit-vault")
+        app.launch()
+        let log = ScreenAudit()
+        try waitFor(element("setup.name"), timeout: 60)
+        try audit("setup", into: log)
+        try type("UI Test", into: "setup.name")
+        try type(Self.fixturePassword, into: "setup.password")
+        try type(Self.fixturePassword, into: "setup.confirm")
+        let proceed = element("setup.continue")
+        try waitFor(proceed, toBe: "enabled") { $0.isEnabled }
+        try audit("setup filled", into: log)
+        open(proceed)
+        let code = try readRecoveryCode()
+        try audit("recovery code", into: log)
+        try typeBackRecoveryCode(code)
+        try waitForMainScreen()
+
+        try openSettings()
+        try waitFor(element("settings.changePassword"))
+        try audit("settings", into: log)
+        open(element("settings.changePassword"))
+        try waitFor(element("changePassword.current"))
+        try audit("change password", into: log)
+        open(dialogButton("Cancel"))
+        let newCode = element("settings.newCode")
+        try reveal(newCode)
+        open(newCode)
+        try waitFor(element("newCode.current"))
+        try audit("new recovery code", into: log)
+
+        app.terminate()
+        app.launch()
+        try waitFor(element("unlock.password"), timeout: 60)
+        try audit("unlock", into: log)
+        finish(log)
+    }
+    #endif
+
     @MainActor
     func testNewRecoveryCode() throws {
         makeApp("newcode")
@@ -114,7 +159,7 @@ final class VaultUITests: LdgrUITestCase {
         open(row)
 
         try type(Self.fixturePassword, into: "newCode.current")
-        let proceed = element("newCode.continue")
+        let proceed = actionButton("newCode.continue")
         try waitFor(proceed, toBe: "enabled") { $0.isEnabled }
         open(proceed)
         let newCode = try readRecoveryCode()
@@ -130,7 +175,7 @@ final class VaultUITests: LdgrUITestCase {
         try waitFor(element("unlock.useCode"))
         open(element("unlock.useCode"))
         try type(oldCode, into: "recovery.unlockEntry")
-        open(element("recovery.unlock"))
+        open(actionButton("recovery.unlock"))
         try waitFor(element("recovery.unlockError"), toShow: "This code doesn't open this vault.", timeout: 60)
         let cancel = dialogButton("Cancel")
         try waitFor(cancel)
@@ -194,7 +239,7 @@ final class VaultUITests: LdgrUITestCase {
         try waitFor(useCode, timeout: 60, file: file, line: line)
         open(useCode)
         try type(code, into: "recovery.unlockEntry", file: file, line: line)
-        let openVault = element("recovery.unlock")
+        let openVault = actionButton("recovery.unlock")
         try waitFor(openVault, toBe: "enabled", file: file, line: line) { $0.isEnabled }
         open(openVault)
         try waitFor(element("newPassword.password"), timeout: 60, file: file, line: line)

@@ -27,6 +27,7 @@ struct RecoveryUnlockView: View {
             Form {
                 Section {
                     Text("Type the recovery code you wrote down when you created this vault.")
+                        .listRowBackground(Color.clear)
                 }
                 Section {
                     // Secure entry: no autocorrection, suggestions or keyboard learning.
@@ -41,34 +42,19 @@ struct RecoveryUnlockView: View {
                         .accessibilityIdentifier("recovery.unlockEntry")
                         .onSubmit { Task { await unlock() } }
                     if let error {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
-                            // One element whose label is the message: otherwise the icon is its own
-                            // element with the label "Warning", and VoiceOver or a query can land on it.
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(error)
+                        EmberMessage(error)
                             .accessibilityIdentifier("recovery.unlockError")
                     }
                 }
+                #if os(iOS)
                 Section {
-                    Button {
-                        Task { await unlock() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isUnlocking {
-                                ProgressView().padding(.trailing, 4)
-                                Text("Opening…")
-                            } else {
-                                Text("Open Vault")
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isUnlocking)
-                    .accessibilityIdentifier("recovery.unlock")
+                    openButton
+                        .buttonStyle(ProminentFormButtonStyle())
+                        .prominentFormRow()
                 }
+                #endif
             }
+            .ledgerForm()
             .navigationTitle("Recovery Code")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -81,6 +67,11 @@ struct RecoveryUnlockView: View {
                     }
                     .disabled(isUnlocking)
                 }
+                #if os(macOS)
+                ToolbarItem(placement: .confirmationAction) {
+                    openButton.ledgerDefaultAction()
+                }
+                #endif
             }
             .alert("Repair and Open?", isPresented: $askRepair) {
                 Button("Repair") { Task { await unlock(allowRepair: true) } }
@@ -95,6 +86,17 @@ struct RecoveryUnlockView: View {
             }
         }
         .interactiveDismissDisabled(isUnlocking)
+        .macSheetSize(minHeight: 260)
+    }
+
+    private var openButton: some View {
+        Button {
+            Task { await unlock() }
+        } label: {
+            PrimaryActionLabel(title: "Open Vault", busyTitle: "Opening…", isBusy: isUnlocking)
+        }
+        .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isUnlocking)
+        .accessibilityIdentifier("recovery.unlock")
     }
 
     private func unlock(allowRepair: Bool = false) async {

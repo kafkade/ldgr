@@ -49,16 +49,13 @@ struct NewPasswordView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if changed {
-                    Section {
-                        Label("Master password changed.", systemImage: "checkmark.circle")
-                    }
-                } else {
-                    fields
+            Group {
+                switch mode {
+                case .afterRecovery: nightBody
+                case .change: dayBody
                 }
             }
-            .navigationTitle(mode == .afterRecovery ? "New Master Password" : "Change Master Password")
+            .navigationTitle(mode == .afterRecovery ? "" : "Change Master Password")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -78,59 +75,107 @@ struct NewPasswordView: View {
         .interactiveDismissDisabled(isSaving || mode == .afterRecovery)
     }
 
-    @ViewBuilder
-    private var fields: some View {
-        if mode == .afterRecovery {
-            Section {
-                Text("Your recovery code opened the vault. Choose a new master password to continue.")
+    /// After a recovery-code unlock the ledger is still closed: the night
+    /// concourse, like Unlock and vault creation (spec 005 D1).
+    private var nightBody: some View {
+        NightConcourse(
+            title: "New Master Password",
+            subtitle: "Your recovery code opened the vault. Choose a new master password to continue."
+        ) {
+            VStack(spacing: 8) {
+                SecureField("Master password", text: $password, prompt: lockPrompt("Master password"))
+                    .textContentType(.newPassword)
+                    .accessibilityIdentifier(ids.new)
+                    .lockField()
+                SecureField("Confirm password", text: $confirmPassword, prompt: lockPrompt("Confirm password"))
+                    .textContentType(.newPassword)
+                    .accessibilityIdentifier(ids.confirm)
+                    .lockField()
+                if let check, !password.isEmpty {
+                    StrengthMeter(check: check, style: .night)
+                        .padding(.top, 2)
+                }
+                if !confirmPassword.isEmpty && !passwordsMatch {
+                    EmberMessage("Passwords don't match", style: .night, font: .footnote)
+                }
+                Text("At least 12 characters and hard to guess. Until you save, your old password still opens the vault. Your recovery code doesn't change.")
+                    .font(.footnote)
+                    .foregroundStyle(Color("LedgerBoardSecondary"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.top, 32)
+
+            saveButton
+                .buttonStyle(PaperButtonStyle())
+                .padding(.top, 24)
+
+            if let error {
+                EmberMessage(error, style: .night)
+                    .padding(.top, 14)
             }
         }
-        Section {
-            if mode == .change {
-                SecureField("Current password", text: $current)
-                    .textContentType(.password)
-                    .accessibilityIdentifier("changePassword.current")
-            }
-            SecureField(mode == .change ? "New password" : "Master password", text: $password)
-                .textContentType(.newPassword)
-                .accessibilityIdentifier(ids.new)
-            SecureField("Confirm password", text: $confirmPassword)
-                .textContentType(.newPassword)
-                .accessibilityIdentifier(ids.confirm)
-            if let check, !password.isEmpty {
-                StrengthView(check: check)
-            }
-            if !confirmPassword.isEmpty && !passwordsMatch {
-                Label("Passwords don't match", systemImage: "xmark.circle")
-                    .foregroundStyle(.red)
-                    .font(.caption)
-            }
-        } footer: {
-            Text(mode == .afterRecovery
-                 ? "At least 12 characters and hard to guess. Until you save, your old password still opens the vault. Your recovery code doesn't change."
-                 : "At least 12 characters and hard to guess. Your recovery code doesn't change, and device unlock keeps working.")
-        }
-        Section {
-            Button {
-                Task { await save() }
-            } label: {
-                HStack {
-                    Spacer()
-                    if isSaving {
-                        ProgressView().padding(.trailing, 4)
-                        Text("Saving…")
-                    } else {
-                        Text(mode == .afterRecovery ? "Save and Continue" : "Save")
+    }
+
+    /// Settings › Security › Change Master Password…, inside the open vault.
+    private var dayBody: some View {
+        Form {
+            if changed {
+                Section {
+                    Label("Master password changed.", systemImage: "checkmark.circle")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color("LedgerInk"))
+                }
+            } else {
+                Section {
+                    SecureField("Current password", text: $current)
+                        .textContentType(.password)
+                        .accessibilityIdentifier("changePassword.current")
+                    SecureField("New password", text: $password)
+                        .textContentType(.newPassword)
+                        .accessibilityIdentifier(ids.new)
+                    SecureField("Confirm password", text: $confirmPassword)
+                        .textContentType(.newPassword)
+                        .accessibilityIdentifier(ids.confirm)
+                    if let check, !password.isEmpty {
+                        StrengthMeter(check: check)
                     }
-                    Spacer()
+                    if !confirmPassword.isEmpty && !passwordsMatch {
+                        EmberMessage("Passwords don't match", font: .footnote)
+                    }
+                } footer: {
+                    Text("At least 12 characters and hard to guess. Your recovery code doesn't change, and device unlock keeps working.")
+                        .foregroundStyle(Color("LedgerMuted"))
+                }
+                #if os(iOS)
+                Section {
+                    saveButton
+                        .buttonStyle(ProminentFormButtonStyle())
+                        .prominentFormRow()
+                }
+                #endif
+                if let error {
+                    Section {
+                        EmberMessage(error)
+                    }
                 }
             }
-            .disabled(!canSave)
-            .accessibilityIdentifier(ids.save)
         }
-        if let error {
-            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+        .ledgerForm()
+        .macSheetSize(minHeight: 320)
+    }
+
+    private var saveButton: some View {
+        Button {
+            Task { await save() }
+        } label: {
+            PrimaryActionLabel(
+                title: mode == .afterRecovery ? "Save and Continue" : "Save",
+                busyTitle: "Saving…", isBusy: isSaving
+            )
         }
+        .disabled(!canSave)
+        .accessibilityIdentifier(ids.save)
     }
 
     @ToolbarContentBuilder
@@ -151,6 +196,11 @@ struct NewPasswordView: View {
                     Button("Cancel") { close() }
                         .disabled(isSaving)
                 }
+                #if os(macOS)
+                ToolbarItem(placement: .confirmationAction) {
+                    saveButton.ledgerDefaultAction()
+                }
+                #endif
             }
         }
     }

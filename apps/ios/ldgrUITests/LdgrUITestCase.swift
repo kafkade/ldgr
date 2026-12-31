@@ -53,6 +53,17 @@ class LdgrUITestCase: XCTestCase {
         #endif
     }
 
+    /// A form's primary action by identifier: in the form on iPhone, the sheet's
+    /// default button in its bottom bar on the Mac. Only the windows are searched
+    /// there, for the reason `dialogButton` gives.
+    func actionButton(_ identifier: String) -> XCUIElement {
+        #if os(macOS)
+        app.windows.buttons[identifier].firstMatch
+        #else
+        app.buttons[identifier].firstMatch
+        #endif
+    }
+
     /// Static text is exposed as `label` on iOS and as `value` on macOS.
     func text(_ text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", text, text))
@@ -155,11 +166,11 @@ class LdgrUITestCase: XCTestCase {
         let wroteItDown = element("recovery.wroteItDown")
         try waitFor(wroteItDown, file: file, line: line)
         if !isOn(wroteItDown) { try turnOn(wroteItDown, file: file, line: line) }
-        let next = element("recovery.continue")
+        let next = actionButton("recovery.continue")
         try waitFor(next, toBe: "enabled", file: file, line: line) { $0.isEnabled }
         open(next)
         try type(code, into: "recovery.entry", file: file, line: line)
-        let confirm = element("recovery.confirm")
+        let confirm = actionButton("recovery.confirm")
         try waitFor(confirm, toBe: "enabled", file: file, line: line) { $0.isEnabled }
         open(confirm)
     }
@@ -175,6 +186,109 @@ class LdgrUITestCase: XCTestCase {
         try waitFor(settings, file: file, line: line)
         open(settings)
     }
+
+    /// Open an item of the Add menu (iPhone toolbar menu, Mac toolbar menu).
+    @MainActor
+    func openAddMenu(_ item: String) {
+        #if os(iOS)
+        open(app.buttons["Add"].firstMatch)
+        open(app.buttons[item].firstMatch)
+        #else
+        open(app.descendants(matching: .any).matching(
+            NSPredicate(format: "title == %@ OR label == %@", "Add", "Add")).firstMatch)
+        open(app.menuItems[item].firstMatch)
+        #endif
+    }
+
+    #if os(iOS)
+    /// Apple's accessibility audit over the screens a test walks through
+    /// (iPhone only: on the Mac it grows testmanagerd past a hosted runner's
+    /// memory). Findings fail the test in `finish`; ones on system-drawn parts
+    /// or left for the VoiceOver pass are attached instead.
+    final class ScreenAudit {
+        var issues: [String] = []
+        var ignored: [String] = []
+    }
+
+    /// Audit the screen now showing, as `step`, into `log`.
+    @MainActor
+    func audit(_ step: String, into log: ScreenAudit) throws {
+        let before = log.issues.count
+        // The scroll edge effects under a navigation bar and over the tab bar:
+        // contrast there is measured against the blur, not the screen.
+        let navBar = app.navigationBars.firstMatch
+        let nav = navBar.exists ? navBar.frame : .null
+        let navEdge = nav.isNull ? CGRect.null : CGRect(x: nav.minX, y: nav.maxY, width: nav.width, height: nav.height)
+        let tabBar = app.tabBars.firstMatch
+        let tabs = tabBar.exists ? tabBar.frame : .null
+        let tabEdge = tabs.isNull ? CGRect.null
+            : CGRect(x: tabs.minX, y: tabs.minY - tabs.height, width: tabs.width, height: tabs.height * 2)
+        let keyboard = app.keyboards.firstMatch
+        let keys = keyboard.exists ? keyboard.frame : CGRect.null
+        try app.performAccessibilityAudit { issue in
+            let element = issue.element.map {
+                "\($0.identifier) \"\(self.shown($0))\" at \($0.frame)"
+            } ?? "no element"
+            let text = "\(step): \(issue.compactDescription) on \(element)"
+            if issue.auditType == .contrast {
+                // Without an element a hit can't be placed; as in
+                // `ExportUITests`, those seen are in the bars' edge effects.
+                guard let frame = issue.element?.frame else {
+                    log.ignored.append(text + " (no element to place it)")
+                    return true
+                }
+                if frame.intersects(navEdge) || frame.intersects(tabEdge) {
+                    log.ignored.append(text + " (under a bar's edge effect)")
+                    return true
+                }
+                // Measured against the keyboard, not the screen.
+                if frame.intersects(keys) {
+                    log.ignored.append(text + " (under the keyboard)")
+                    return true
+                }
+                // WCAG exempts inactive controls, such as a Continue
+                // waiting for its field.
+                if issue.element?.isEnabled == false {
+                    log.ignored.append(text + " (disabled)")
+                    return true
+                }
+                // System Liquid Glass buttons on the bars: their colours aren't the app's.
+                if let found = issue.element, found.elementType == .button,
+                   found.frame.intersects(nav) || found.frame.intersects(tabs) {
+                    log.ignored.append(text + " (a system button on a bar)")
+                    return true
+                }
+            }
+            // The large-text screenshots (`ScreenshotsUITests`) check the layout.
+            if issue.auditType == .textClipped || issue.auditType == .elementDetection
+                || issue.auditType == .dynamicType {
+                log.ignored.append(text + " (for the VoiceOver pass)")
+            } else {
+                // For .github/scripts/run-audits.py.
+                print("AUDIT FINDING: \(text.replacingOccurrences(of: "\n", with: " "))")
+                log.issues.append(text)
+            }
+            return true
+        }
+        if log.issues.count > before {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "Audit: \(step)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    /// Attach what was left for review and fail on the findings.
+    func finish(_ log: ScreenAudit, file: StaticString = #filePath, line: UInt = #line) {
+        if !log.ignored.isEmpty {
+            let note = XCTAttachment(string: log.ignored.joined(separator: "\n"))
+            note.name = "Audit: for review"
+            note.lifetime = .keepAlways
+            add(note)
+        }
+        XCTAssertTrue(log.issues.isEmpty, log.issues.joined(separator: "\n"), file: file, line: line)
+    }
+    #endif
 
     // MARK: - Actions
 
@@ -332,6 +446,15 @@ class LdgrUITestCase: XCTestCase {
         }
         for _ in 0..<3 {
             if ready() { return }
+            #if os(iOS)
+            // A new-password field can bring up the system's "Use Strong
+            // Password?" sheet over the keyboard; the tests choose their own.
+            let strong = app.buttons["GenerateStrongPasswordButton"]
+            if strong.exists, app.buttons["xmark"].exists {
+                app.buttons["xmark"].firstMatch.tap()
+                if poll(timeout: 3, ready) { return }
+            }
+            #endif
             open(field)
             if poll(timeout: 3, ready) { return }
         }

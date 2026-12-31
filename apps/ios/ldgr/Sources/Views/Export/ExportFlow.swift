@@ -59,6 +59,7 @@ struct ExportSheet: View {
     let client: LdgrClient
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var tree = AccountTreeModel()
     #if os(iOS)
     @State private var staged: StagedExport?
@@ -198,13 +199,19 @@ struct ExportSheet: View {
             }
 
             Section {
-                Picker("What to export", selection: $model.choosing) {
-                    Text("Everything").tag(false)
-                    Text("Choose dates and accounts").tag(true)
+                // Segments fit "Dates and accounts"; at accessibility sizes
+                // the choices are rows instead (spec 005 D4, D12).
+                if typeSize.isAccessibilitySize {
+                    Picker("What to export", selection: $model.choosing) { scopeChoices }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                        .accessibilityIdentifier("export.scope")
+                } else {
+                    Picker("What to export", selection: $model.choosing) { scopeChoices }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .accessibilityIdentifier("export.scope")
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityIdentifier("export.scope")
             } header: {
                 Group {
                     Text("What to export")
@@ -262,6 +269,12 @@ struct ExportSheet: View {
     }
 
     @ViewBuilder
+    private var scopeChoices: some View {
+        Text("Everything").tag(false)
+        Text("Dates and accounts").tag(true)
+    }
+
+    @ViewBuilder
     private var accountRows: some View {
         ForEach(tree.nodes.filter { !$0.isArchived || model.isSelected($0.accountId ?? "") }) { node in
             accountRow(node)
@@ -285,7 +298,7 @@ struct ExportSheet: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(checked ? Color("AccentFill") : Color("LedgerMuted"))
                     .accessibilityHidden(true)
                 Text(node.segment)
                     .foregroundStyle(Color.primary)
@@ -368,6 +381,9 @@ struct ExportSheet: View {
                 }
                 if !result.reconciliation.isEmpty {
                     Section {
+                        #if os(macOS)
+                        if !typeSize.isAccessibilitySize { ReconciliationHeadings() }
+                        #endif
                         ForEach(result.reconciliation) { line in
                             ReconciliationRow(line: line)
                         }
@@ -566,6 +582,23 @@ private struct ProblemRow: View {
     }
 }
 
+#if os(macOS)
+/// Column headings over the Mac's one-line reconciliation rows.
+private struct ReconciliationHeadings: View {
+    var body: some View {
+        HStack {
+            Spacer()
+            ForEach(["Opening", "Increases", "Decreases", "Closing"], id: \.self) { title in
+                Text(title).frame(width: 104, alignment: .trailing)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Color("LedgerMuted"))
+        .accessibilityHidden(true)
+    }
+}
+#endif
+
 private struct ReconciliationRow: View {
     let line: ReconciliationLine
     @Environment(\.displayPrecisions) private var precisions
@@ -591,8 +624,9 @@ private struct ReconciliationRow: View {
         .accessibilityIdentifier("export.line.\(line.accountName).\(line.commodity ?? "-")")
     }
 
+    /// As shown: the commodity's precision and the true minus.
     private func amount(_ value: String, _ commodity: String) -> String {
-        precisions.number(value, commodity: commodity)
+        CommodityAmount.trueMinus(precisions.number(value, commodity: commodity))
     }
 
     private func stacked(_ commodity: String) -> some View {
@@ -616,7 +650,9 @@ private struct ReconciliationRow: View {
         return layout {
             Text(label)
             if !typeSize.isAccessibilitySize { Spacer() }
-            Text(amount(value, commodity)).monospacedDigit()
+            Text(amount(value, commodity))
+                .monospacedDigit()
+                .foregroundStyle(Color("LedgerInk"))
         }
         .font(.subheadline)
     }
@@ -635,6 +671,7 @@ private struct ReconciliationRow: View {
                 Text(amount(line.closing, commodity)).fontWeight(.semibold)
             }
             .monospacedDigit()
+            .foregroundStyle(Color("LedgerInk"))
             .frame(width: 104, alignment: .trailing)
         }
     }

@@ -93,29 +93,47 @@ struct AccountRegisterView: View {
         #if os(macOS)
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                header
+                MacCard { header }
                 if model.limitDates { dateRange }
                 statusLine
             }
-            .padding()
+            .padding(16)
+            // A native table (spec 005 D9): the cells follow the rules, no
+            // status column (Pending is written beside the payee), no stripes.
             Table(model.rows, selection: $selection) {
-                TableColumn("Date") { Text($0.date).monospacedDigit() }
-                    .width(min: 80, ideal: 90)
-                TableColumn("Status") { row in
-                    Label(row.status.label, systemImage: row.status.symbol)
+                TableColumn("Date") { row in
+                    Text(CivilDateText.string(row.date))
+                        .monospacedDigit()
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
-                .width(min: 90, ideal: 100)
-                TableColumn("Description") { Text($0.description) }
+                .width(min: 60, ideal: 70, max: 110)
+                TableColumn("Description") { row in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // The payee keeps its width; the route gives way first.
+                        Text(row.description).fontWeight(.semibold).layoutPriority(1)
+                        if row.status == .pending { pendingMark }
+                        Text(route(row))
+                            .font(.footnote)
+                            .foregroundStyle(Color("LedgerMuted"))
+                    }
+                    .lineLimit(1)
+                }
+                .width(min: 200, ideal: 380)
                 if model.includeSubaccounts {
                     TableColumn("Account") { Text(accountName($0.accountId)) }
                 }
-                TableColumn("Amount") { row in amountText(row) }
-                    .width(min: 100, ideal: 130)
-                TableColumn("Balance") { row in
-                    BalanceText(amounts: row.runningBalance, incomplete: row.balanceIncomplete)
+                TableColumn("Amount") { row in
+                    amountText(row)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .width(min: 110, ideal: 150)
+                .width(min: 120, ideal: 160, max: 220)
+                TableColumn("Balance") { row in
+                    BalanceText(amounts: row.runningBalance, incomplete: row.balanceIncomplete, emphasis: .secondary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .width(min: 110, ideal: 150, max: 200)
             }
+            .alternatingRowBackgrounds(.disabled)
             .contextMenu(forSelectionType: String.self) { ids in
                 Button("Edit Transaction…") { edit(postingIds: ids) }
                     .disabled(ids.count != 1)
@@ -124,13 +142,14 @@ struct AccountRegisterView: View {
             }
             HStack {
                 Text("Showing \(model.rows.count) of \(model.total)")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color("LedgerMuted"))
                 Spacer()
                 Button("Load More") { Task { await model.loadMore(client: client) } }
                     .disabled(!model.canLoadMore)
             }
             .padding(8)
         }
+        .background(Color("LedgerGround"))
         #else
         List {
             Section { header }
@@ -162,31 +181,52 @@ struct AccountRegisterView: View {
                 }
             } header: {
                 Text("Transactions (\(model.total))")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
+        .ledgerGround()
         .refreshable { await store.reload(client: client) }
         #endif
     }
 
-    /// The account's balance now: its own, or with sub-accounts when they are
-    /// included in the register.
+    /// The account's balance now, on a card (spec 005 D3): its own, or with
+    /// sub-accounts when they are included in the register.
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.includeSubaccounts ? "Balance with sub-accounts" : "Balance")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if node?.isArchived == true {
-                    Text("Archived").font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 4) {
+            Text(model.includeSubaccounts ? "Balance with sub-accounts" : "Balance")
+                .font(.caption)
+                .foregroundStyle(Color("LedgerMuted"))
+            switch headerBalance {
+            case .available(let amounts, let partial) where !amounts.isEmpty:
+                ForEach(amounts, id: \.self) { amount in
+                    Text("\(Text(amount.shownNumber(precisions)).foregroundStyle(Color("LedgerInk"))) \(Text(amount.commodity).font(.title3).foregroundStyle(Color("LedgerMuted")))")
+                        .font(Self.figureFont.monospacedDigit().weight(.light))
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
                 }
+                if partial {
+                    Text("Incomplete")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color("EmberText"))
+                }
+            default:
+                BalanceText(state: headerBalance)
+                    .font(.title3.weight(.semibold))
             }
-            Spacer()
-            BalanceText(state: headerBalance)
-            .font(.title3.weight(.semibold))
+            if node?.isArchived == true {
+                Text("Archived").font(.caption).foregroundStyle(Color("LedgerMuted"))
+            }
         }
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel((model.includeSubaccounts ? "Balance with sub-accounts, " : "Balance, ")
+                            + headerBalance.spoken(precisions))
         .accessibilityIdentifier("register.balance")
     }
+
+    /// The entry sheet's amount-display figure (DESIGN.md), light.
+    private static let figureFont = Font.largeTitle
 
     /// Own balance, or with sub-accounts when they're included; not loaded
     /// until the tree has this account.
@@ -208,7 +248,7 @@ struct AccountRegisterView: View {
     private var statusLine: some View {
         if let error = model.errorMessage {
             HStack {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                EmberMessage(error)
                 Button("Retry") {
                     let session = client.session
                     Task { await model.reload(client: client, session: session) }
@@ -219,31 +259,34 @@ struct AccountRegisterView: View {
         } else if model.hasLoaded && model.rows.isEmpty {
             Text(hasFilters || !model.search.isEmpty
                  ? "No matching transactions" : "No transactions for this account")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color("LedgerMuted"))
         }
     }
 
+    /// The transaction list's grammar (DESIGN.md): payee, then the day and
+    /// route in muted text; the amount trailing in ink, the running balance
+    /// under it.
     private func listRow(_ row: RegisterRow) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: row.status.symbol)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text(row.description).font(.body.weight(.medium))
-                Spacer()
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(row.description)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(2)
+                    if row.status == .pending { pendingMark }
+                }
+                Spacer(minLength: 8)
                 amountText(row)
             }
-            HStack(alignment: .firstTextBaseline) {
-                Text(row.date).monospacedDigit()
-                if model.includeSubaccounts && row.accountId != accountId {
-                    Text(accountName(row.accountId))
-                }
-                Spacer()
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(subtitle(row))
+                    .foregroundStyle(Color("LedgerMuted"))
+                Spacer(minLength: 8)
                 Text("Balance")
-                BalanceText(amounts: row.runningBalance, incomplete: row.balanceIncomplete)
+                    .foregroundStyle(Color("LedgerMuted"))
+                BalanceText(amounts: row.runningBalance, incomplete: row.balanceIncomplete, emphasis: .secondary)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .font(.footnote)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
@@ -251,15 +294,62 @@ struct AccountRegisterView: View {
         .accessibilityIdentifier("register.row")
     }
 
+    private var pendingMark: some View {
+        Text("Pending")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Color("LedgerMuted"))
+    }
+
+    /// "Dec 10 · Utilities ← Checking", with the sub-account when it isn't
+    /// this account.
+    private func subtitle(_ row: RegisterRow) -> String {
+        var parts = [CivilDateText.string(row.date)]
+        if model.includeSubaccounts && row.accountId != accountId {
+            parts.append(accountName(row.accountId))
+        }
+        let route = route(row)
+        if !route.isEmpty { parts.append(route) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Where the money went, from this row's account and the transaction's
+    /// other accounts: "To ← From" by the amount's sign, or "N accounts".
+    private func route(_ row: RegisterRow) -> String {
+        func leaf(_ id: String) -> String {
+            let name = accountName(id)
+            return name.split(separator: ":").last.map(String.init) ?? name
+        }
+        let others = row.counterpartAccountIds
+        switch others.count {
+        case 0:
+            return ""
+        case 1:
+            let outflow = row.amount?.amount.hasPrefix("-") ?? false
+            return outflow
+                ? "\(leaf(others[0])) \u{2190} \(leaf(row.accountId))"
+                : "\(leaf(row.accountId)) \u{2190} \(leaf(others[0]))"
+        default:
+            return "\(others.count + 1) accounts"
+        }
+    }
+
+    /// The amount in ink with the true minus; "inferred" is a muted word
+    /// before it, never a colour (spec 005 FR-004).
     @ViewBuilder
     private func amountText(_ row: RegisterRow) -> some View {
         if let amount = row.amount {
-            let shown = amount.display(precisions)
-            Text(row.amountInferred ? "\(shown) (inferred)" : shown)
-                .monospacedDigit()
-                .foregroundStyle(amount.isNegative(precisions) ? .red : .primary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if row.amountInferred {
+                    Text("inferred")
+                        .font(.caption)
+                        .foregroundStyle(Color("LedgerMuted"))
+                }
+                AmountText(amount: amount, precisions: precisions)
+            }
         } else {
-            Text("Amount unknown").foregroundStyle(.orange)
+            Text("Amount unknown")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color("EmberText"))
         }
     }
 

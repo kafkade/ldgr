@@ -149,9 +149,9 @@ wrap rather than clip.
   accessibility sizes it becomes a two-row list; account checkmarks in ink (no
   `Color.accentColor`); reconciliation figures as *AmountText*; Mac review gains column
   headings Opening, Increases, Decreases, Closing.
-- **Mac sheet cards** (D10): the export sheet and the statement and journal import sheets
-  (`StatementImportView`, `JournalImportView`) use *MacCard* (white with a hairline) on the
-  ground instead of the system's grey cells; their boards and content don't change.
+- **Mac sheet cards** (D10, revised 2026-12-31): the export sheet and the statement and journal
+  import sheets (`StatementImportView`, `JournalImportView`) keep the grouped form's own section
+  fill, now on the concourse ground; their boards and content don't change.
 - **Keep**: `export.*` and `import.*` / `journal.*` identifiers; the warning alert; the staging
   and cleanup behaviour.
 

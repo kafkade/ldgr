@@ -27,155 +27,280 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                // Security section
-                Section {
-                    let bioType = appState.biometricType
-                    if BiometricManager.canAuthenticateOwner() {
-                        Toggle(isOn: Binding(
-                            get: { biometricEnabled },
-                            set: { newValue in
-                                biometricEnabled = newValue
-                                Task { await toggleBiometric(enabled: newValue) }
-                            }
-                        )) {
-                            Label(
-                                "Unlock with \(bioType == .none ? "Device Password" : BiometricManager.label(for: bioType))",
-                                systemImage: BiometricManager.systemImage(for: bioType)
-                            )
-                        }
-                    }
-
-                    Picker("Lock After Leaving", selection: $appState.autoLockInterval) {
-                        ForEach(AppState.AutoLockInterval.allCases) { interval in
-                            Text(interval.label).tag(interval)
-                        }
-                    }
-                    Picker("Lock When Idle For", selection: $appState.inactivityLimit) {
-                        ForEach(AppState.InactivityLimit.allCases) { limit in
-                            Text(limit.label).tag(limit)
-                        }
-                    }
-                    Button("Change Master Password…") { securitySheet = .changePassword }
-                        .accessibilityIdentifier("settings.changePassword")
-                    Button("New Recovery Code…") { securitySheet = .newCode }
-                        .accessibilityIdentifier("settings.newCode")
-                } header: {
-                    Text("Security")
-                } footer: {
-                    Text("Locking closes the vault and clears what's on screen. The master password always works.")
-                }
-
-                Section {
-                    NavigationLink {
-                        ImportRulesView(store: store, client: client)
-                    } label: {
-                        Label("Payee Rules", systemImage: "arrow.triangle.branch")
-                    }
-                    .accessibilityIdentifier("settings.rules")
-                    NavigationLink {
-                        ImportProfilesView(store: store, client: client)
-                    } label: {
-                        Label("CSV Profiles", systemImage: "tablecells")
-                    }
-                } header: {
-                    Text("Statement Import")
-                } footer: {
-                    Text("Rules suggest an account for a payee when you import a statement.")
-                }
-
-                Section {
-                    Button {
-                        if let startExport {
-                            startExport()
-                            dismiss()
-                        } else {
-                            exporting = true
-                        }
-                    } label: {
-                        Label("Export…", systemImage: "square.and.arrow.up.on.square")
-                    }
-                    .accessibilityIdentifier("settings.export")
-                } header: {
-                    Text("Data")
-                } footer: {
-                    Text("Save an hledger journal or CSV of your ledger where you choose. The file isn't encrypted.")
-                }
-
-                Section {
-                    NavigationLink {
-                        SyncSettingsView(client: client, syncManager: syncManager)
-                    } label: {
-                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+            content
+                .navigationTitle("Settings")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .exportFlow(isPresented: $exporting, client: client, store: store)
+                .sheet(item: $securitySheet) { sheet in
+                    switch sheet {
+                    case .changePassword:
+                        NewPasswordView(appState: appState, client: client, mode: .change) { securitySheet = nil }
+                    case .newCode:
+                        NewRecoveryCodeFlow(appState: appState, client: client) { securitySheet = nil }
                     }
                 }
-
-                // Info section
-                Section("Vault") {
-                    if let name = vaultName {
-                        HStack {
-                            Text("Name")
-                            Spacer()
-                            Text(name)
-                                .foregroundStyle(.secondary)
-                        }
+                .toolbar {
+                    #if os(iOS)
+                    ToolbarItem(placement: .platformTrailing) {
+                        Button("Done") { dismiss() }
                     }
-
-                    if let cleanup = LegacyCleanup.lastOutcome {
-                        LabeledContent("Earlier builds' data", value: {
-                            switch cleanup {
-                            case .cleaned: return "Removed"
-                            case .containerUnavailable: return "Couldn't check"
-                            }
-                        }())
+                    #else
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                            .ledgerDefaultAction()
                     }
-
-                    if let accountCount {
-                        HStack {
-                            Text("Accounts")
-                            Spacer()
-                            Text("\(accountCount)")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    #endif
                 }
-
-                // Actions
-                Section {
-                    Button(role: .destructive) {
-                        dismiss()
-                        appState.lock(client: client)
-                    } label: {
-                        Label("Lock Vault", systemImage: "lock")
-                    }
+                .onAppear {
+                    biometricEnabled = appState.isBiometricEnabled
                 }
+                .task {
+                    vaultName = try? await client.vaultName()
+                    accountCount = try? await client.listAccounts().count
+                }
+        }
+        #if os(macOS)
+        // One size for Settings and the screens it opens (Payee Rules, CSV
+        // Profiles), so a pushed screen never collapses (spec 005 R5, D11).
+        .frame(width: 760, height: 560)
+        #endif
+    }
+
+    // MARK: - Layout
+
+    #if os(iOS)
+    private var content: some View {
+        Form {
+            Section {
+                securityRows
+            } header: {
+                Text("Security")
+            } footer: {
+                Text(Self.securityFooter)
+                    .foregroundStyle(Color("LedgerMuted"))
             }
-            .navigationTitle("Settings")
-            .exportFlow(isPresented: $exporting, client: client, store: store)
-            .sheet(item: $securitySheet) { sheet in
-                switch sheet {
-                case .changePassword:
-                    NewPasswordView(appState: appState, client: client, mode: .change) { securitySheet = nil }
-                case .newCode:
-                    NewRecoveryCodeFlow(appState: appState, client: client) { securitySheet = nil }
-                }
+            Section {
+                importRows
+            } header: {
+                Text("Statement Import")
+            } footer: {
+                Text(Self.importFooter)
+                    .foregroundStyle(Color("LedgerMuted"))
             }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            Section {
+                exportButton
+            } header: {
+                Text("Data")
+            } footer: {
+                Text(Self.dataFooter)
+                    .foregroundStyle(Color("LedgerMuted"))
+            }
+            #if LDGR_SERVER_SYNC
+            Section {
+                syncLink
+            }
             #endif
-            .toolbar {
-                ToolbarItem(placement: .platformTrailing) {
-                    Button("Done") { dismiss() }
-                }
+            Section("Vault") {
+                vaultRows
             }
-            .onAppear {
-                biometricEnabled = appState.isBiometricEnabled
-            }
-            .task {
-                vaultName = try? await client.vaultName()
-                accountCount = try? await client.listAccounts().count
+            Section {
+                lockButton
             }
         }
+        .ledgerForm()
+    }
+    #else
+    /// Two columns of cards on the ground, so everything shows at once.
+    private var content: some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
+                    MacSectionHeader("Security")
+                    MacCard { securityRows }
+                    footer(Self.securityFooter)
+                    MacSectionHeader("Statement Import")
+                    MacCard { importRows }
+                    footer(Self.importFooter)
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    MacSectionHeader("Data")
+                    MacCard { exportButton }
+                    footer(Self.dataFooter)
+                    #if LDGR_SERVER_SYNC
+                    MacCard { syncLink }
+                    #endif
+                    MacSectionHeader("Vault")
+                    MacCard { vaultRows }
+                    MacCard { lockButton }
+                        .padding(.top, 4)
+                }
+            }
+            .padding(16)
+            .labeledContentStyle(MacRowLabeledContentStyle())
+        }
+        .background(Color("LedgerGround"))
+    }
+
+    private func footer(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(Color("LedgerMuted"))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+            .padding(.top, -6)
+    }
+    #endif
+
+    private static let securityFooter = "Locking closes the vault and clears what's on screen. The master password always works."
+    private static let importFooter = "Rules suggest an account for a payee when you import a statement."
+    private static let dataFooter = "Save an hledger journal or CSV of your ledger where you choose. The file isn't encrypted."
+
+    // MARK: - Rows
+
+    @ViewBuilder
+    private var securityRows: some View {
+        let bioType = appState.biometricType
+        if BiometricManager.canAuthenticateOwner() {
+            Toggle(
+                "Unlock with \(bioType == .none ? "Device Password" : BiometricManager.label(for: bioType))",
+                isOn: Binding(
+                    get: { biometricEnabled },
+                    set: { newValue in
+                        biometricEnabled = newValue
+                        Task { await toggleBiometric(enabled: newValue) }
+                    }
+                )
+            )
+            #if os(macOS)
+            .toggleStyle(MacRowSwitchStyle())
+            #else
+            .toggleStyle(.switch)
+            #endif
+            .tint(Color("AccentFill"))
+        }
+        settingPicker("Lock After Leaving", selection: $appState.autoLockInterval) {
+            ForEach(AppState.AutoLockInterval.allCases) { interval in
+                Text(interval.label).tag(interval)
+            }
+        }
+        settingPicker("Lock When Idle For", selection: $appState.inactivityLimit) {
+            ForEach(AppState.InactivityLimit.allCases) { limit in
+                Text(limit.label).tag(limit)
+            }
+        }
+        actionRow("Change Master Password…") { securitySheet = .changePassword }
+            .accessibilityIdentifier("settings.changePassword")
+        actionRow("New Recovery Code…") { securitySheet = .newCode }
+            .accessibilityIdentifier("settings.newCode")
+    }
+
+    /// A menu picker; on the Mac its menu sits at the row's trailing edge.
+    @ViewBuilder
+    private func settingPicker<Value: Hashable, Choices: View>(
+        _ title: String, selection: Binding<Value>, @ViewBuilder choices: () -> Choices
+    ) -> some View {
+        #if os(macOS)
+        LabeledContent(title) {
+            Picker(title, selection: selection) { choices() }
+                .labelsHidden()
+                .fixedSize()
+        }
+        #else
+        Picker(title, selection: selection) { choices() }
+        #endif
+    }
+
+    @ViewBuilder
+    private var importRows: some View {
+        linkRow("Payee Rules") { ImportRulesView(store: store, client: client) }
+            .accessibilityIdentifier("settings.rules")
+        linkRow("CSV Profiles") { ImportProfilesView(store: store, client: client) }
+    }
+
+    private var exportButton: some View {
+        actionRow("Export…") {
+            if let startExport {
+                startExport()
+                dismiss()
+            } else {
+                exporting = true
+            }
+        }
+        .accessibilityIdentifier("settings.export")
+    }
+
+    #if LDGR_SERVER_SYNC
+    private var syncLink: some View {
+        linkRow("Sync") { SyncSettingsView(client: client, syncManager: syncManager) }
+    }
+    #endif
+
+    @ViewBuilder
+    private var vaultRows: some View {
+        if let name = vaultName {
+            LabeledContent("Name", value: name)
+        }
+        if let cleanup = LegacyCleanup.lastOutcome {
+            LabeledContent("Earlier builds' data", value: {
+                switch cleanup {
+                case .cleaned: return "Removed"
+                case .containerUnavailable: return "Couldn't check"
+                }
+            }())
+        }
+        if let accountCount {
+            LabeledContent("Accounts", value: "\(accountCount)")
+        }
+    }
+
+    /// Lock Vault: an attention action, in Ember Text (The Ember Text Rule).
+    private var lockButton: some View {
+        Button(role: .destructive) {
+            dismiss()
+            appState.lock(client: client)
+        } label: {
+            Text("Lock Vault")
+                .foregroundStyle(Color("EmberText"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// A row that does something: ink text, the whole row clickable.
+    private func actionRow(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .foregroundStyle(Color("LedgerInk"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// A row that opens a screen inside Settings.
+    private func linkRow<Destination: View>(_ title: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            #if os(macOS)
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+            #else
+            Text(title)
+            #endif
+        }
+        #if os(macOS)
+        .buttonStyle(.plain)
+        #endif
     }
 
     // MARK: - Biometric Toggle

@@ -168,4 +168,5 @@ Don't:
 - Don't use `Color.accentColor`, or put system white on the dark-mode accent.
 - Don't use Space Grotesk or IBM Plex in app UI.
 Map: apps/ios/ldgr/Resources/Assets.xcassets
+Code: apps/ios/ldgr/Sources/Views/Design (shared pieces: ground, Mac cards, prominent actions, night concourse, ember message, strength meter, amount and date text)
 Full: .impeccable/design-full.md (read a section when you need its detail)

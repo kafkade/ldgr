@@ -34,4 +34,28 @@ final class AccountsUITests: LdgrUITestCase {
         try waitFor(text("Rent"))
         try waitFor(text("Payroll Acme Co"))
     }
+
+    #if os(iOS)
+    /// FR-012, SC-005: the account list, a register and New Account pass
+    /// Apple's audit.
+    @MainActor
+    func testAccountsPassAccessibilityAudit() throws {
+        app.launch()
+        try unlock(password: Self.fixturePassword)
+        try openSection("Accounts")
+        let log = ScreenAudit()
+        let checking = element("account.Assets:Bank:Checking")
+        try waitFor(checking)
+        try audit("accounts", into: log)
+        openAddMenu("New Account…")
+        try waitFor(element("accountForm.name"))
+        try audit("new account", into: log)
+        open(dialogButton("Cancel"))
+        try waitFor(checking)
+        open(checking)
+        try waitFor(element("register.balance"))
+        try audit("register", into: log)
+        finish(log)
+    }
+    #endif
 }

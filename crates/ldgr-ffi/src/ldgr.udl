@@ -183,6 +183,7 @@ dictionary FfiRegisterRow {
     string description;
     string posting_id;
     string account_id;
+    sequence<string> counterpart_account_ids;
     FfiAmount? amount;
     boolean amount_inferred;
     sequence<FfiAmount> running_balance;

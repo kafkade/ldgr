@@ -136,7 +136,8 @@ accessibility text size.
 ### Functional Requirements
 
 - **FR-001**: Every in-scope screen (listed in [contracts/ui.md](contracts/ui.md)) MUST show the concourse
-  ground behind white grouped cards in both appearances, like the conforming screens.
+  ground behind white grouped cards in both appearances, like the conforming screens. Mac form
+  sheets keep the system's grouped-form section fill on the ground (D10 as revised).
 - **FR-002**: No in-scope screen MAY use system red, green, orange or blue, or the system
   accent, for text, icons, bars or fills. Errors and destructive actions MUST use ember text,
   and accents MUST use ldgr's navy assets.
@@ -366,7 +367,11 @@ They are in [mockups/current/](mockups/current/) (`iphone-…` and `mac-…`).
   cells in sheets.
 - **Recommendation**: A, so every Mac sheet matches Reports and the inspector. It widens scope
   slightly to the import and export sheets' card fill.
-- **Status**: Decided 2026-12-30 by the maintainer: the recommendation.
+- **Status**: Decided 2026-12-30 by the maintainer: the recommendation. Revised 2026-12-31 by
+  the maintainer to B for form sheets: on the Mac, SwiftUI's grouped form draws its own section
+  fill and no SwiftUI API makes it white (`listRowBackground` and `backgroundStyle` were tried),
+  so form sheets keep the system's section fill on the concourse ground. Settings, Accounts,
+  the register and the inspector, which lay out their own cards, keep white `MacCard`s.
 
 ### D11: Mac sheet widths
 

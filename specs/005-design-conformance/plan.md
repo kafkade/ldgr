@@ -165,29 +165,29 @@ No constitution violations.
 
 | Criterion | Command or procedure | Result | Evidence |
 | --- | --- | --- | --- |
-| FR-001 | `ScreenshotsUITests` (light, dark) on iPhone and Mac: each in-scope screen shows the ground behind cards | Pending | |
-| FR-002 | `scripts/check-apple-artifacts.sh project` (design check, R10) | Pending | |
-| FR-003 | `ldgrTests` for `shown(_:)` and `AmountText`; `AccountsUITests` expects "−1284.33 USD"; screenshots | Pending | |
-| FR-004 | Register screenshots (iPhone and Mac) show "inferred" as a muted word | Pending | |
-| FR-005 | `ldgrTests` for `CivilDateText` (`.day`, `.full`, Islamic locale, Kiritimati); register and Commodities screenshots | Pending | |
-| FR-006 | `ldgrTests` for the strength meter's words; setup and change-password screenshots | Pending | |
-| FR-007 | Setup and new-password-after-recovery screenshots on iPhone and Mac (glyph, wordmark, no Mac window title) | Pending | |
-| FR-008 | Screenshots of each form's primary action, enabled and disabled | Pending | |
-| FR-009 | Mac dark screenshots of every in-scope sheet's default button | Pending | |
-| FR-010 | Alpha build: no Sync row, toolbar indicator, sidebar footer or "Sync Now" (screenshots; `xcodebuild` with and without `LDGR_SERVER_SYNC`) | Pending | |
-| FR-011 | Full `ldgrUITests` on iPhone and Mac pass with only the named copy updates | Pending | |
-| FR-012 | iPhone accessibility audits for the in-scope screens; large-text screenshots | Pending | |
-| FR-013 | DESIGN.md and design-full.md describe the new pieces; `npx markdownlint-cli2` | Pending | |
-| FR-014 | `TEST_RUNNER_LDGR_SCREENSHOTS=1 … -only-testing:ldgrUITests/ScreenshotsUITests` on iPhone and Mac produces every in-scope screen in three looks | Pending | |
-| FR-015 | Mac screenshots: Settings, Payee Rules, CSV Profiles, password sheets, New Account and Opening Balances show nothing clipped | Pending | |
-| SC-001 | Design check (R10) passes | Pending | |
-| SC-002 | Screenshots in both appearances; `shown(_:)` tests | Pending | |
-| SC-003 | Register and Commodities screenshots; `CivilDateText` tests | Pending | |
-| SC-004 | The maintainer compares the screenshot set with the mockups | Pending | Maintainer judgement |
-| SC-005 | iPhone accessibility audits (UI tests) pass with no new findings | Pending | |
-| SC-006 | Full UI suites pass on both platforms | Pending | |
-| Register field (R6) | `cargo test -p ldgr-core storage::register` and `cargo test -p ldgr-ffi`; `swift test` in `bindings/swift` | Pending | |
-| Gating checks | `cargo fmt`, both `cargo clippy`, `cargo test -p ldgr-core --all-features`, `cargo test -p ldgr-ffi -p uniffi-bindgen`, `./build-xcframework.sh && swift test`, `xcodegen generate`, `check-apple-artifacts.sh project`, markdownlint | Pending | |
+| FR-001 | `ScreenshotsUITests` (light, dark) on iPhone and Mac: each in-scope screen shows the ground behind cards | Pass, as revised | iPhone and Mac screenshot sets (light, dark, large) from the final full runs; Mac form sheets keep the system section fill on the ground (D10 revised 2026-12-31) |
+| FR-002 | `scripts/check-apple-artifacts.sh project` (design check, R10) | Pass | `scripts/check-apple-artifacts.sh project`: "design colours … ok" |
+| FR-003 | `ldgrTests` for `shown(_:)` and `AmountText`; `AccountsUITests` expects "−1284.33 USD"; screenshots | Pass | DesignTextTests.testShownAmountsUseTheTrueMinus, testRoundedToZeroShowsNoSign; accounts and register screenshots; AccountsUITests unchanged by design (Revisions 1) |
+| FR-004 | Register screenshots (iPhone and Mac) show "inferred" as a muted word | Pass | iPhone and Mac register screenshots: "inferred" muted beside the amount |
+| FR-005 | `ldgrTests` for `CivilDateText` (`.day`, `.full`, Islamic locale, Kiritimati); register and Commodities screenshots | Pass | DesignTextTests.testCivilDatesReadAsDates and TransactionDraftTests; register ("Dec 10") and Commodities ("Dec 1, 2026") screenshots |
+| FR-006 | `ldgrTests` for the strength meter's words; setup and change-password screenshots | Pass | DesignTextTests.testStrengthIsStatedInWords; setup-mismatch and change-password screenshots ("Strong") |
+| FR-007 | Setup and new-password-after-recovery screenshots on iPhone and Mac (glyph, wordmark, no Mac window title) | Pass | setup-empty and new-password-after-recovery screenshots on iPhone and Mac (glyph, wordmark, no Mac window title) |
+| FR-008 | Screenshots of each form's primary action, enabled and disabled | Pass | recovery-code (disabled Continue), recovery-unlock (Open Vault), change-password-ready and new-account screenshots |
+| FR-009 | Mac dark screenshots of every in-scope sheet's default button | Pass | Mac dark screenshots of the in-scope sheets; white on Accent Fill 11.3:1 light, 5.0:1 dark (computed from the assets) |
+| FR-010 | Alpha build: no Sync row, toolbar indicator, sidebar footer or "Sync Now" (screenshots; `xcodebuild` with and without `LDGR_SERVER_SYNC`) | Pass (alpha); dormant build blocked | Alpha screenshots show no Sync row, indicator, footer or Sync Now; the `LDGR_SERVER_SYNC` build stops at a pre-existing error in dormant LdgrSwift `ingestBatch` (not this spec) |
+| FR-011 | Full `ldgrUITests` on iPhone and Mac pass with only the named copy updates | Pass | Full scheme on iOS 27 sim: 52 unit + 45 UI tests, 0 failures; macOS: 51 unit + 42 UI, 0 failures; copy changes as named |
+| FR-012 | iPhone accessibility audits for the in-scope screens; large-text screenshots | Pass | iPhone audits: VaultUITests.testVaultScreensPassAccessibilityAudit, AccountsUITests.testAccountsPassAccessibilityAudit, ExportUITests audit pass; large-text screenshots; asset contrast pairs ≥ 4.7:1 in both appearances (computed; no Accessibility Inspector pass) |
+| FR-013 | DESIGN.md and design-full.md describe the new pieces; `npx markdownlint-cli2` | Pass | DESIGN.md and .impeccable/design-full.md updated; `npx markdownlint-cli2` 0 issues |
+| FR-014 | `TEST_RUNNER_LDGR_SCREENSHOTS=1 … -only-testing:ldgrUITests/ScreenshotsUITests` on iPhone and Mac produces every in-scope screen in three looks | Pass | `TEST_RUNNER_LDGR_SCREENSHOTS=1 … ScreenshotsUITests` in the final full runs: 110 iPhone and 108 Mac screenshots in three looks |
+| FR-015 | Mac screenshots: Settings, Payee Rules, CSV Profiles, password sheets, New Account and Opening Balances show nothing clipped | Pass | Mac Settings, Payee Rules, change-password, New Account and Opening Balances screenshots: nothing clipped; values trailing |
+| SC-001 | Design check (R10) passes | Pass | Design check in `check-apple-artifacts.sh project` passes |
+| SC-002 | Screenshots in both appearances; `shown(_:)` tests | Pass | Screenshots in both appearances; `shown(_:)` tests |
+| SC-003 | Register and Commodities screenshots; `CivilDateText` tests | Pass | Register and Commodities screenshots; `CivilDateText` tests |
+| SC-004 | The maintainer compares the screenshot set with the mockups | Pending | Maintainer judgement: compare the final screenshot sets with boards 01–09 |
+| SC-005 | iPhone accessibility audits (UI tests) pass with no new findings | Pass | The three iPhone audits pass; findings fixed (footers, register header, Use Recovery Code target), the rest attached for review (Revisions 10) |
+| SC-006 | Full UI suites pass on both platforms | Pass | Full UI suites pass on iPhone (iOS 27) and Mac |
+| Register field (R6) | `cargo test -p ldgr-core storage::register` and `cargo test -p ldgr-ffi`; `swift test` in `bindings/swift` | Pass | `cargo test -p ldgr-core --all-features` 770 passed; `cargo test -p ldgr-ffi -p uniffi-bindgen` 141 passed; `swift test` 38 passed |
+| Gating checks | `cargo fmt`, both `cargo clippy`, `cargo test -p ldgr-core --all-features`, `cargo test -p ldgr-ffi -p uniffi-bindgen`, `./build-xcframework.sh && swift test`, `xcodegen generate`, `check-apple-artifacts.sh project`, markdownlint | Pass | `cargo fmt --check`, both clippy runs, core and FFI tests, `build-xcframework.sh && swift test`, `xcodegen generate`, `check-apple-artifacts.sh project`, `npx markdownlint-cli2`: all pass |
 
 ## Revisions
 
@@ -201,8 +201,44 @@ No constitution violations.
   sheets; T037–T042 became T038–T043), long-name screenshots (T016, T033), a Mac contrast check
   (T043), and folds the changelog into T042 (TV02) and D13's issue into TV03.
 
+- **2026-12-30, during implementation** (recorded for the maintainer's review):
+  1. `AccountsUITests` keeps "-1284.33 USD": it reads the row's VoiceOver label, which stays
+     the exact text (FR-011); the shown amount uses the true minus. T033 and data-model.md's
+     note on `AmountText` apply to the shown text and its own label, not to rows that build
+     their label from `display`.
+  2. A register row with more than one other account reads "N accounts" (the counterparts are
+     distinct accounts, not postings), not "N postings".
+  3. `LedgerTextField` gains a `.signedAmount` kind (digits and punctuation keyboard on iPhone)
+     so Opening Balances' amounts move into it without losing the minus key.
+  4. `readableError(_:)` drops the core's technical prefixes ("conflict: ", "invalid input: ",
+     "not found: ") in the account and commodity forms (the named "Conflict:" copy change).
+  5. On the Mac, a screen pushed inside the Settings sheet doesn't show its toolbar items, so
+     Payee Rules' "Add Rule" sits in a bottom bar (`MacSheetBar`).
+  6. `EmberMessage` carries the static-text trait, so it reads as text (and UI tests find
+     messages by their words) on the Mac as on iPhone.
+  7. UI tests: `LdgrUITestCase.actionButton(_:)` finds a form's primary action (in the Mac
+     sheet's bottom bar); new identifiers `setup.mismatch`, `accountForm.name`,
+     `accountForm.save` for the screenshot tests.
+  8. D10 revised by the maintainer (2026-12-31): Mac form sheets keep the grouped form's own
+     section fill, which SwiftUI can't make white; `macCardRows()` was dropped. Mac Settings
+     rows put values, menus and the switch at the trailing edge (`MacRowLabeledContentStyle`,
+     `MacRowSwitchStyle`).
+  9. iPhone verification fixes: on the night concourse iOS offers "Use Strong Password?" over
+     the keyboard for the new-password fields (the old Form layout didn't), so the UI tests'
+     typing helper closes that sheet; the app is unchanged. `readableError` also unwraps the
+     binding's `InvalidInput(message: "…")` text, which `LdgrClientError` carries today. Day
+     sheet footers that used the system secondary (Recovery Code, iPhone Settings, the
+     commodity forms) and the register's section header use Ledger Muted, which the audits
+     need; "Use Recovery Code" on Unlock has a 44 pt target.
+  10. T040's audits share `LdgrUITestCase.audit(_:into:)`: contrast hits under a bar's edge
+     effect, under the keyboard, on disabled controls or without an element are attached for
+     review, like the existing Export and Reports audits.
+  11. Mac register columns: Description gets the spare width (Date, Amount and Balance have
+     maximums), and the route truncates before the payee.
+
 ## Approval
 
 | Date | Gate | Decision |
 | --- | --- | --- |
 | 2026-12-30 | Plan | Accepted by the maintainer |
+| 2026-12-30 | Implementation | Authorized by the maintainer (`/speckit-implement`) |

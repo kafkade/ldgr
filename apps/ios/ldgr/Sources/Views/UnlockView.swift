@@ -24,76 +24,34 @@ struct UnlockView: View {
         !password.isEmpty && !isUnlocking
     }
 
-    @ScaledMetric(relativeTo: .largeTitle) private var wordmarkHeight: CGFloat = 40
-    @ScaledMetric(relativeTo: .largeTitle) private var glyphWidth: CGFloat = 84
-    /// The visible height, so the content centres when it fits and scrolls
-    /// when large text makes it taller.
-    @State private var minHeight: CGFloat = 0
-
     /// The lock screen is the night concourse: the navy ground with paper type,
     /// the glyph and wordmark, and nothing from the ledger (DESIGN.md).
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 0) {
-                    BrandGlyph()
-                        .frame(width: glyphWidth)
-                    Image("Wordmark")
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(height: wordmarkHeight)
-                        .foregroundStyle(Color("LedgerPaper"))
-                        .padding(.top, 22)
-                        .accessibilityLabel("ldgr")
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Locked. Enter your master password.")
+            NightConcourse(subtitle: "Locked. Enter your master password.") {
+                passwordField
+                    .padding(.top, 36)
+                unlockButton
+                    .padding(.top, 14)
+
+                if let unlockError {
+                    Text(unlockError)
                         .font(.subheadline)
-                        .foregroundStyle(Color("LedgerBoardSecondary"))
+                        .foregroundStyle(Color("LedgerPaper"))
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
-
-                    passwordField
-                        .padding(.top, 36)
-                    unlockButton
                         .padding(.top, 14)
-
-                    if let unlockError {
-                        Text(unlockError)
-                            .font(.subheadline)
-                            .foregroundStyle(Color("LedgerPaper"))
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 14)
-                            .accessibilityIdentifier("unlock.error")
-                    }
-
-                    if appState.isBiometricEnabled {
-                        biometricButton
-                            .padding(.top, 22)
-                    }
-
-                    recoveryButton
-                        .padding(.top, appState.isBiometricEnabled ? 4 : 22)
+                        .accessibilityIdentifier("unlock.error")
                 }
-                .frame(maxWidth: 420)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 48)
-                .frame(maxWidth: .infinity, minHeight: minHeight)
+
+                if appState.isBiometricEnabled {
+                    biometricButton
+                        .padding(.top, 22)
+                }
+
+                recoveryButton
+                    .padding(.top, appState.isBiometricEnabled ? 4 : 22)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { minHeight = $0 }
-            .scrollBounceBehavior(.basedOnSize)
-            .background(Color("LockGround").ignoresSafeArea())
-            #if os(iOS)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            #else
-            .toolbarBackground(.hidden, for: .windowToolbar)
-            // The system draws the window title in dark text, unreadable on the
-            // navy; the wordmark names the app. The window keeps its title for
-            // the Window menu and VoiceOver.
-            .toolbar(removing: .title)
-            #endif
             .task {
                 // Offer device unlock right away. The attempt is bound to the
                 // lock state *before* the delay and the prompt.
@@ -127,26 +85,14 @@ struct UnlockView: View {
                 }
             }
         }
-        // Night concourse in both appearances: light status bar, caret and
-        // system controls on the navy (whose assets don't change with it).
-        .preferredColorScheme(.dark)
     }
 
     private var passwordField: some View {
-        SecureField(
-            "Master password", text: $password,
-            prompt: Text("Master password").foregroundStyle(Color("LedgerBoardSecondary"))
-        )
+        SecureField("Master password", text: $password, prompt: lockPrompt("Master password"))
         .textContentType(.password)
         .accessibilityIdentifier("unlock.password")
         .submitLabel(.go)
-        .textFieldStyle(.plain)
-        .font(.body)
-        .foregroundStyle(Color("LedgerPaper"))
-        .tint(Color("LedgerPaper"))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(Color("LockField"), in: RoundedRectangle(cornerRadius: 10))
+        .lockField()
         .onSubmit {
             if canUnlock {
                 Task { await unlockWithPassword() }
@@ -174,14 +120,19 @@ struct UnlockView: View {
     }
 
     private var recoveryButton: some View {
-        Button("Use Recovery Code") {
+        Button {
             unlockError = nil
             showRecovery = true
+        } label: {
+            // The whole 44 pt row is the target, not just the words.
+            Text("Use Recovery Code")
+                .font(.subheadline)
+                .underline()
+                .foregroundStyle(Color("LedgerBoardSecondary"))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .font(.subheadline)
-        .underline()
-        .foregroundStyle(Color("LedgerBoardSecondary"))
-        .frame(minHeight: 44)
         .buttonStyle(.plain)
         .disabled(isUnlocking)
         .accessibilityIdentifier("unlock.useCode")
@@ -334,25 +285,5 @@ struct UnlockView: View {
         biometricErrorMessage = "Device unlock no longer opens this vault, so it's turned off. Unlock with your master password, then turn it on again in Settings."
         showBiometricError = true
         appState.unlockFailed()
-    }
-}
-
-/// The prominent action on the navy ground: a paper capsule with a navy label.
-/// Disabled, it steps down to the strip tone with a light-blue label, so the
-/// state reads in tone and words, not only opacity.
-private struct PaperButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(isEnabled ? Color("LockGround") : Color("LedgerBoardSecondary"))
-            .background(
-                isEnabled ? Color("LedgerPaper") : Color("LockField"),
-                in: Capsule()
-            )
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .contentShape(Capsule())
     }
 }
