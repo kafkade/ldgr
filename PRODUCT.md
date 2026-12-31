@@ -50,11 +50,11 @@ review.
 - Mark: the ember dot followed by an equals sign (debits equal credits) on navy
   `#163B66`, the dot in bright ember `#D14D41`; see `brand/brand-guidelines.md`.
 - ldgr is a kafkade app and shares the kafkade app system with brega, toku, and
-  fond (each repo's `brand/brand-guidelines.md`): Flexoki palette, flat bold mark
-  of one or two shapes on the superellipse tile, the ember dot (`#AF3029` light /
-  `#D14D41` dark) as the family signature doing a real job in the mark, a
-  96-unit stroke on the 1024 grid, Space Grotesk SemiBold lowercase wordmark,
-  IBM Plex for text. The dot never sits directly on a mid-tone tile; paper or an
+  fond (each repo's `brand/brand-guidelines.md`): Flexoki palette, a mark of
+  one or two shapes cut from paper on the superellipse tile, lit softly from
+  above, the ember dot (`#AF3029` light / `#D14D41` dark) as the family
+  signature doing a real job in the mark, Space Grotesk SemiBold lowercase
+  wordmark, IBM Plex for text. The dot never sits directly on a mid-tone tile; paper or an
   inset ring separates them.
 - Each app owns one colour: brega signal yellow `#D0A215`, toku deep teal
   `#1C6C66`, fond deep olive `#536907`, ldgr navy `#163B66`.
