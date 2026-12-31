@@ -73,6 +73,10 @@ pub struct RegisterRow {
     pub description: String,
     pub posting_id: String,
     pub account_id: String,
+    /// The accounts of the transaction's other postings, each once, in
+    /// posting order, never `account_id` itself: the route a list shows
+    /// ("Utilities ← Checking").
+    pub counterpart_account_ids: Vec<String>,
     /// `None` when the amount was omitted and can't be inferred.
     pub amount: Option<ResolvedAmount>,
     pub running_balance: Vec<(String, Decimal)>,
@@ -395,6 +399,7 @@ impl Fold {
                 description: h.description.clone(),
                 posting_id: p.posting_id.clone(),
                 account_id: p.account_id.clone(),
+                counterpart_account_ids: counterparts(postings, &p.account_id),
                 amount,
                 running_balance: self.scope.nonzero(),
                 account_balance: account.nonzero(),
@@ -403,6 +408,17 @@ impl Fold {
         }
         out
     }
+}
+
+/// The other postings' accounts, each once, in posting order.
+fn counterparts(postings: &[StoredPosting], own: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in postings {
+        if p.account_id != own && !out.contains(&p.account_id) {
+            out.push(p.account_id.clone());
+        }
+    }
+    out
 }
 
 /// Exact per-commodity sums. A commodity whose sum can't be represented
@@ -631,6 +647,51 @@ mod tests {
             food,
             income,
         }
+    }
+
+    #[test]
+    fn rows_list_the_other_postings_accounts() {
+        let l = ledger();
+        let rent = account(&l.conn, "Expenses:Rent", AccountType::Expense);
+        txn(
+            &l.conn,
+            "2024-01-04",
+            "Split",
+            Cleared,
+            &[
+                (&rent, Some("40"), "USD"),
+                (&l.food, Some("10"), "USD"),
+                (&l.cash, None, ""),
+            ],
+        );
+        txn(
+            &l.conn,
+            "2024-01-05",
+            "Twice",
+            Cleared,
+            &[
+                (&l.cash, Some("1"), "USD"),
+                (&l.cash, Some("2"), "USD"),
+                (&l.income, Some("-3"), "USD"),
+            ],
+        );
+        let page = run(&l.conn, &query(&[&l.cash]));
+        let of = |d: &str| {
+            page.rows
+                .iter()
+                .filter(|r| r.description == d)
+                .map(|r| r.counterpart_account_ids.clone())
+                .collect::<Vec<_>>()
+        };
+        // Two postings: the other account.
+        assert_eq!(of("Grocer"), [vec![l.food.clone()]]);
+        // A split: every other account, in posting order.
+        assert_eq!(of("Split"), [vec![rent.clone(), l.food.clone()]]);
+        // The row's own account is never listed, even when posted to twice.
+        assert_eq!(
+            of("Twice"),
+            [vec![l.income.clone()], vec![l.income.clone()]]
+        );
     }
 
     #[test]

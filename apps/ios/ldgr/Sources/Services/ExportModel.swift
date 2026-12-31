@@ -19,7 +19,7 @@ final class ExportModel: Identifiable {
     var format: ExportFormat = .journal {
         didSet { if oldValue != format { dropPrepared() } }
     }
-    /// "Choose dates and accounts" instead of everything.
+    /// "Dates and accounts" instead of everything.
     var choosing = false {
         didSet { if oldValue != choosing { dropPrepared() } }
     }

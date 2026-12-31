@@ -15,26 +15,12 @@ struct AccountListView: View {
     @State private var showCommodities = false
     @Environment(\.displayPrecisions) private var precisions
 
+    #if os(macOS)
+    @State private var width: CGFloat = 0
+    #endif
+
     var body: some View {
-        List {
-            if let message = tree.errorMessage {
-                Section {
-                    Label(message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                }
-            }
-            if !tree.hasLoaded && tree.isLoading {
-                ProgressView("Loading…")
-                    .frame(maxWidth: .infinity)
-            } else if tree.hasLoaded && tree.shownNodes.isEmpty {
-                emptyState
-            } else {
-                let shown = tree.shownNodes
-                ForEach(tree.visibleNodes(collapsed: collapsed)) { node in
-                    row(node, hasChildren: tree.hasChildren(node, in: shown))
-                }
-            }
-        }
+        accounts
         .navigationTitle("Accounts")
         .refreshable {
             await store.reload(client: client)
@@ -80,6 +66,103 @@ struct AccountListView: View {
             Text(actionError ?? "")
         }
     }
+
+    // MARK: - Layout
+
+    /// The visible rows, one group per account type (a card each, spec 005 D6).
+    private var groups: [[AccountNode]] {
+        var groups: [[AccountNode]] = []
+        for node in tree.visibleNodes(collapsed: collapsed) {
+            if node.depth == 0 || groups.isEmpty {
+                groups.append([node])
+            } else {
+                groups[groups.count - 1].append(node)
+            }
+        }
+        return groups
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if let message = tree.errorMessage {
+            EmberMessage(message)
+        }
+    }
+
+    #if os(iOS)
+    private var accounts: some View {
+        List {
+            if tree.errorMessage != nil {
+                Section { status }
+            }
+            if !tree.hasLoaded && tree.isLoading {
+                ProgressView("Loading…")
+                    .frame(maxWidth: .infinity)
+            } else if tree.hasLoaded && tree.shownNodes.isEmpty {
+                emptyState
+            } else {
+                let shown = tree.shownNodes
+                ForEach(groups, id: \.first?.id) { group in
+                    Section {
+                        ForEach(group) { node in
+                            row(node, hasChildren: tree.hasChildren(node, in: shown))
+                        }
+                    }
+                }
+            }
+        }
+        .ledgerGround()
+    }
+    #else
+    /// Cards on the ground, in two columns when there's room (spec 005 D8).
+    private var accounts: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                status
+                if !tree.hasLoaded && tree.isLoading {
+                    ProgressView("Loading…")
+                        .frame(maxWidth: .infinity)
+                } else if tree.hasLoaded && tree.shownNodes.isEmpty {
+                    emptyState
+                } else {
+                    let shown = tree.shownNodes
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                            VStack(spacing: 14) {
+                                ForEach(column, id: \.first?.id) { group in
+                                    MacCard {
+                                        ForEach(group) { node in
+                                            row(node, hasChildren: tree.hasChildren(node, in: shown))
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(Color("LedgerGround"))
+    }
+
+    /// The groups in one column, or two balanced by rows when the window is
+    /// at least 700 pt wide.
+    private var columns: [[[AccountNode]]] {
+        let groups = groups
+        guard width >= 700, groups.count > 1 else { return [groups] }
+        var columns: [[[AccountNode]]] = [[], []]
+        var rows = [0, 0]
+        for group in groups {
+            let shorter = rows[0] <= rows[1] ? 0 : 1
+            columns[shorter].append(group)
+            rows[shorter] += group.count
+        }
+        return columns
+    }
+    #endif
 
     // MARK: - Rows
 
@@ -129,17 +212,31 @@ struct AccountListView: View {
                     accountId: accountId, tree: tree, store: store, client: client
                 )
             } label: {
+                #if os(macOS)
+                HStack(spacing: 8) {
+                    rowLabel(node)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+                #else
                 rowLabel(node)
+                #endif
             }
+            #if os(macOS)
+            .buttonStyle(.plain)
+            #endif
             .contextMenu { actions(node, accountId: accountId) }
             #if os(iOS)
             .swipeActions(edge: .trailing) {
                 if node.isArchived {
                     Button("Restore") { setArchived(accountId, false) }
-                        .tint(.blue)
+                        .tint(Color("AccentFill"))
                 } else {
                     Button("Archive") { setArchived(accountId, true) }
-                        .tint(.orange)
+                        .tint(Color("LedgerMuted"))
                 }
                 Button("Rename") { present(.rename(id: accountId, name: node.name)) }
             }
@@ -173,7 +270,7 @@ struct AccountListView: View {
                 if node.isArchived {
                     Text("Archived")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
             }
             Spacer(minLength: 12)
@@ -196,7 +293,7 @@ struct AccountListView: View {
         VStack(spacing: 12) {
             Image(systemName: "building.columns")
                 .font(.largeTitle)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color("LedgerMuted"))
                 .accessibilityHidden(true)
             Text(tree.nodes.isEmpty ? "No Accounts" : "No Active Accounts")
                 .font(.title3.weight(.semibold))
@@ -276,40 +373,51 @@ struct AccountSheetContent: View {
     }
 }
 
-/// Balances per commodity, one per line; the sign is written out, and an
-/// incomplete or unavailable balance says so in text, not color alone. An
-/// empty balance reads "0" only when it is complete.
+/// Balances per commodity, one per line, in ink with the true minus whatever
+/// their sign (The Ink, Not Red Rule); an incomplete or unavailable balance
+/// says so in words. An empty balance reads "0" only when it is complete.
+/// `.secondary` is the muted form for running balances under a row.
 struct BalanceText: View {
+    enum Emphasis { case primary, secondary }
+
     let state: BalanceState
+    var emphasis: Emphasis = .primary
     @Environment(\.displayPrecisions) private var precisions
 
-    init(state: BalanceState) {
+    init(state: BalanceState, emphasis: Emphasis = .primary) {
         self.state = state
+        self.emphasis = emphasis
     }
 
-    init(amounts: [CommodityAmount], incomplete: Bool) {
+    init(amounts: [CommodityAmount], incomplete: Bool, emphasis: Emphasis = .primary) {
         state = BalanceState(amounts, incomplete: incomplete)
+        self.emphasis = emphasis
     }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             switch state {
             case .notLoaded:
-                Text("—").foregroundStyle(.secondary)
+                Text("—").foregroundStyle(Color("LedgerMuted"))
             case .available(let amounts, let partial):
                 if amounts.isEmpty {
                     Text(partial ? "Unavailable" : "0")
-                        .foregroundStyle(partial ? .secondary : .primary)
+                        .foregroundStyle(partial ? Color("LedgerMuted") : Color("LedgerInk"))
                 }
-                ForEach(amounts, id: \.self) {
-                    Text($0.display(precisions))
-                        .monospacedDigit()
-                        .foregroundStyle($0.isNegative(precisions) ? .red : .primary)
+                ForEach(amounts, id: \.self) { amount in
+                    switch emphasis {
+                    case .primary:
+                        AmountText(amount: amount, precisions: precisions, mutedCommodity: true)
+                    case .secondary:
+                        Text(amount.shown(precisions))
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(Color("LedgerMuted"))
+                    }
                 }
                 if partial && !amounts.isEmpty {
-                    Label("Incomplete", systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    Text("Incomplete")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color("EmberText"))
                 }
             }
         }

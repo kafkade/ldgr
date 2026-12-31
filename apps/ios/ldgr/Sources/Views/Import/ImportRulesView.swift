@@ -45,12 +45,24 @@ struct ImportRulesView: View {
         .scrollContentBackground(.hidden)
         .background(Color("LedgerGround"))
         .navigationTitle("Payee Rules")
+        #if os(iOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Add Rule", systemImage: "plus") { edit(nil) }
                     .accessibilityIdentifier("rule.add")
             }
         }
+        #else
+        // Inside the Settings sheet a pushed screen's toolbar items don't
+        // show, so Add Rule sits in the sheet's bottom bar.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MacSheetBar {
+                Button("Add Rule", systemImage: "plus") { edit(nil) }
+                    .accessibilityIdentifier("rule.add")
+                Spacer()
+            }
+        }
+        #endif
         .task(id: "\(store.revision)|\(client.session.map(String.init) ?? "-")") { await load() }
         .sheet(item: $editing, onDismiss: { Task { await load() } }) { edit in
             ImportRuleForm(store: store, client: client, rule: edit.rule, session: edit.session)

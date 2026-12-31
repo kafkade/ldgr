@@ -1,7 +1,8 @@
 import XCTest
 
-/// Screenshots of the transaction, unlock, import, report and export screens
-/// for design review, kept as test attachments. Opt-in: run with
+/// Screenshots of the transaction, unlock, vault, settings, accounts, import,
+/// report and export screens for design review (spec 005 FR-014), kept as
+/// test attachments. Opt-in: run with
 /// `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export them with
 /// `xcrun xcresulttool export attachments`.
 final class ScreenshotsUITests: LdgrUITestCase {
@@ -33,6 +34,7 @@ final class ScreenshotsUITests: LdgrUITestCase {
             shot("unlock", look)
             try unlock(password: Self.fixturePassword)
             try openSection("Transactions")
+            open(element("tx.import"))
             open(element("tx.importStatement"))
             try choose("Assets:Bank:Checking", in: "import.account")
             shot("import-setup", look)
@@ -97,10 +99,10 @@ final class ScreenshotsUITests: LdgrUITestCase {
             try waitFor(element("export.format"))
             shot("export-options", look)
             #if os(iOS)
-            open(app.buttons["Choose dates and accounts"].firstMatch)
+            open(app.buttons["Dates and accounts"].firstMatch)
             #else
-            let scope = app.radioButtons["Choose dates and accounts"]
-            open(scope.exists ? scope.firstMatch : app.buttons["Choose dates and accounts"].firstMatch)
+            let scope = app.radioButtons["Dates and accounts"]
+            open(scope.exists ? scope.firstMatch : app.buttons["Dates and accounts"].firstMatch)
             #endif
             let bank = element("export.account.Assets:Bank:Checking")
             try reveal(bank)
@@ -113,6 +115,190 @@ final class ScreenshotsUITests: LdgrUITestCase {
             #endif
             try waitFor(element("export.review.summary"))
             shot("export-review", look)
+        }
+    }
+
+    /// The vault's threshold screens (spec 005 US1): creation, the recovery
+    /// code, recovery unlock and the new password after recovery.
+    @MainActor
+    func testVaultScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-vault")
+            launch(look)
+            defer { app.terminate() }
+            try waitFor(element("setup.name"))
+            shot("setup-empty", look)
+            // A long name wraps rather than clipping (spec edge cases).
+            try type("Household and Small Business Finances 2026", into: "setup.name")
+            try type(Self.fixturePassword, into: "setup.password")
+            try type("correct horse", into: "setup.confirm")
+            try waitFor(element("setup.mismatch"))
+            shot("setup-mismatch", look)
+            try type(Self.fixturePassword, into: "setup.confirm")
+            let proceed = element("setup.continue")
+            try waitFor(proceed, toBe: "enabled") { $0.isEnabled }
+            open(proceed)
+            let code = try readRecoveryCode()
+            shot("recovery-code", look)
+            let wroteItDown = element("recovery.wroteItDown")
+            try reveal(wroteItDown)
+            if !isOn(wroteItDown) { try turnOn(wroteItDown) }
+            open(actionButton("recovery.continue"))
+            try type("AAAAA BBBBB CCCCC DDDDD EEEEE FFFFF", into: "recovery.entry")
+            open(actionButton("recovery.confirm"))
+            try waitFor(element("recovery.error"))
+            shot("recovery-code-typo", look)
+            try type(code, into: "recovery.entry")
+            open(actionButton("recovery.confirm"))
+            try waitForMainScreen()
+
+            app.terminate()
+            launch(look)
+            try waitFor(element("unlock.password"))
+            shot("unlock", look)
+            open(element("unlock.useCode"))
+            try type("AAAAA BBBBB CCCCC DDDDD EEEEE FFFFF", into: "recovery.unlockEntry")
+            open(actionButton("recovery.unlock"))
+            try waitFor(element("recovery.unlockError"))
+            shot("recovery-unlock", look)
+            try type(code, into: "recovery.unlockEntry")
+            open(actionButton("recovery.unlock"))
+            try waitFor(element("newPassword.password"))
+            shot("new-password-after-recovery", look)
+        }
+    }
+
+    /// Settings and its security sheets (spec 005 US2).
+    @MainActor
+    func testSettingsScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-settings", fixture: "demo")
+            launch(look)
+            defer { app.terminate() }
+            try unlock(password: Self.fixturePassword)
+            try openSettings()
+            try waitFor(element("settings.changePassword"))
+            shot("settings", look)
+            #if os(iOS)
+            try reveal(element("settings.export"))
+            shot("settings-bottom", look)
+            try reveal(element("settings.changePassword"), up: true)
+            #endif
+
+            open(element("settings.changePassword"))
+            try type(Self.fixturePassword, into: "changePassword.current")
+            try type("violet tugboat marmalade pinwheel", into: "changePassword.new")
+            try type("violet", into: "changePassword.confirm")
+            sleep(1)
+            shot("change-password-mismatch", look)
+            try type("violet tugboat marmalade pinwheel", into: "changePassword.confirm")
+            try waitFor(actionButton("changePassword.save"), toBe: "enabled") { $0.isEnabled }
+            shot("change-password-ready", look)
+            open(dialogButton("Cancel"))
+
+            let newCode = element("settings.newCode")
+            try reveal(newCode)
+            open(newCode)
+            try type("not the password at all", into: "newCode.current")
+            open(actionButton("newCode.continue"))
+            sleep(3)
+            shot("new-code-wrong-password", look)
+            open(dialogButton("Cancel"))
+
+            let rules = element("settings.rules")
+            try reveal(rules)
+            open(rules)
+            try waitFor(element("rule.add"))
+            shot("payee-rules", look)
+        }
+    }
+
+    /// Accounts, the register and the account sheets (spec 005 US3).
+    @MainActor
+    func testAccountScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-accounts", fixture: "reports")
+            launch(look)
+            defer { app.terminate() }
+            try unlock(password: Self.fixturePassword)
+            try openSection("Accounts")
+            try waitFor(element("account.Assets:Bank:Checking"))
+            shot("accounts", look)
+
+            // New Account, then one with a long name, which wraps (spec edge cases).
+            openAddMenu("New Account…")
+            try waitFor(element("accountForm.name"))
+            shot("new-account", look)
+            // The long name wraps. On iPhone, the largest text's stacked field
+            // doesn't take the select-all tap reliably, so only light and dark.
+            #if os(iOS)
+            let longName = look != .large
+            #else
+            let longName = true
+            #endif
+            if longName {
+                // The field starts as "Assets:"; a Mac selects it on focus.
+                let name = element("accountForm.name")
+                #if os(macOS)
+                open(name)
+                name.typeKey("a", modifierFlags: .command)
+                name.typeText("Assets:Bank:Household Emergency Fund for the Next Two Years")
+                #else
+                // A triple tap selects the prefilled "Assets:", which typing replaces.
+                open(name)
+                sleep(1)
+                name.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+                sleep(1)
+                name.typeText("Assets:Bank:Household Emergency Fund for the Next Two Years")
+                #endif
+                open(actionButton("accountForm.save"))
+                let long = element("account.Assets:Bank:Household Emergency Fund for the Next Two Years")
+                try reveal(long)
+                shot("accounts-long-name", look)
+            } else {
+                open(dialogButton("Cancel"))
+            }
+
+            openAddMenu("Opening Balances…")
+            sleep(2)
+            shot("opening-balances", look)
+            open(dialogButton("Cancel"))
+
+            let checking = element("account.Assets:Bank:Checking")
+            try reveal(checking, up: true)
+            open(checking)
+            try waitFor(element("register.balance"))
+            shot("register", look)
+            #if os(iOS)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            let more = app.navigationBars.buttons["More"].firstMatch
+            if more.waitForExistence(timeout: 3) { open(more) }
+            open(app.buttons["Commodities & Prices"].firstMatch)
+            #else
+            open(app.windows.buttons["Back"].firstMatch)
+            open(app.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@", "Commodities & Prices")).firstMatch)
+            #endif
+            sleep(2)
+            shot("commodities", look)
+        }
+    }
+
+    /// Vault Can't Be Opened, before and while confirming a reset.
+    @MainActor
+    func testStoreProblemScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-damaged", fixture: "damaged-library")
+            launch(look)
+            defer { app.terminate() }
+            try waitFor(element("unlock.password"), timeout: 60)
+            try type(Self.fixturePassword, into: "unlock.password")
+            open(element("unlock.submit"))
+            try waitFor(element("storeProblem.message"), timeout: 30)
+            shot("store-problem", look)
+            open(element("storeProblem.reset"))
+            try waitFor(element("storeProblem.confirmReset"))
+            shot("store-problem-confirm", look)
         }
     }
 

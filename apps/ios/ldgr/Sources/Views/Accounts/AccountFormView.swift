@@ -46,26 +46,35 @@ struct AccountFormView: View {
                     }
                 }
                 Section {
-                    TextField("Name", text: $name, prompt: Text("\(type.root):Bank:Checking"))
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
+                    LabeledContent("Name") {
+                        TextField("Name", text: $name, prompt: Text("\(type.root):Bank:Checking"))
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .multilineTextAlignment(.trailing)
+                            .labelsHidden()
+                            .accessibilityIdentifier("accountForm.name")
+                    }
+                    if !isRename {
+                        LabeledContent("Commodity (optional)") {
+                            LedgerTextField(
+                                placeholder: "USD", text: $commodity, kind: .code,
+                                style: .init(alignment: .trailing), accessibilityLabel: "Commodity (optional)"
+                            )
+                        }
+                    }
                 } footer: {
                     Text("Use “:” between levels, e.g. \(type.root):Bank:Checking. Renaming keeps the account's history; sub-accounts keep their own names.")
-                }
-                if !isRename {
-                    TextField("Commodity (optional)", text: $commodity, prompt: Text("USD"))
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.characters)
-                        #endif
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
                 if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
+                    Section {
+                        EmberMessage(readableError(errorMessage))
+                    }
                 }
             }
+            .ledgerForm()
             .navigationTitle(isRename ? "Rename Account" : "New Account")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -77,6 +86,8 @@ struct AccountFormView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isRename ? "Rename" : "Add") { Task { await save() } }
                         .disabled(trimmedName.isEmpty || isSaving)
+                        .macDefaultAction()
+                        .accessibilityIdentifier("accountForm.save")
                 }
             }
             .onAppear {
@@ -89,6 +100,7 @@ struct AccountFormView: View {
             }
             .interactiveDismissDisabled(isSaving)
         }
+        .macSheetSize(minHeight: 260)
     }
 
     private func save() async {

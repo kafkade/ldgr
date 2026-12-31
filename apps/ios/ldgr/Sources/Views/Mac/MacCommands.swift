@@ -73,11 +73,13 @@ struct LdgrCommands: Commands {
         }
 
         CommandMenu("Vault") {
+            #if LDGR_SERVER_SYNC
             Button("Sync Now") { actions?.sync() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(actions?.canSync != true)
 
             Divider()
+            #endif
 
             Button("Lock Vault") { actions?.lock() }
                 .keyboardShortcut("l", modifiers: .command)

@@ -32,6 +32,7 @@ struct RecoveryCodeView: View {
                 case .reenter: reenterStep
                 }
             }
+            .ledgerForm()
             .navigationTitle("Recovery Code")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -44,8 +45,33 @@ struct RecoveryCodeView: View {
                     }
                     .disabled(isConfirming)
                 }
+                #if os(macOS)
+                ToolbarItem(placement: .confirmationAction) {
+                    switch step {
+                    case .show: continueButton.ledgerDefaultAction()
+                    case .reenter: confirmButton.ledgerDefaultAction()
+                    }
+                }
+                #endif
             }
         }
+        .macSheetSize(minHeight: 420)
+    }
+
+    private var continueButton: some View {
+        Button("Continue") { step = .reenter }
+            .disabled(!wroteItDown)
+            .accessibilityIdentifier("recovery.continue")
+    }
+
+    private var confirmButton: some View {
+        Button {
+            Task { await confirm() }
+        } label: {
+            PrimaryActionLabel(title: confirmTitle, busyTitle: confirmingTitle, isBusy: isConfirming)
+        }
+        .disabled(entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConfirming)
+        .accessibilityIdentifier("recovery.confirm")
     }
 
     private var groups: [String] {
@@ -56,6 +82,7 @@ struct RecoveryCodeView: View {
     private var showStep: some View {
         Section {
             Text("If you forget your master password, this code is the only way back into your vault. Write it on paper and keep it somewhere safe.")
+                .listRowBackground(Color.clear)
         }
         Section {
             Grid(horizontalSpacing: 18, verticalSpacing: 10) {
@@ -68,6 +95,7 @@ struct RecoveryCodeView: View {
                 }
             }
             .font(.system(.title3, design: .monospaced).weight(.medium))
+            .foregroundStyle(Color("LedgerInk"))
             .textSelection(.disabled)
             .privacySensitive()
             .frame(maxWidth: .infinity, alignment: .center)
@@ -77,20 +105,27 @@ struct RecoveryCodeView: View {
             .accessibilityIdentifier("recovery.code")
         } footer: {
             Text("30 characters. Nobody, including ldgr, can reset your password or this code for you.")
+                .foregroundStyle(Color("LedgerMuted"))
         }
         Section {
             Toggle("I've written it down", isOn: $wroteItDown)
+                .tint(Color("AccentFill"))
                 .accessibilityIdentifier("recovery.wroteItDown")
-            Button("Continue") { step = .reenter }
-                .disabled(!wroteItDown)
-                .accessibilityIdentifier("recovery.continue")
         }
+        #if os(iOS)
+        Section {
+            continueButton
+                .buttonStyle(ProminentFormButtonStyle())
+                .prominentFormRow()
+        }
+        #endif
     }
 
     @ViewBuilder
     private var reenterStep: some View {
         Section {
             Text("Type the recovery code from your paper. Spaces and dashes don't matter.")
+                .listRowBackground(Color.clear)
         }
         Section {
             // Secure entry: no autocorrection, suggestions or keyboard learning.
@@ -105,33 +140,27 @@ struct RecoveryCodeView: View {
                 .accessibilityIdentifier("recovery.entry")
             Text("\(entry.filter { $0.isLetter || $0.isNumber }.count) of 30 characters")
                 .font(.caption)
-                .foregroundStyle(.secondary)
-            Button {
-                Task { await confirm() }
-            } label: {
-                if isConfirming {
-                    HStack { ProgressView(); Text(confirmingTitle) }
-                } else {
-                    Text(confirmTitle)
-                }
+                .foregroundStyle(Color("LedgerMuted"))
+            if let error {
+                EmberMessage(error)
+                    .accessibilityIdentifier("recovery.error")
             }
-            .disabled(entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isConfirming)
-            .accessibilityIdentifier("recovery.confirm")
+        }
+        Section {
+            #if os(iOS)
+            confirmButton
+                .buttonStyle(ProminentFormButtonStyle())
+                .prominentFormRow()
+            #endif
             Button("Show the Code Again") {
                 entry = ""
                 error = nil
                 step = .show
             }
+            .foregroundStyle(Color("LedgerInk"))
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear)
             .disabled(isConfirming)
-        }
-        if let error {
-            Label(error, systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.red)
-                // One element whose label is the message: otherwise the icon is its own
-                // element with the label "Warning", and VoiceOver or a query can land on it.
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(error)
-                .accessibilityIdentifier("recovery.error")
         }
     }
 

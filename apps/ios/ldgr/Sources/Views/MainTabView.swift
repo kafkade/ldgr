@@ -75,7 +75,9 @@ struct MainTabView: View {
                             }
                             ToolbarItem(placement: .platformTrailing) {
                                 HStack(spacing: 12) {
+                                    #if LDGR_SERVER_SYNC
                                     SyncStatusIndicator(syncManager: syncManager)
+                                    #endif
                                     settingsButton
                                 }
                             }
@@ -121,7 +123,9 @@ struct MainTabView: View {
                 HStack {
                     lockButton
                     Spacer()
+                    #if LDGR_SERVER_SYNC
                     SyncStatusIndicator(syncManager: syncManager)
+                    #endif
                     settingsButton
                 }
             }

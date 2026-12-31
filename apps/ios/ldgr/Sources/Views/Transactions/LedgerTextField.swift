@@ -11,6 +11,9 @@ struct LedgerTextField: View {
         case words
         /// Amounts: the decimal keyboard on iOS.
         case amount
+        /// Amounts that may be negative (opening balances): digits and
+        /// punctuation, so the minus sign is on the keyboard.
+        case signedAmount
         /// Tag names and commodity symbols: no capitalization.
         case code
     }
@@ -108,7 +111,11 @@ private struct PlatformField: UIViewRepresentable {
         field.mathExpressionCompletionType = .no
         field.textContentType = nil
         field.autocapitalizationType = kind == .words ? .sentences : .none
-        field.keyboardType = kind == .amount ? .decimalPad : .default
+        field.keyboardType = switch kind {
+        case .amount: .decimalPad
+        case .signedAmount: .numbersAndPunctuation
+        case .words, .code: .default
+        }
         field.returnKeyType = .done
         field.clearButtonMode = style.fitsContent ? .never : .whileEditing
         field.accessibilityIdentifier = identifier

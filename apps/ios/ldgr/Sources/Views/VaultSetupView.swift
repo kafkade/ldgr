@@ -30,78 +30,61 @@ struct VaultSetupView: View {
             && !isCreating
     }
 
+    /// Before the vault exists: the night concourse, like Unlock (spec 005 D1).
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    VStack(spacing: 16) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 56))
-                            .foregroundStyle(.tint)
-                            .accessibilityHidden(true)
-                        Text("Create Your Vault")
-                            .font(.title2.weight(.bold))
-                        Text("Your ledger is encrypted on this device. Only your master password or recovery code can open it — nobody can reset them for you.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .listRowBackground(Color.clear)
-                }
-
-                Section("Vault Name") {
-                    TextField("e.g. Personal Finances", text: $vaultName)
+            NightConcourse(
+                title: "Create Your Vault",
+                subtitle: "Your ledger is encrypted on this device. Only your master password or recovery code can open it — nobody can reset them for you."
+            ) {
+                VStack(spacing: 8) {
+                    NightLabel("Vault Name")
+                    TextField("Vault name", text: $vaultName, prompt: lockPrompt("e.g. Personal Finances"))
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("setup.name")
-                }
+                        .lockField()
 
-                Section {
-                    SecureField("Master password", text: $password)
+                    NightLabel("Master Password")
+                        .padding(.top, 12)
+                    SecureField("Master password", text: $password, prompt: lockPrompt("Master password"))
                         .textContentType(.newPassword)
                         .accessibilityIdentifier("setup.password")
-                    SecureField("Confirm password", text: $confirmPassword)
+                        .lockField()
+                    SecureField("Confirm password", text: $confirmPassword, prompt: lockPrompt("Confirm password"))
                         .textContentType(.newPassword)
                         .accessibilityIdentifier("setup.confirm")
+                        .lockField()
                     if let check, !password.isEmpty {
-                        StrengthView(check: check)
+                        StrengthMeter(check: check, style: .night)
+                            .padding(.top, 2)
                     }
                     if !confirmPassword.isEmpty && !passwordsMatch {
-                        Label("Passwords don't match", systemImage: "xmark.circle")
-                            .foregroundStyle(.red)
-                            .font(.caption)
+                        EmberMessage("Passwords don't match", style: .night, font: .footnote)
+                            .accessibilityIdentifier("setup.mismatch")
                     }
-                } header: {
-                    Text("Master Password")
-                } footer: {
                     Text("At least 12 characters and hard to guess. A few unrelated words work well.")
+                        .font(.footnote)
+                        .foregroundStyle(Color("LedgerBoardSecondary"))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(.top, 32)
 
-                Section {
-                    Button {
-                        Task { await begin() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isCreating {
-                                ProgressView().padding(.trailing, 4)
-                                Text("Preparing…")
-                            } else {
-                                Text("Continue")
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(!canCreate)
-                    .accessibilityIdentifier("setup.continue")
+                Button {
+                    Task { await begin() }
+                } label: {
+                    PrimaryActionLabel(title: "Continue", busyTitle: "Preparing…", isBusy: isCreating)
                 }
+                .buttonStyle(PaperButtonStyle())
+                .disabled(!canCreate)
+                .accessibilityIdentifier("setup.continue")
+                .padding(.top, 24)
 
                 if let error {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    EmberMessage(error, style: .night)
+                        .padding(.top, 14)
                 }
             }
-            .navigationTitle("ldgr")
             .task(id: "\(password)\u{0}\(vaultName)") {
                 // Strength is computed in Rust, off the main actor.
                 guard !password.isEmpty else { return check = nil }
@@ -202,33 +185,4 @@ struct VaultSetupView: View {
 
 extension PendingVault: Identifiable {
     public var id: UInt64 { attempt }
-}
-
-/// Password strength from Rust's zxcvbn check, in words as well as a bar.
-struct StrengthView: View {
-    let check: PassphraseCheck
-
-    private var label: String {
-        if check.isAcceptable { return check.score == 4 ? "Strong" : "Good" }
-        return check.length < 12 ? "Too short" : "Too easy to guess"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                ProgressView(value: Double(check.score), total: 4)
-                    .tint(check.isAcceptable ? .green : .orange)
-                    .accessibilityHidden(true)
-                Text(label).font(.caption.weight(.semibold))
-            }
-            if let warning = check.warning {
-                Text(warning).font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(check.suggestions, id: \.self) {
-                Text($0).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Password strength: \(label)")
-    }
 }

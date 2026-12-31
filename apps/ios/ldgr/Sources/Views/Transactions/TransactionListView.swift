@@ -342,11 +342,7 @@ struct TransactionListRow: View {
     /// "Dec 5" for a civil date, in the user's language and, like the month
     /// headers, in the Gregorian calendar the date is stored in.
     nonisolated static func day(_ civil: String, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
-        guard let date = CivilDate.date(from: civil, timeZone: timeZone) else { return civil }
-        return date.formatted(Date.FormatStyle(
-            date: .omitted, time: .omitted, locale: locale,
-            calendar: Calendar(identifier: .gregorian), timeZone: timeZone
-        ).month(.abbreviated).day())
+        CivilDateText.string(civil, style: .day, locale: locale, timeZone: timeZone)
     }
 
     /// Where it went and how much: for two postings, "To ← From" and the

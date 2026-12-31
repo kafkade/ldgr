@@ -49,6 +49,7 @@ struct NewRecoveryCodeFlow: View {
             Form {
                 Section {
                     Text("Enter your master password to make a new recovery code.")
+                        .listRowBackground(Color.clear)
                 }
                 Section {
                     SecureField("Current password", text: $current)
@@ -56,28 +57,18 @@ struct NewRecoveryCodeFlow: View {
                         .accessibilityIdentifier("newCode.current")
                         .onSubmit { Task { await begin() } }
                     if let error {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        EmberMessage(error)
                     }
                 }
+                #if os(iOS)
                 Section {
-                    Button {
-                        Task { await begin() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isWorking {
-                                ProgressView().padding(.trailing, 4)
-                                Text("Checking…")
-                            } else {
-                                Text("Continue")
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(current.isEmpty || isWorking)
-                    .accessibilityIdentifier("newCode.continue")
+                    continueButton
+                        .buttonStyle(ProminentFormButtonStyle())
+                        .prominentFormRow()
                 }
+                #endif
             }
+            .ledgerForm()
             .navigationTitle("New Recovery Code")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -87,8 +78,24 @@ struct NewRecoveryCodeFlow: View {
                     Button("Cancel") { cancel() }
                         .disabled(isWorking)
                 }
+                #if os(macOS)
+                ToolbarItem(placement: .confirmationAction) {
+                    continueButton.ledgerDefaultAction()
+                }
+                #endif
             }
         }
+        .macSheetSize(minHeight: 240)
+    }
+
+    private var continueButton: some View {
+        Button {
+            Task { await begin() }
+        } label: {
+            PrimaryActionLabel(title: "Continue", busyTitle: "Checking…", isBusy: isWorking)
+        }
+        .disabled(current.isEmpty || isWorking)
+        .accessibilityIdentifier("newCode.continue")
     }
 
     private var doneStep: some View {
@@ -96,13 +103,16 @@ struct NewRecoveryCodeFlow: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("New recovery code saved.").font(.headline)
+                        Label("New recovery code saved.", systemImage: "checkmark.circle")
+                            .font(.headline)
+                            .foregroundStyle(Color("LedgerInk"))
                         Text("Your old code no longer opens this vault, but someone who saw it could still open an older copy of it. A new code doesn't change the vault's key.")
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("newCode.saved")
                 }
             }
+            .ledgerForm()
             .navigationTitle("New Recovery Code")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -110,10 +120,14 @@ struct NewRecoveryCodeFlow: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { close() }
+                        #if os(macOS)
+                        .ledgerDefaultAction()
+                        #endif
                         .accessibilityIdentifier("newCode.done")
                 }
             }
         }
+        .macSheetSize(minHeight: 220)
     }
 
     private func begin() async {

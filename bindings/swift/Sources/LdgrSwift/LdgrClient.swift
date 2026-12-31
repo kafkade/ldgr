@@ -396,6 +396,9 @@ public struct RegisterRow: Sendable, Identifiable {
     public let description: String
     public let postingId: String
     public let accountId: String
+    /// The accounts of the transaction's other postings, each once, in
+    /// posting order, without `accountId`: the route a list shows.
+    public let counterpartAccountIds: [String]
     /// `nil` when the amount was omitted and can't be inferred.
     public let amount: CommodityAmount?
     public let amountInferred: Bool
@@ -1757,6 +1760,7 @@ public actor LdgrClient {
             description: ffi.description,
             postingId: ffi.postingId,
             accountId: ffi.accountId,
+            counterpartAccountIds: ffi.counterpartAccountIds,
             amount: ffi.amount.map(amount),
             amountInferred: ffi.amountInferred,
             runningBalance: ffi.runningBalance.map(amount),

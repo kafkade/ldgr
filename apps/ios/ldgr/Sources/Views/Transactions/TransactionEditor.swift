@@ -778,24 +778,6 @@ struct FlowLayout: Layout {
 }
 
 #if os(macOS)
-/// A white card of rows with hairlines between them.
-private struct MacCard<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Group(subviews: content) { rows in
-                ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
-                    if offset > 0 { Divider() }
-                    row.padding(.horizontal, 12).padding(.vertical, 9)
-                }
-            }
-        }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor).opacity(0.5)))
-    }
-}
-
 /// The navy board: rows in paper type, then the balance strip.
 private struct MacBoard<Rows: View, Strip: View>: View {
     @ViewBuilder var rows: Rows
@@ -818,20 +800,6 @@ private struct MacBoard<Rows: View, Strip: View>: View {
         }
         .background(Color("LedgerBoard"))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-private struct MacSectionHeader: View {
-    let title: String
-    init(_ title: String) { self.title = title }
-
-    var body: some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.leading, 4)
-            .padding(.bottom, -6)
-            .accessibilityAddTraits(.isHeader)
     }
 }
 #endif

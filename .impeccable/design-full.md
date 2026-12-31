@@ -146,7 +146,7 @@ components:
 
 ldgr sets money like a station departure board: a light grey concourse of white cards, and one navy board where the figures that matter are posted in paper-coloured type. The board carries the postings; under it, a darker strip states in words whether the books balance. Everything else is native Apple: SF type, system pickers, sheets, inspectors and toolbars, Dynamic Type and Dark Mode. It must read as a competent app, never as a spreadsheet or a debit/credit grid.
 
-The world is applied so far to the Transactions surfaces (list, entry sheet, Mac inspector), statement import (setup, review with its manifest board, payee rules and CSV profiles) and the unlock screen (the night concourse); the conflict-review buttons use the accent with its On Accent label. The Dashboard that names the world (net worth, cash forecast, the "Next due" board) is not built yet (#427); nothing here documents it.
+The world is applied to the Transactions surfaces (list, entry sheet, Mac inspector), statement and journal import (setup, review with its manifest board, payee rules and CSV profiles), export, Reports, and, since spec 005, the vault's screens (creation, the recovery code, recovery unlock, new and changed master password, new recovery code, the store-problem screen), Settings, and the accounts screens (the account tree, the register, the account form, opening balances, commodities and prices); the conflict-review buttons use the accent with its On Accent label. Shared pieces live in `apps/ios/ldgr/Sources/Views/Design/` (see Components › Shared pieces). The Dashboard that names the world (net worth, cash forecast, the "Next due" board) is not built yet (#427); nothing here documents it.
 
 The colour assets and their light/dark values live in `apps/ios/ldgr/Resources/Assets.xcassets`; the frontmatter mirrors them, with `-dark` keys for the dark appearance.
 
@@ -243,8 +243,22 @@ Gently rounded: cards and the board share a 10 pt radius (on iPhone, the system'
 
 ## Components
 
+### Shared pieces (`Views/Design/`)
+
+Screens use these rather than styling themselves (spec 005):
+
+- **Ground:** `.ledgerGround()` puts Concourse Grey behind a list, form or scroll view; `.ledgerForm()` adds the grouped form style on the Mac, whose default columns style clips labels and shows placeholders as labels. On the Mac, a grouped form keeps the system's section fill (SwiftUI can't make it white; spec 005 D10); screens that need white cards lay out `MacCard`s themselves.
+- **Mac cards:** `MacCard` (control background, 10 pt radius, 50% separator hairline, 12 × 9 pt rows) and `MacSectionHeader` (Subheadline semibold, secondary); `MacRowLabeledContentStyle` and `MacRowSwitchStyle` put a card row's value or switch at its trailing edge, as a grouped form does.
+- **Prominent actions:** `ProminentFormButtonStyle` on iPhone, `.ledgerDefaultAction()` / `.macDefaultAction()` on the Mac, `PaperButtonStyle` on the navy, and `PrimaryActionLabel` for the title or "Saving…" with a spinner (see Buttons).
+- **Night concourse:** `NightConcourse` (see The Night Concourse), with `.lockField()`, `lockPrompt(_:)` and `NightLabel`.
+- **Messages:** `EmberMessage`, an error or attention message as one accessibility element whose label is the message: icon and text in Ember Text on day screens; paper text after an ember dot on the navy.
+- **Strength:** `StrengthMeter`, the password's strength in words ("Too short", "Too easy to guess", "Good", "Strong") with four segments that only repeat them: ink on day screens with a weak word in Ember Text, paper on the navy with an ember dot when weak. No green or orange.
+- **Figures and dates:** `AmountText` shows a `CommodityAmount` as `shown(_:)` (the true minus, tabular, semibold, ink or paper, the commodity optionally muted); `CivilDateText` shows a civil date as "Dec 10" in lists and registers and "Dec 1, 2026" where nothing else on screen gives the year. `display(_:)` stays the exact text for VoiceOver labels and tests.
+
 ### Buttons
 
+- **Prominent (iPhone forms):** a form's primary action (Continue, Save, Save and Continue, Open Vault, Confirm and Create Vault) is a full-width row in Accent Fill with the white label, 50 pt tall, 12 pt radius. Unavailable, it steps down to Chip Tint with a Muted label, and the reason is written nearby ("Passwords don't match", the strength word, "30 of 30 characters"). iPhone sheets otherwise keep the system's toolbar buttons.
+- **Prominent (Mac sheets):** the primary action is the sheet's default button in its bottom bar, beside Cancel: bordered prominent in Accent Fill with the system white label, on Return. Never a grey bar inside the form.
 - **Prominent (Mac transactions):** system bordered prominent tinted Accent Fill, default white label. Used for the inspector Save (⌘S) and the sheet's Add or Save. iPhone sheets keep the system toolbar buttons.
 - **Prominent (conflict resolution):** bordered prominent tinted `brandAccent`, label in `onAccent`, falling back to secondary while disabled.
 - **Paper (unlock):** a full-width paper capsule with a semibold Lock Ground label, 50 pt tall. Disabled, it steps down to Lock Field with a board-secondary label, so the state reads in tone and words.
@@ -279,7 +293,9 @@ The navy panel that carries money. Simple mode shows From (amount with a leading
 
 The last band of the board. A dot (an SF Symbol in the text's font, so it scales and sits on the first line when the text wraps) and one sentence computed in Rust: "Balanced", "Balanced · one amount inferred: −1950.00 USD", "Doesn't balance: off by 12.50 USD", or "Choose an account for every posting". The dot is board secondary when balanced and ember when not; it is hidden from VoiceOver, and the sentence carries the state.
 
-### The Night Concourse (unlock)
+### The Night Concourse (unlock, vault creation, new password after recovery)
+
+The screens before the ledger opens share the night concourse: Unlock, vault creation and the new master password after a recovery-code unlock (spec 005 D1). Creation adds "Create Your Vault" under the wordmark and its fields under board-secondary labels ("Vault Name", "Master Password"), with the strength meter and messages in their night forms and a paper Continue. On the Mac the window draws no title over the navy; the wordmark names the app. The recovery-code and recovery-unlock sheets over it stay day sheets (D7): instruction on the ground, the code on a white card in ink.
 
 The locked screen is the one place navy is the ground: Lock Ground edge to edge, with no bar band. Centred, at most 420 pt wide: the glyph (`BrandGlyph`, the ember dot and paper equals drawn from the brand geometry), the wordmark (the template `Wordmark` image generated by `brand/build.py`, tinted paper), "Locked. Enter your master password." in board secondary, then the password field (Lock Field, 10 pt radius, paper text and caret, board-secondary placeholder), the paper Unlock button and, when device unlock is on, a borderless board-secondary Face ID / Touch ID action with a 44 pt target. Nothing from the ledger appears. At large text it scrolls rather than squeezing.
 
@@ -290,6 +306,18 @@ The import review's one board, at the top: the route ("checking-december.csv →
 Below it, white cards in sections: Possible Duplicate(s) (each with "looks like …" and an Import / Skip segmented choice, none chosen until the owner picks), New and Already Imported (a check toggle, then the transaction list row's grammar: payee in body emphasis, "Dec 6 · Unknown ← Checking" in muted footnote, the amount trailing in ink signed by direction), and a "Change account" menu that also offers "Always Use … for This Payee" (a payee rule). Rows that can't be read are listed by line. The import setup is a grouped form on the ground: file, account and currency, columns (pickers whose chosen value shows only the column heading), and format.
 
 Journal review uses the same board with a file-to-vault route and figures for Transactions, New accounts and Prices. The strip says whether the journal is ready or whether problems block the whole import. Below it, problems are shown by line, with expected and actual balances for failed assertions; separate sections explain likely duplicates and list account and commodity changes.
+
+### Settings and sheets
+
+- **Settings:** iPhone, a grouped list on the ground with no row icons; actions in ink; Lock Vault an Ember Text action at the end. Mac, a 760 × 560 pt sheet of two columns of Mac cards (Security and Statement Import; Data, Vault and Lock Vault) with Done as the default button; Payee Rules and CSV Profiles open inside it at that size.
+- **Mac sheet widths:** 760 pt for Settings, Opening Balances (two columns) and the new-transaction sheet; 480 pt for short tasks (a password, a recovery code, one account).
+- **Store problem:** the message as an ember message on a card, Reset… and Delete Vault Data in Ember Text, Cancel in ink; a 520 pt column of cards on the Mac.
+
+### Accounts and the register
+
+- **Account tree:** one card per account type, totals in ink with the true minus and the commodity muted, stacked one per line; the partial-total mark is the word "Incomplete" in Ember Text. Mac, two columns of cards when the content is at least 700 pt wide. iPhone swipe actions: Restore in Accent Fill, Archive in Muted.
+- **Register:** the balance on a card in the light amount-display figure. iPhone rows follow the transaction list's grammar ("Dec 10 · Utilities ← Checking", "Pending" beside the payee), the amount trailing in ink with "inferred" as a muted word before it and the running balance muted under it. Mac, a native table (Date, Description with the route, Account with sub-accounts, Amount, Balance) without a status column or stripes. The route comes from each row's counterpart accounts.
+- **Commodities:** the symbol, its precision in muted text, the latest price in ink with its date ("Dec 1, 2026").
 
 ### Transaction List Row
 

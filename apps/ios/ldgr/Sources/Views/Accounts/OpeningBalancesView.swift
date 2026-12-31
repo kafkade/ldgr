@@ -65,34 +65,7 @@ struct OpeningBalancesView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    DatePicker("Date", selection: $date, displayedComponents: .date)
-                    Picker("Offset Account", selection: $equityAccountId) {
-                        Text("Equity:Opening Balances").tag("")
-                        ForEach(equityAccounts) { Text($0.name).tag($0.id) }
-                    }
-                } footer: {
-                    Text("Balances are offset against this equity account; “Equity:Opening Balances” is created if needed. If it's archived, restore it or choose another.")
-                }
-
-                Section {
-                    ForEach($lines) { $line in
-                        lineEditor($line)
-                    }
-                    .onDelete { lines.remove(atOffsets: $0) }
-                    Button("Add Account", systemImage: "plus.circle") { lines.append(Line()) }
-                } header: {
-                    Text("Balances")
-                } footer: {
-                    Text("Enter what each account holds: positive for money you have (assets), negative for what you owe (liabilities, e.g. -250.00). Use digits and “.” only.")
-                }
-
-                if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                }
-            }
+            layout
             .navigationTitle("Opening Balances")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -104,9 +77,75 @@ struct OpeningBalancesView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
                         .disabled(!isValid || isSaving)
+                        .macDefaultAction()
                 }
             }
             .interactiveDismissDisabled(isSaving)
+        }
+        #if os(macOS)
+        .frame(width: 760)
+        .frame(minHeight: 440)
+        #endif
+    }
+
+    /// iPhone: one form. Mac: a 760 pt sheet in two columns, the date and
+    /// offset beside the balances (spec 005 D11).
+    @ViewBuilder
+    private var layout: some View {
+        #if os(macOS)
+        HStack(alignment: .top, spacing: 0) {
+            Form { offsetSection }.ledgerForm()
+            Form {
+                balancesSection
+                errorSection
+            }
+            .ledgerForm()
+        }
+        #else
+        Form {
+            offsetSection
+            balancesSection
+            errorSection
+        }
+        .ledgerForm()
+        #endif
+    }
+
+    private var offsetSection: some View {
+        Section {
+            DatePicker("Date", selection: $date, displayedComponents: .date)
+            Picker("Offset Account", selection: $equityAccountId) {
+                Text("Equity:Opening Balances").tag("")
+                ForEach(equityAccounts) { Text($0.name).tag($0.id) }
+            }
+        } footer: {
+            Text("Balances are offset against this equity account; “Equity:Opening Balances” is created if needed. If it's archived, restore it or choose another.")
+                .foregroundStyle(Color("LedgerMuted"))
+        }
+    }
+
+    private var balancesSection: some View {
+        Section {
+            ForEach($lines) { $line in
+                lineEditor($line)
+            }
+            .onDelete { lines.remove(atOffsets: $0) }
+            Button("Add Account", systemImage: "plus.circle") { lines.append(Line()) }
+                .foregroundStyle(Color("LedgerInk"))
+        } header: {
+            Text("Balances")
+        } footer: {
+            Text("Enter what each account holds: positive for money you have (assets), negative for what you owe (liabilities, e.g. \u{2212}250.00). Use digits and “.” only.")
+                .foregroundStyle(Color("LedgerMuted"))
+        }
+    }
+
+    @ViewBuilder
+    private var errorSection: some View {
+        if let errorMessage {
+            Section {
+                EmberMessage(readableError(errorMessage))
+            }
         }
     }
 
@@ -121,23 +160,25 @@ struct OpeningBalancesView: View {
                 Text("Select account…").tag("")
                 ForEach(accounts) { Text($0.name).tag($0.id) }
             }
-            HStack {
-                TextField("Amount", text: line.amount, prompt: Text("0.00"))
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .keyboardType(.numbersAndPunctuation)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .monospacedDigit()
-                TextField("Commodity", text: Binding(
-                    get: { line.wrappedValue.commodity },
-                    set: { line.wrappedValue.typeCommodity($0) }
-                ), prompt: Text("USD"))
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.characters)
-                    #endif
-                    .frame(maxWidth: 90)
+            // The amount in ink, semibold, tabular (DESIGN.md); the commodity muted.
+            LabeledContent("Amount") {
+                HStack(spacing: LedgerTextField.ringClearance) {
+                    LedgerTextField(
+                        placeholder: "0.00", text: line.amount, kind: .signedAmount,
+                        style: .init(weight: .semibold, alignment: .trailing, color: "LedgerInk"),
+                        accessibilityLabel: "Amount"
+                    )
+                    LedgerTextField(
+                        placeholder: "USD",
+                        text: Binding(
+                            get: { line.wrappedValue.commodity },
+                            set: { line.wrappedValue.typeCommodity($0.uppercased()) }
+                        ),
+                        kind: .code,
+                        style: .init(color: "LedgerMuted", fitsContent: true),
+                        accessibilityLabel: "Commodity"
+                    )
+                }
             }
         }
     }
