@@ -126,6 +126,7 @@ struct ExportSheet: View {
         ToolbarItem(placement: .confirmationAction) {
             Button(primaryTitle) { primaryAction() }
                 .disabled(!primaryEnabled)
+                .macDefaultAction()
                 .accessibilityIdentifier(primaryIdentifier)
         }
     }
@@ -182,6 +183,7 @@ struct ExportSheet: View {
                     Text("CSV").tag(ExportFormat.csv)
                 }
                 .pickerStyle(.segmented)
+                .ledgerSegments()
                 .labelsHidden()
                 .accessibilityIdentifier("export.format")
             } header: {
@@ -209,6 +211,7 @@ struct ExportSheet: View {
                 } else {
                     Picker("What to export", selection: $model.choosing) { scopeChoices }
                         .pickerStyle(.segmented)
+                        .ledgerSegments()
                         .labelsHidden()
                         .accessibilityIdentifier("export.scope")
                 }

@@ -614,7 +614,10 @@ struct ReportLearnCard: View {
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { shown = nil } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { shown = nil }
+                            .macDefaultAction()
+                    }
                 }
             }
             #if os(macOS)

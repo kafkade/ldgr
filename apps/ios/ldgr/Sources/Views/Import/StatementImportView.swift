@@ -583,6 +583,7 @@ struct StatementImportView: View {
                 Text("Skip").tag(Bool?.some(false))
             }
             .pickerStyle(.segmented)
+            .ledgerSegments()
             .labelsHidden()
             .padding(.top, 6)
             .accessibilityIdentifier("import.choice.\(row.line)")
