@@ -77,6 +77,7 @@ struct SettingsView: View {
                 securityRows
             } header: {
                 Text("Security")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text(Self.securityFooter)
                     .foregroundStyle(Color("LedgerMuted"))
@@ -85,6 +86,7 @@ struct SettingsView: View {
                 importRows
             } header: {
                 Text("Statement Import")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text(Self.importFooter)
                     .foregroundStyle(Color("LedgerMuted"))
@@ -93,6 +95,7 @@ struct SettingsView: View {
                 exportButton
             } header: {
                 Text("Data")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text(Self.dataFooter)
                     .foregroundStyle(Color("LedgerMuted"))
@@ -102,8 +105,11 @@ struct SettingsView: View {
                 syncLink
             }
             #endif
-            Section("Vault") {
+            Section {
                 vaultRows
+            } header: {
+                Text("Vault")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
             Section {
                 lockButton

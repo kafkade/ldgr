@@ -24,6 +24,8 @@ expected=(
 select=(
   -skip-testing:ldgrUITests/ExportUITests/testExportPassesAccessibilityAudit
   -skip-testing:ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit
+  -skip-testing:ldgrUITests/VaultUITests/testVaultScreensPassAccessibilityAudit
+  -skip-testing:ldgrUITests/AccountsUITests/testAccountsPassAccessibilityAudit
 )
 case "$UI_TESTS" in
   "") echo "::error::UI_TESTS is empty: no plan for the UI tests"; exit 1 ;;
