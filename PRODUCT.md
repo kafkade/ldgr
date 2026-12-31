@@ -56,8 +56,8 @@ review.
   signature doing a real job in the mark, Space Grotesk SemiBold lowercase
   wordmark, IBM Plex for text. The dot never sits directly on a mid-tone tile; paper or an
   inset ring separates them.
-- Each app owns one colour: brega signal yellow `#D0A215`, toku deep teal
-  `#1C6C66`, fond deep olive `#536907`, ldgr navy `#163B66`.
+- Each app owns one colour: brega signal yellow `#D0A215`, toku havana
+  `#40200D`, fond deep olive `#536907`, ldgr navy `#163B66`.
 - Lessons from earlier rounds: marks must be simple, not busy or diagrammatic,
   and must not read as something else at 16 px. Avoid finance clichés (dollar
   signs, coins, piggy banks, rising charts).
