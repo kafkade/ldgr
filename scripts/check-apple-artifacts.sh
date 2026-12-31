@@ -222,7 +222,56 @@ for entry in designed:
             require(match is None,
                     f"{source.relative_to(sources)}:{number}: system colour {match.group(0) if match else ''}"
                     " (use ldgr's colour assets: DESIGN.md)")
-print("project: one iPhone + Mac app, hosted and UI tests, capabilities, app icon, design colours and dormant exclusions ok")
+# No plaintext side channels (release-alpha N-03) in the code the app ships:
+# ldgr/Sources less project.yml's excludes and the dormant LDGR_SERVER_SYNC
+# code. PrivacyTests and PrivacyUITests check what needs the running app.
+import fnmatch
+yml = (root / "project.yml").read_text()
+excludes = re.findall(r'-\s*"([^"]+)"', yml.split("excludes:", 1)[1].split("- path: ldgr/Resources", 1)[0])
+side_channels = {
+    # Signposts (the N-09 timings) are allowed with fixed names and no data.
+    "logging": re.compile(
+        r"\b(print|debugPrint|dump|NSLog|os_log)\(|\b(Logger|OSLog)\(|signposter\.\w+\([^)]*\\\("),
+    "Spotlight, Handoff or saved scene state": re.compile(
+        r"CoreSpotlight|CSSearchable|NSUserActivity|\buserActivity\(|onContinueUserActivity|@SceneStorage"
+        r"|handlesExternalEvents"),
+    "the clipboard or sharing": re.compile(
+        r"UIPasteboard|NSPasteboard|ShareLink|UIActivityViewController|NSSharingService"
+        r"|\.textSelection\(\.enabled\)"),
+}
+for source in sorted(sources.rglob("*.swift")):
+    rel = source.relative_to(sources).as_posix()
+    if any(fnmatch.fnmatch(rel, pattern) for pattern in excludes):
+        continue
+    lines = source.read_text().splitlines()
+    branches = []  # (condition, in the #else) for each open #if
+    for number, text in enumerate(lines, 1):
+        directive = text.strip()
+        if directive.startswith("#if"):
+            branches.append([directive, False])
+            continue
+        if directive.startswith(("#else", "#elseif")) and branches:
+            branches[-1][1] = True
+            continue
+        if directive.startswith("#endif") and branches:
+            branches.pop()
+            continue
+        if any("LDGR_SERVER_SYNC" in condition and not other for condition, other in branches):
+            continue
+        code = text.split("//", 1)[0]
+        for what, pattern in side_channels.items():
+            match = pattern.search(code)
+            require(match is None, f"{source.relative_to(root)}:{number}: {match.group(0) if match else ''}"
+                    f" — {what} (release-alpha N-03)")
+        # Typed text the keyboard could learn: every TextField turns
+        # autocorrection off (amount and payee fields use LedgerTextField).
+        if re.search(r"\bTextField\(", code):
+            chain = "\n".join(lines[number - 1:number + 11])
+            require("autocorrectionDisabled" in chain,
+                    f"{source.relative_to(root)}:{number}: a TextField without .autocorrectionDisabled() (N-03)")
+require(".restorationBehavior(.disabled)" in (sources / "LdgrApp.swift").read_text(),
+        "LdgrApp's scene must not save state for restoration (N-03)")
+print("project: one iPhone + Mac app, hosted and UI tests, capabilities, app icon, design colours, side channels and dormant exclusions ok")
 PY
 }
 

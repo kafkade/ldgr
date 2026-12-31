@@ -2,7 +2,7 @@ import SwiftUI
 
 // Cross-platform helpers so the shared SwiftUI views in `ldgr/Sources`
 // compile for both iOS and macOS. iOS-only symbols (UIKit colors, tab-bar
-// toolbar placements, `UIPasteboard`) have no direct macOS equivalent, so
+// toolbar placements) have no direct macOS equivalent, so
 // these thin shims pick the right platform API behind `#if`.
 
 extension Color {
@@ -60,18 +60,6 @@ extension ToolbarItemPlacement {
         .automatic
         #else
         .bottomBar
-        #endif
-    }
-}
-
-/// Copies text to the system clipboard on the current platform.
-enum PlatformClipboard {
-    static func copy(_ string: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = string
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
         #endif
     }
 }

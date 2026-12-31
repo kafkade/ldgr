@@ -469,12 +469,14 @@ struct PriceFormView: View {
                         #if os(iOS)
                         .textInputAutocapitalization(.characters)
                         #endif
-                    TextField("Price", text: $price, prompt: Text("1.0850"))
-                        .autocorrectionDisabled()
-                        .monospacedDigit()
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
+                    // An amount: no autocorrection, predictions or keyboard
+                    // learning (N-03).
+                    LabeledContent("Price") {
+                        LedgerTextField(
+                            placeholder: "1.0850", text: $price, kind: .amount,
+                            style: .init(alignment: .trailing), accessibilityLabel: "Price"
+                        )
+                    }
                     TextField("In", text: $currency, prompt: Text("USD"))
                         .autocorrectionDisabled()
                         #if os(iOS)

@@ -78,6 +78,10 @@ struct LdgrApp: App {
             #endif
         }
         #if os(macOS)
+        // No window state is saved to disk for restoration: a window's title
+        // can be an account's name (N-03). On iPhone, SwiftUI saves only scene
+        // storage and user activities, which the app doesn't use.
+        .restorationBehavior(.disabled)
         .defaultSize(width: 1040, height: 680)
         .windowResizability(.contentMinSize)
         .commands {
@@ -94,6 +98,9 @@ struct LdgrApp: App {
         LegacyCleanup.run()
         ImportStaging.purge()
         ExportStaging.purge()
+        #if DEBUG
+        UITestHooks.plantPickerCopiesIfRequested()
+        #endif
         do {
             let newClient = try LdgrClient(path: appState.vaultPath)
             #if DEBUG
