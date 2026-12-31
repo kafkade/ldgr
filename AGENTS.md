@@ -367,7 +367,9 @@ been tested already. A pull request runs the key UI journeys and the UI test cla
 whole suite runs nightly, with the label `full-ui`, or by hand, and must have passed on the
 release commit: see [`docs/ci-ui-tests.md`](docs/ci-ui-tests.md). Apple's accessibility audits never
 run on a pull request without that label, and never block one, because their verdicts vary from run
-to run; at night their findings open an issue of their own. A new UI test file must be named
+to run; at night their findings open an issue of their own. A new audit test is skipped in
+`.github/scripts/test-app.sh` and listed in the *Accessibility audits* step of `ci.yml`, or it
+blocks pull requests. A new UI test file must be named
 after its class (`ThingUITests.swift`), because CI selects it by that name. Dormant jobs are named `Dormant: …` and are not in its `needs`.
 Release and container publishing workflows are disabled in `.github/dormant-workflows/`.
 
