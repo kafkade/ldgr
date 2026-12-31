@@ -17,6 +17,8 @@ import SwiftUI
 ///   its own (`reportsJournal`).
 /// - `LDGR_FIXTURE=flags`: the demo ledger plus an account whose total is too
 ///   large to represent exactly (`flagsJournal`).
+/// - `LDGR_FIXTURE=precision`: the demo ledger with USD shown with no decimal
+///   places (`commodity 1 USD`); amounts stay stored with two.
 /// - `LDGR_FIXTURE=n09`: the N-09 ledger, 50,000 transactions and 150,000
 ///   postings over ten years (`n09Journal`, the shape of the Rust
 ///   `report_performance_baseline`). Importing it takes a few seconds.
@@ -282,6 +284,10 @@ enum UITestHooks {
         case "demo": (journal, transactions) = (demoJournal, 4)
         case "reports": (journal, transactions) = (demoJournal + reportsJournal, 8)
         case "flags": (journal, transactions) = (demoJournal + flagsJournal, 6)
+        case "precision":
+            let wholeUSD = demoJournal.replacingOccurrences(of: "commodity USD\n", with: "commodity 1 USD\n")
+            precondition(wholeUSD != demoJournal, "demoJournal no longer declares USD")
+            (journal, transactions) = (wholeUSD, 4)
         case "n09": (journal, transactions) = (n09Journal(), 50_000)
         case "export-problem": (journal, transactions) = (demoJournal, 4)
         default: preconditionFailure("Unknown \(fixtureKey): \(fixture)")

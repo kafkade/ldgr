@@ -119,6 +119,31 @@ final class ReportsUITests: LdgrUITestCase {
         XCTAssertFalse(text("Electric bill").exists, "the sub-account's posting isn't Housing's own")
     }
 
+    /// With USD shown with no decimal places, each figure is the exact total
+    /// rounded once, never a sum of rounded figures (FR-010): the asset lines
+    /// show 4820 + 18400 + 31962 = 55182, but Assets shows 55183 (55182.63),
+    /// and net worth 53898 (53898.30), not 55183 − 1284.
+    @MainActor
+    func testDisplayPrecisionOnlyRoundsWhatIsShown() throws {
+        try start("precision")
+        let assets = element("reports.figure.Assets")
+        try waitFor(assets, toShow: "55183")
+        XCTAssertFalse(shown(assets).contains("55182"), "Assets: \(shown(assets))")
+        try waitFor(element("reports.figure.Liabilities"), toShow: "1284")
+        let netWorth = element("reports.figure.Net worth")
+        try waitFor(netWorth, toShow: "53898")
+        XCTAssertFalse(shown(netWorth).contains("53898.30"), "Net worth: \(shown(netWorth))")
+        #if os(iOS)
+        let bank = element("reports.toggle.Assets:Bank")
+        try reveal(bank)
+        open(bank)
+        #endif
+        let checking = element("reports.line.Assets:Bank:Checking")
+        try reveal(checking)
+        try waitFor(checking, toShow: "4820")
+        XCTAssertFalse(shown(checking).contains("4820.15"), "Checking: \(shown(checking))")
+    }
+
     /// An amount the report can't total exactly is flagged in words on its
     /// line and in the board's strip, never rounded or shown as zero (FR-006,
     /// FR-018). Uninferable and unreadable amounts ("incomplete") can't be

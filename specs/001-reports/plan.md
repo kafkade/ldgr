@@ -167,7 +167,7 @@ Results recorded 2026-12-15; the commands are in [quickstart.md](quickstart.md).
 | FR-007 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `valuation_latest_on_or_before_and_missing_prices` (native multi-commodity totals), `net_worth_two_years_monthly` (unconverted series) |
 | FR-008 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `valuation_latest_on_or_before_and_missing_prices`, `valuation_before_the_first_price_is_not_converted`, `valuation_same_day_tie_and_deleted_prices`, `price_ties_use_instants_and_unusable_rows_are_skipped`, `valuation_income_statement_uses_period_end` |
 | FR-009 | Same; `ReportsUITests.testValueInShowsPriceUsedAndMissingPrices` | Pass | Valuations asserted in core; UI shows "1 EUR = 1.08 USD" and "Not converted: FUND" (iOS, Mac) |
-| FR-010 | Hosted `AppTests.testDisplayPrecisionOnlyChangesWhatIsShown`; reports format through the same `DisplayPrecisions` | Partial | No reports UI test with display precision 0 vs stored 2 places; core values are exact strings (`reports_cross_the_ffi_unchanged`) |
+| FR-010 | Hosted `AppTests.testDisplayPrecisionOnlyChangesWhatIsShown`; `ReportsUITests.testDisplayPrecisionOnlyRoundsWhatIsShown`; reports format through the same `DisplayPrecisions` | Pass | With USD at 0 places (`precision` fixture), Assets shows 55183 (exact 55182.63 rounded once, not the rounded lines' 55182), net worth 53898 and Checking 4820 (iOS, Mac, 2026-12-31); core values are exact strings (`reports_cross_the_ffi_unchanged`) |
 | FR-011 | Hosted `ReportPeriodTests` (5 + 1 tests); `cargo test -p ldgr-ffi reports` | Partial | Presets, leap day, time zones and `testCustomRangeOrder` pass; FFI `reports_refuse_invalid_input` (begin > end, bad interval, > 1,200 points). No UI test drives the custom date pickers (unreliable to automate); `reports.rangeError` untested in UI |
 | FR-012 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `archived_accounts_count_and_deleted_transactions_do_not`, `deleted_account_with_live_postings_still_counts`, `historical_accounts_with_one_name_stay_distinct` |
 | FR-013 | `cargo test -p ldgr-core --all-features storage::reports`; `cargo test -p ldgr-ffi reports`; `swift test`; hledger 1.52 | Pass | Core fixtures; `reports_cross_the_ffi_unchanged`; `testReportBalanceSheetIncomeStatementAndNetWorth`; hledger cross-check recorded in `single_commodity`, `valuation`, `two_years` headers and in `UITestHooks` (demo, reports) |
@@ -181,7 +181,7 @@ Results recorded 2026-12-15; the commands are in [quickstart.md](quickstart.md).
 | FR-021 | `ReportsUITests.testLineOpensRegister`, `testParentShowsOwnPostings` | Pass | Leaf opens its register for the report dates; a parent's context menu opens its own postings in the period (Rent, not November's Movers or the sub-account's bill) (iOS, Mac) |
 | SC-001 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | All fixtures exact (30 tests) |
 | SC-002 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `valuation_latest_on_or_before_and_missing_prices`, `valuation_before_the_first_price_is_not_converted`: missing prices only under `not_converted`, `partial` set |
-| SC-003 | `cargo test -p ldgr-core --all-features storage::reports`; `ReportsUITests.testInexactAmountIsFlagged` | Pass (engine); Partial (UI) | Engine: `unreadable_…` and `uninferable_…` (balance sheet, income statement valued in USD), `inexact_total_flags_only_that_commodity` return flagged results, never errors. UI: only an inexact balance sheet is shown (T057) |
+| SC-003 | `cargo test -p ldgr-core --all-features storage::reports`; `ReportsUITests.testInexactAmountIsFlagged` | Pass (engine); UI accepted as is | Engine: `unreadable_…` and `uninferable_…` (balance sheet, income statement valued in USD), `inexact_total_flags_only_that_commodity` return flagged results, never errors. UI: only an inexact balance sheet is shown; the maintainer accepted this for T057 on 2026-12-31 (Revisions 2026-12-31) |
 | SC-004 | `cargo test -p ldgr-core --all-features storage::reports` | Pass | `balance_sheet_invariant` over three journals and dates, native and USD |
 | SC-005 | Host: `cargo test -p ldgr-ffi --release report_performance_baseline -- --ignored --nocapture`. App: `TEST_RUNNER_LDGR_PERF=1 … ReportsPerformanceUITests` (release XCFramework) | **Fail** (first report after unlock, Simulator and Mac); Blocked (iPhone) | Host 2026-12-15: balance sheet 137 ms, one-year income statement 13 ms, 10-year net worth 137–139 ms. App, first unanswered request → update committed (diagnostic, not frame-presented): iOS Simulator cold and process-cold balance sheet 2368/2376 ms, warm 161–167 ms, income 23–31 ms, net worth 198–263 ms; Mac (ad-hoc signed Debug Swift, release Rust) cold 408 ms, process-cold 2143 ms, warm 168–189 ms, income 28–44 ms, net worth 185–255 ms. The first report waits behind the unlock-time `VaultDataStore.reload` (`snapshot()` of all 50,000 transactions on the client's serial actor), whose revision bump reloads the report; see Revisions 2026-12-15. Owner's iPhone unavailable |
 | SC-006 | `ReportsUITests.testBalanceSheetIsTheFirstScreen` | Pass | Balance sheet is the first screen after unlock (iOS, Mac) |
@@ -287,6 +287,18 @@ The screen follows layout A, chosen by the maintainer. Changes the review prompt
 - **Accessibility fixes**: the status strip reads "Report status: …"; "Show all" has a 44 pt
   hit area; `LedgerMuted` light is #676E7C (was #6B7280, 4.47:1 on Ledger Ground, now 4.7:1).
 
+### 2026-12-31 — closing #440
+
+- **T057**: the maintainer accepted the current coverage (the inexact flag in the UI on iOS
+  and macOS, the incomplete wording in a hosted test) instead of a Debug-only export that writes
+  an unbalanced transaction or public report initializers in `LdgrSwift`; both would have
+  needed a spec of their own. An incomplete amount can't be stored through the alpha app; the
+  first path that can is sync apply, so the end-to-end UI test belongs to that work
+  (#376/#377).
+- **FR-010**: `ReportsUITests.testDisplayPrecisionOnlyRoundsWhatIsShown` runs the reports on
+  the demo ledger with USD at 0 places (`LDGR_FIXTURE=precision`) and shows that each figure
+  is its exact total rounded once (Assets 55183, where the rounded lines add up to 55182).
+
 ## Approval
 
 | Date | Gate | Decision |
@@ -294,3 +306,4 @@ The screen follows layout A, chosen by the maintainer. Changes the review prompt
 | 2026-12-14 | Plan | Accepted by the maintainer as written (including research R7 line-level flag for amounts of unknown commodity and R9 removal of `balance()`); report mockups are produced at the implementation step before UI work. ADR-014 not accepted with the plan; stays Proposed. Implementation not yet authorized. |
 | 2026-12-14 | Implementation | Authorized by the maintainer; mockups via /frontend-design and /impeccable; independent review via /rubberduck |
 | 2026-12-15 | ADR-014 | Accepted by the maintainer |
+| 2026-12-31 | T057 | Maintainer accepted the current coverage (option A); the end-to-end incomplete-flag UI test moves to the sync work |
