@@ -15,13 +15,13 @@ final class AccountsUITests: LdgrUITestCase {
         try openSection("Accounts")
 
         // A parent shows the total of its sub-accounts.
-        try waitFor(element("account.Assets"), toShow: "55182.63 USD")
+        try waitFor(element("account.Assets"), toShow: "55,182.63 USD")
         let checking = element("account.Assets:Bank:Checking")
-        try waitFor(checking, toShow: "4820.15 USD")
-        try waitFor(element("account.Assets:Bank:Savings"), toShow: "18400.00 USD")
+        try waitFor(checking, toShow: "4,820.15 USD")
+        try waitFor(element("account.Assets:Bank:Savings"), toShow: "18,400.00 USD")
         let visa = element("account.Liabilities:Visa")
         try reveal(visa)
-        try waitFor(visa, toShow: "-1284.33 USD")
+        try waitFor(visa, toShow: "\u{2212}1,284.33 USD")
 
         // Back to the top, then open Checking's register.
         try reveal(checking, up: true)
@@ -30,7 +30,7 @@ final class AccountsUITests: LdgrUITestCase {
         // On a runner whose window wasn't key, the first click only activates it.
         if !element("register.balance").waitForExistence(timeout: 5) { open(checking) }
         #endif
-        try waitFor(element("register.balance"), toShow: "4820.15 USD")
+        try waitFor(element("register.balance"), toShow: "4,820.15 USD")
         try waitFor(text("Rent"))
         try waitFor(text("Payroll Acme Co"))
     }

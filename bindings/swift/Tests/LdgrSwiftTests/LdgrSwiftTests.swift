@@ -351,6 +351,41 @@ final class LdgrSwiftTests: XCTestCase {
         }
         XCTAssertEqual(LdgrAmount.localized("-1234.50", locale: Locale(identifier: "de_DE")), "-1234,50")
 
+        // Spec 006: how each region writes numbers, and amounts as shown.
+        let formats: [(String, String, String?, UInt8, UInt8, UInt8)] = [
+            ("en_US", ".", ",", 3, 0, 1),
+            ("de_DE", ",", ".", 3, 0, 1),
+            ("fr_FR", ",", "\u{202F}", 3, 0, 1),
+            ("en_IN", ".", ",", 3, 2, 1),
+            ("es_ES", ",", ".", 3, 0, 2),
+            ("pl_PL", ",", "\u{00A0}", 3, 0, 2),
+            ("de_CH", ".", "'", 3, 0, 1),
+        ]
+        for (id, decimal, grouping, primary, secondary, minimum) in formats {
+            let format = NumberFormat(locale: Locale(identifier: id))
+            XCTAssertEqual(format, NumberFormat(
+                decimalSeparator: decimal, groupingSeparator: grouping, primaryGroup: primary,
+                secondaryGroup: secondary, minimumGroupingDigits: minimum
+            ), id)
+        }
+        let shown: [(String, String, UInt32?, String)] = [
+            ("en_US", "55182.63", 2, "55,182.63"),
+            ("en_US", "-1284.33", 2, "\u{2212}1,284.33"),
+            ("de_DE", "55182.63", 2, "55.182,63"),
+            ("fr_FR", "55182.63", 2, "55\u{202F}182,63"),
+            ("en_IN", "1234567.89", 2, "12,34,567.89"),
+            ("es_ES", "1234.5", 2, "1234,50"),
+            ("es_ES", "12345.5", 2, "12.345,50"),
+            ("en_US", "12345.678901", nil, "12,345.678901"),
+        ]
+        for (id, amount, places, text) in shown {
+            let format = NumberFormat(locale: Locale(identifier: id))
+            XCTAssertEqual(LdgrAmount.shown(amount, decimalPlaces: places, format: format), text, "\(id) \(amount)")
+        }
+        // Separators that can't be told apart fall back to the canonical format.
+        let clash = NumberFormat(decimalSeparator: ",", groupingSeparator: ",", primaryGroup: 3, secondaryGroup: 0)
+        XCTAssertEqual(LdgrAmount.shown("1234.5", decimalPlaces: 2, format: clash), "1234.50")
+
         let check = try LdgrPostings.check([
             NewPosting(accountId: "a", amount: "86.42", commodity: "USD"),
             NewPosting(accountId: "b"),
@@ -736,9 +771,9 @@ final class LdgrSwiftTests: XCTestCase {
         let none = try await client.listPrices()
         XCTAssertTrue(none.isEmpty)
 
-        XCTAssertEqual(LdgrAmount.display("1.005", decimalPlaces: 2), "1.01")
-        XCTAssertEqual(LdgrAmount.display("-3", decimalPlaces: 2), "-3.00")
-        XCTAssertNil(LdgrAmount.display("1e3", decimalPlaces: 2))
+        XCTAssertEqual(LdgrAmount.shown("1.005", decimalPlaces: 2, format: .canonical), "1.01")
+        XCTAssertEqual(LdgrAmount.shown("-3", decimalPlaces: 2, format: .canonical), "\u{2212}3.00")
+        XCTAssertNil(LdgrAmount.shown("1e3", decimalPlaces: 2, format: .canonical))
         XCTAssertFalse("\(prices) \(commodities)".contains("1.09") || "\(commodities)".contains("USD"))
     }
 
@@ -870,6 +905,22 @@ final class LdgrSwiftTests: XCTestCase {
         let inferred = try await client.register(RegisterQuery(accountIds: [equity]))
         XCTAssertEqual(inferred.rows.first?.amount, CommodityAmount(amount: "-100", commodity: "USD"))
         XCTAssertEqual(inferred.rows.first?.amountInferred, true)
+
+        // Spec 006: amounts written as shown in the owner's region.
+        _ = try await client.addTransaction(
+            date: "2024-01-03", description: "Rent",
+            postings: [
+                NewPosting(accountId: food, amount: "1950.00", commodity: "USD"),
+                NewPosting(accountId: equity, amount: "-1950.00", commodity: "USD"),
+            ]
+        )
+        let de = NumberFormat(locale: Locale(identifier: "de_DE"))
+        let rent = try await client.register(RegisterQuery(accountIds: [food], search: "1.950,00", searchFormat: de))
+        XCTAssertEqual(rent.rows.map(\.description), ["Rent"])
+        let shop = try await client.register(RegisterQuery(accountIds: [food], search: "30,00", searchFormat: de))
+        XCTAssertEqual(shop.rows.map(\.description), ["Shop 0"])
+        let guessed = try await client.register(RegisterQuery(accountIds: [food], search: "30.00", searchFormat: de))
+        XCTAssertTrue(guessed.rows.isEmpty, "a decimal point isn't guessed in a German format")
     }
 
     func testAccountLifecycleAndOpeningBalances() async throws {

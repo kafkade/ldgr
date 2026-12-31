@@ -360,6 +360,10 @@ public struct RegisterQuery: Sendable {
     public var statuses: [TransactionKind]
     /// Matches the description, or (for a number) the amount ignoring sign.
     public var search: String?
+    /// When set, `search` counts as an amount only if it reads as one in this
+    /// format (`1.950,00` in German), as entry reads it; `nil` for canonical
+    /// numbers only (spec 006).
+    public var searchFormat: NumberFormat?
     public var offset: UInt32
     /// 1 to 500.
     public var limit: UInt32
@@ -371,6 +375,7 @@ public struct RegisterQuery: Sendable {
         endDate: String? = nil,
         statuses: [TransactionKind] = [],
         search: String? = nil,
+        searchFormat: NumberFormat? = nil,
         offset: UInt32 = 0,
         limit: UInt32 = 100
     ) {
@@ -380,6 +385,7 @@ public struct RegisterQuery: Sendable {
         self.endDate = endDate
         self.statuses = statuses
         self.search = search
+        self.searchFormat = searchFormat
         self.offset = offset
         self.limit = limit
     }
@@ -788,11 +794,19 @@ public enum LdgrAmount {
         try bridged { try normalizeAmount(amount: text) }
     }
 
-    /// Show exact amount text with `decimalPlaces` decimals (a commodity's
-    /// display precision), rounding half away from zero. Display only: the
-    /// stored amount is unchanged. `nil` if `amount` isn't exact decimal text.
-    public static func display(_ amount: String, decimalPlaces: UInt32) -> String? {
-        try? formatAmount(amount: amount, decimalPlaces: decimalPlaces)
+    /// Exact amount text as shown (R-11, spec 006): rounded half away from
+    /// zero to `decimalPlaces` when given (a commodity's display precision),
+    /// else every stored decimal; grouped and separated as `format` says; the
+    /// true minus (U+2212) for negatives. Display only: the stored amount is
+    /// unchanged. Falls back to ``NumberFormat/canonical`` if `format`'s
+    /// separators can't be told apart. `nil` if `amount` isn't exact decimal
+    /// text.
+    public static func shown(_ amount: String, decimalPlaces: UInt32?, format: NumberFormat) -> String? {
+        if let text = try? showAmount(amount: amount, decimalPlaces: decimalPlaces, format: format.ffi) {
+            return text
+        }
+        guard format != .canonical else { return nil }
+        return try? showAmount(amount: amount, decimalPlaces: decimalPlaces, format: NumberFormat.canonical.ffi)
     }
 
     /// Normalize an amount typed in `locale`'s format (`1.234,56` in German)
@@ -800,26 +814,83 @@ public enum LdgrAmount {
     /// anything that could be misread (`12,5` in English) is rejected, with
     /// the expected format in the message, never guessed or rounded.
     public static func normalize(_ text: String, locale: Locale) throws(LdgrClientError) -> String {
-        try bridged { try normalizeLocalizedAmount(amount: text, format: numberFormat(locale)) }
+        try bridged { try normalizeLocalizedAmount(amount: text, format: NumberFormat(locale: locale).ffi) }
     }
 
     /// Canonical amount text written with `locale`'s decimal separator, for
     /// editing (no grouping). `nil` if `amount` isn't canonical amount text.
     public static func localized(_ amount: String, locale: Locale) -> String? {
-        try? localizeAmount(amount: amount, decimalSeparator: numberFormat(locale).decimalSeparator)
+        try? localizeAmount(amount: amount, decimalSeparator: NumberFormat(locale: locale).decimalSeparator)
+    }
+}
+
+/// How a region writes numbers (spec 006): read from the platform's number
+/// formatter, so what's shown can be typed back. Build it once per locale
+/// change, not per amount.
+public struct NumberFormat: Sendable, Equatable {
+    public let decimalSeparator: String
+    /// `nil` when the region doesn't group digits.
+    public let groupingSeparator: String?
+    /// Digits in the group next to the decimal separator (3 in most regions).
+    public let primaryGroup: UInt8
+    /// Digits in each earlier group; 0 means the same as `primaryGroup`
+    /// (2 in India: `12,34,567`).
+    public let secondaryGroup: UInt8
+    /// Group only from `primaryGroup` + this many digits (2 in Spain and
+    /// Poland: `1234,50` but `12.345,50`).
+    public let minimumGroupingDigits: UInt8
+
+    public init(
+        decimalSeparator: String, groupingSeparator: String?, primaryGroup: UInt8,
+        secondaryGroup: UInt8, minimumGroupingDigits: UInt8 = 1
+    ) {
+        self.decimalSeparator = decimalSeparator
+        self.groupingSeparator = groupingSeparator
+        self.primaryGroup = primaryGroup
+        self.secondaryGroup = secondaryGroup
+        self.minimumGroupingDigits = minimumGroupingDigits
     }
 
-    /// How `locale` writes numbers, from the platform's number formatter.
-    static func numberFormat(_ locale: Locale) -> FfiNumberFormat {
+    /// How `locale` writes numbers. The platform exposes no minimum grouping,
+    /// so it's read from how 10^p and 10^(p+1) are written (p the primary
+    /// group).
+    public init(locale: Locale) {
         let formatter = NumberFormatter()
         formatter.locale = locale
         formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 0
         let grouping = formatter.usesGroupingSeparator ? formatter.groupingSeparator : nil
-        return FfiNumberFormat(
+        let separator = grouping.flatMap { $0.isEmpty ? nil : $0 }
+        let primary = UInt8(clamping: formatter.groupingSize)
+        var minimum: UInt8 = 1
+        if let separator, primary > 0, primary < 30 {
+            let grouped = { (digits: Int) -> Bool in
+                let n = NSDecimalNumber(mantissa: 1, exponent: Int16(digits), isNegative: false)
+                return formatter.string(from: n)?.contains(separator) ?? false
+            }
+            minimum = grouped(Int(primary)) ? 1 : grouped(Int(primary) + 1) ? 2 : 3
+        }
+        self.init(
             decimalSeparator: formatter.decimalSeparator ?? ".",
-            groupingSeparator: grouping.flatMap { $0.isEmpty ? nil : $0 },
-            primaryGroup: UInt8(clamping: formatter.groupingSize),
-            secondaryGroup: UInt8(clamping: formatter.secondaryGroupingSize)
+            groupingSeparator: separator,
+            primaryGroup: primary,
+            secondaryGroup: UInt8(clamping: formatter.secondaryGroupingSize),
+            minimumGroupingDigits: minimum
+        )
+    }
+
+    /// `.` with no grouping: the stored text's own format.
+    public static let canonical = NumberFormat(
+        decimalSeparator: ".", groupingSeparator: nil, primaryGroup: 3, secondaryGroup: 0
+    )
+
+    var ffi: FfiNumberFormat {
+        FfiNumberFormat(
+            decimalSeparator: decimalSeparator,
+            groupingSeparator: groupingSeparator,
+            primaryGroup: primaryGroup,
+            secondaryGroup: secondaryGroup,
+            minimumGroupingDigits: minimumGroupingDigits
         )
     }
 }
@@ -1546,6 +1617,7 @@ public actor LdgrClient {
                 endDate: query.endDate,
                 statuses: query.statuses.map(\.rawValue),
                 search: query.search,
+                searchFormat: query.searchFormat?.ffi,
                 offset: query.offset,
                 limit: query.limit
             ))

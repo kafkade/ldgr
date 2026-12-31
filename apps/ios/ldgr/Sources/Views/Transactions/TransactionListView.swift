@@ -296,6 +296,7 @@ struct TransactionListRow: View {
     let store: VaultDataStore
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.displayPrecisions) private var precisions
 
     var body: some View {
         let summary = summary
@@ -349,7 +350,7 @@ struct TransactionListRow: View {
     /// amount moved; otherwise the number of postings.
     private var summary: (route: String, amount: String?) {
         Self.summary(
-            transaction.postings, precisions: store.displayPrecisions,
+            transaction.postings, precisions: precisions,
             name: { store.account(byId: $0)?.name ?? $0 },
             kind: { store.account(byId: $0)?.type }
         )

@@ -19,6 +19,8 @@ import SwiftUI
 ///   large to represent exactly (`flagsJournal`).
 /// - `LDGR_FIXTURE=precision`: the demo ledger with USD shown with no decimal
 ///   places (`commodity 1 USD`); amounts stay stored with two.
+/// - `LDGR_FIXTURE=grouping`: the demo ledger plus a reserve of 1234567.89 USD
+///   (`groupingJournal`), so Indian grouping (`12,34,567.89`) shows.
 /// - `LDGR_FIXTURE=n09`: the N-09 ledger, 50,000 transactions and 150,000
 ///   postings over ten years (`n09Journal`, the shape of the Rust
 ///   `report_performance_baseline`). Importing it takes a few seconds.
@@ -288,6 +290,7 @@ enum UITestHooks {
             let wholeUSD = demoJournal.replacingOccurrences(of: "commodity USD\n", with: "commodity 1 USD\n")
             precondition(wholeUSD != demoJournal, "demoJournal no longer declares USD")
             (journal, transactions) = (wholeUSD, 4)
+        case "grouping": (journal, transactions) = (demoJournal + groupingJournal, 5)
         case "n09": (journal, transactions) = (n09Journal(), 50_000)
         case "export-problem": (journal, transactions) = (demoJournal, 4)
         default: preconditionFailure("Unknown \(fixtureKey): \(fixture)")
@@ -410,6 +413,19 @@ enum UITestHooks {
         2026-12-10 * Electric bill
             Expenses:Housing:Utilities       120.00 USD
             Assets:Bank:Checking
+
+        """
+
+    /// Added to the demo ledger for the number format tests (spec 006): a
+    /// reserve of 1234567.89 USD, so a figure has more than one group. Assets
+    /// end at 1289750.52 USD (demo 55182.63 + 1234567.89); Checking stays at
+    /// 4820.15. Cross-checked with hledger 1.52 (2026-12-31).
+    static let groupingJournal = """
+        account Assets:Bank:Reserve
+
+        2026-11-01 * Reserve
+            Assets:Bank:Reserve          1234567.89 USD
+            Equity:Opening Balances
 
         """
 

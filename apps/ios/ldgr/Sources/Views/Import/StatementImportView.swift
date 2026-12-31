@@ -701,8 +701,7 @@ struct StatementImportView: View {
 
     private func signed(_ magnitude: String, sign: String) -> String {
         let symbol = model.commodity.trimmingCharacters(in: .whitespaces)
-        let rounded = precisions.number(magnitude, commodity: symbol)
-        let number = sign + (LdgrAmount.localized(rounded, locale: .current) ?? rounded)
+        let number = sign + precisions.number(magnitude, commodity: symbol)
         return symbol.isEmpty ? number : "\(number) \(symbol)"
     }
 

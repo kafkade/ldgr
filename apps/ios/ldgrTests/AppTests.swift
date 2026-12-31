@@ -252,7 +252,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(BalanceState([], incomplete: true).spoken(), "unavailable")
         XCTAssertEqual(BalanceState(nil, incomplete: false).spoken(), "not loaded")
         let usd = CommodityAmount(amount: "-5.00", commodity: "USD")
-        XCTAssertEqual(BalanceState([usd], incomplete: true).spoken(), "-5.00 USD, incomplete")
+        XCTAssertEqual(BalanceState([usd], incomplete: true).spoken(), "\u{2212}5.00 USD, incomplete")
     }
 
     // MARK: - Commodities and prices (#371)
@@ -271,6 +271,31 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(CommodityAmount(amount: "0.00012345", commodity: "BTC").display(precisions), "0.00012345 BTC")
         XCTAssertEqual(BalanceState([CommodityAmount(amount: "5", commodity: "USD")], incomplete: false)
             .spoken(precisions), "5.00 USD")
+    }
+
+    /// Spec 006: amounts read in the owner's number format on every screen,
+    /// from the same exact value; only the text changes.
+    func testAmountsFollowTheOwnersNumberFormat() {
+        let usd = Commodity(symbol: "USD", isDefined: true, name: nil, decimalPlaces: 2, version: 1)
+        let cases: [(String, String, String, String)] = [
+            ("en_US", "55182.63", "55,182.63 USD", "\u{2212}1,284.33 USD"),
+            ("de_DE", "55182.63", "55.182,63 USD", "\u{2212}1.284,33 USD"),
+            ("fr_FR", "55182.63", "55\u{202F}182,63 USD", "\u{2212}1\u{202F}284,33 USD"),
+            ("en_IN", "1234567.891", "12,34,567.89 USD", "\u{2212}1,284.33 USD"),
+            ("es_ES", "1284.33", "1284,33 USD", "\u{2212}1284,33 USD"),
+        ]
+        for (id, amount, shown, negative) in cases {
+            let precisions = DisplayPrecisions([usd], format: NumberFormat(locale: Locale(identifier: id)))
+            XCTAssertEqual(CommodityAmount(amount: amount, commodity: "USD").shown(precisions), shown, id)
+            let debt = CommodityAmount(amount: "-1284.33", commodity: "USD")
+            XCTAssertEqual(debt.shown(precisions), negative, id)
+            XCTAssertTrue(debt.isNegative(precisions), id)
+            XCTAssertEqual(debt.display, "-1284.33 USD", "the stored text never changes")
+        }
+        // No display precision: every stored decimal, only the whole part grouped.
+        let de = DisplayPrecisions([], format: NumberFormat(locale: Locale(identifier: "de_DE")))
+        XCTAssertEqual(de.number("12345.678901", commodity: "BTC"), "12.345,678901")
+        XCTAssertEqual(de.exact("-1950.5"), "\u{2212}1.950,5")
     }
 
     @MainActor

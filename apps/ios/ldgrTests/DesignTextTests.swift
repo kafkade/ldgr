@@ -10,7 +10,8 @@ final class DesignTextTests: XCTestCase {
     func testShownAmountsUseTheTrueMinus() {
         let usd = DisplayPrecisions([])
         XCTAssertEqual(CommodityAmount(amount: "-1284.33", commodity: "USD").shown(usd), "\u{2212}1284.33 USD")
-        XCTAssertEqual(CommodityAmount(amount: "-1284.33", commodity: "USD").display(usd), "-1284.33 USD")
+        XCTAssertEqual(CommodityAmount(amount: "-1284.33", commodity: "USD").display(usd), "\u{2212}1284.33 USD")
+        XCTAssertEqual(CommodityAmount(amount: "-1284.33", commodity: "USD").display, "-1284.33 USD")
         XCTAssertEqual(CommodityAmount(amount: "3412.00", commodity: "USD").shown(usd), "3412.00 USD")
         XCTAssertEqual(CommodityAmount(amount: "-42", commodity: "").shown(usd), "\u{2212}42")
         XCTAssertEqual(CommodityAmount(amount: "-5.25", commodity: "EUR").shownNumber(usd), "\u{2212}5.25")

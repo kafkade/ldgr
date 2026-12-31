@@ -137,8 +137,10 @@ Unsupported features (includes, automated or periodic transactions, lot notation
   `(date, id)`. `storage::register` documents the register semantics.
 - **Commodities and prices (R-11):** a commodity definition (display precision, name) is a synced
   entity keyed by its symbol; its id is `storage::commodities::commodity_id(symbol)` and the symbol
-  can't be renamed. Display rounding is `accounting::quantity::display` (FFI `format_amount`) and
-  never changes stored amounts. Prices reference `commodities(symbol)` (foreign keys are enforced),
+  can't be renamed. Every read-only amount is shown through `accounting::quantity::display_localized`
+  (FFI `show_amount`; in the app `DisplayPrecisions`): rounded to the display precision, in the
+  owner's number format (spec 006), and it never changes stored amounts; editable fields stay
+  ungrouped. Prices reference `commodities(symbol)` (foreign keys are enforced),
   so price writes call `commodities::ensure_symbol_row`; app writes use the validated
   `prices::*_with_sync_in` functions.
 - **Amounts in text:** `ldgr_core::accounting::quantity` is the one exact grammar
