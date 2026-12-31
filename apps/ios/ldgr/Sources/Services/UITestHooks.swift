@@ -97,6 +97,35 @@ enum UITestHooks {
     static var holdsExport: Bool { environment["LDGR_EXPORT_HOLD"] == "1" }
     static var slowsExport: Bool { environment["LDGR_EXPORT_SLOW"] == "1" }
     static var exposesExportDebug: Bool { environment["LDGR_EXPORT_DEBUG"] == "1" }
+
+    // MARK: Picker copies (N-03)
+
+    /// After startup's cleanup, leave the copies the document picker and
+    /// "Open in" make of a picked statement (`LDGR_PLANT_INBOX`), as a forced
+    /// quit mid-import would: the next launch must remove them.
+    static func plantPickerCopiesIfRequested() {
+        guard environment["LDGR_PLANT_INBOX"] == "1" else { return }
+        let fm = FileManager.default
+        guard let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let bundle = Bundle.main.bundleIdentifier ?? "ldgr"
+        for folder in [documents.appendingPathComponent("Inbox"),
+                       fm.temporaryDirectory.appendingPathComponent("\(bundle)-Inbox")] {
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            fm.createFile(atPath: folder.appendingPathComponent("statement.csv").path,
+                          contents: Data("2026-12-01,Rent,-1950.00\n".utf8))
+        }
+    }
+
+    /// The picker copies left in the app's container.
+    static func pickerCopyCount() -> Int {
+        let fm = FileManager.default
+        var folders: [URL] = (try? fm.contentsOfDirectory(at: fm.temporaryDirectory, includingPropertiesForKeys: nil))?
+            .filter { $0.lastPathComponent.hasSuffix("-Inbox") } ?? []
+        if let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            folders.append(documents.appendingPathComponent("Inbox"))
+        }
+        return folders.reduce(0) { $0 + ((try? fm.contentsOfDirectory(atPath: $1.path).count) ?? 0) }
+    }
     private static var exportFails: Bool { environment["LDGR_EXPORT_FAIL"] == "1" }
 
     /// Save as the real path would, into `directory`: the iPhone stages the
@@ -533,7 +562,7 @@ struct ExportDebugMarker: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             let saved = UITestHooks.savedExports()
-            Text(verbatim: "staged:\(ExportStaging.stagedCount()) saved:\(saved.bytes) names:\(saved.names.joined(separator: "|"))")
+            Text(verbatim: "staged:\(ExportStaging.stagedCount()) saved:\(saved.bytes) inbox:\(UITestHooks.pickerCopyCount()) names:\(saved.names.joined(separator: "|"))")
                 .font(.system(size: 1))
                 .foregroundStyle(.clear)
                 .frame(width: 1, height: 1)

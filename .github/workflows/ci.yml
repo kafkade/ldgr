@@ -648,7 +648,7 @@ jobs:
             "$GITHUB_WORKSPACE/.github/scripts/wait-for-xcodebuild.sh"
           fi
           "$GITHUB_WORKSPACE/.github/scripts/run-audits.py" --out "$RUNNER_TEMP/audits-ios" \
-            --tests "ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit ldgrUITests/ExportUITests/testExportPassesAccessibilityAudit" -- \
+            --tests "ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit ldgrUITests/ExportUITests/testExportPassesAccessibilityAudit ldgrUITests/VaultUITests/testVaultScreensPassAccessibilityAudit ldgrUITests/AccountsUITests/testAccountsPassAccessibilityAudit" -- \
             xcodebuild test -project ldgr.xcodeproj -scheme ldgr \
             -derivedDataPath "$RUNNER_TEMP/app-tests-ios" -destination "id=$SIM_UDID" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""

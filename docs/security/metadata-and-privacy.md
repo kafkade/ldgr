@@ -273,6 +273,25 @@ The ledger store's encryption does not cover every local record:
 - Native SQLCipher memory locking is not enabled; key material, decrypted pages
   and web/WASM plaintext buffers remain process-memory/swap concerns.
 
+### 6.1 No plaintext side channels in the iPhone and Mac app
+
+Release-alpha N-03 lists the places outside the vault where financial data or secrets could
+leak. Each is closed in the shipped app (not the dormant sync, widget, watch or Siri code) and
+checked:
+
+| Channel | In the app | Checked by |
+| --- | --- | --- |
+| App Group data, widgets | Not built; the App Group is kept only to remove what earlier builds left there | `check-apple-artifacts.sh project` (dormant sources, App Group use); `AppTests` (legacy cleanup) |
+| Spotlight, Handoff (`NSUserActivity`), saved scene state | None: no scene storage or user activities, and on the Mac no window state is saved for restoration (`restorationBehavior(.disabled)`), which would include window titles such as an account's name | `check-apple-artifacts.sh project`; `PrivacyTests` (Mac windows aren't restorable) |
+| Logs and crash diagnostics | No logging; the Reports timings use signposts with fixed names. Rust errors and panics are redacted at the FFI, and the bindings' records with ledger data or a recovery code print only their type | `check-apple-artifacts.sh project`; the FFI's redaction tests |
+| Clipboard and sharing of secrets | Nothing is copied or shared; the recovery code can't be selected and is marked privacy-sensitive | `check-apple-artifacts.sh project` |
+| Keyboard learning | Amount and payee fields (`LedgerTextField`) turn off autocorrection, spell checking, predictions and completions; every other text field turns off autocorrection; secret fields are secure fields | `PrivacyTests` (iPhone field settings); `check-apple-artifacts.sh project` |
+| Picked-file copies and export staging | See the import and export entries above | `PrivacyUITests` (picker copies left by a forced quit), `ExportUITests` (forced quit, cancel, lock, failure), `ExportStagingTests`, `AppTests` |
+| App switcher | On iPhone a cover window above every sheet hides the app whenever it isn't active. The Mac has no app-switcher snapshot; Mission Control shows open windows live, and the vault locks on leaving as set in Settings | `PrivacyTests` (the cover) |
+
+Screenshots and screen recordings, and what someone does with an exported file, aren't
+covered.
+
 ## 7. Operator responsibilities
 
 - Restrict database, volume, backup and log access; treat identity relationships,
