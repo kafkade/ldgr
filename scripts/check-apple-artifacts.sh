@@ -176,7 +176,7 @@ for source in sources.rglob("*.swift"):
 cleanup = (sources / "Services/LegacyCleanup.swift").read_text()
 require(not any(w in cleanup for w in (".set(", "write(", "createFile(", "register(")),
         "LegacyCleanup must only remove legacy data")
-# The app icon is the Icon Composer document brand/build.py generates (#401); its
+# The app icon is the brand's Icon Composer document (#401, brand/SHA256SUMS); its
 # layers must match the brand masters, and no asset-catalog icon may shadow it.
 resources = [objects[objects[f]["fileRef"]]
              for p in targets["ldgr"]["buildPhases"]
@@ -186,10 +186,14 @@ require(any(r.get("path") == "AppIcon.icon" and r.get("lastKnownFileType") == "w
             for r in resources), "ldgr must bundle AppIcon.icon as a resource")
 require(not list((root / "ldgr/Resources").rglob("AppIcon.appiconset")),
         "AppIcon.appiconset would duplicate AppIcon.icon")
-for layer in ("dot.svg", "equals.svg"):
-    require((root / "ldgr/Resources/AppIcon.icon/Assets" / layer).read_bytes() ==
-            (Path("brand/assets/app-icon/layers") / layer).read_bytes(),
-            f"AppIcon.icon/Assets/{layer} differs from the brand layer; run brand/build.py")
+# BrandGlyph draws the same layers, bundled as vector images.
+for layer, copy in (("dot.svg", "BrandGlyphDot.imageset/dot.svg"),
+                    ("equals.svg", "BrandGlyphEquals.imageset/equals.svg")):
+    brand_layer = (Path("brand/assets/app-icon/layers") / layer).read_bytes()
+    require((root / "ldgr/Resources/AppIcon.icon/Assets" / layer).read_bytes() == brand_layer,
+            f"AppIcon.icon/Assets/{layer} differs from the brand layer; copy the brand files in again")
+    require((root / "ldgr/Resources/Assets.xcassets" / copy).read_bytes() == brand_layer,
+            f"Assets.xcassets/{copy} differs from the brand layer; copy it from brand/assets/app-icon/layers/")
 # The design's colour rules (DESIGN.md; spec 005 SC-001): screens brought onto
 # the Departure Board use ldgr's colour assets, never the system's red, green,
 # orange or blue, or a Mac's system accent in place of navy.

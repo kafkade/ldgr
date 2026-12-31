@@ -237,12 +237,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow details.
 - [Market Data](docs/market-data.md) — providers, caching, privacy, proxy configuration, and self-hosting
 - [Architecture & Roadmap](docs/ldgr-architecture.md) — full system design, ADRs, data model
 - [Roadmap](docs/roadmap.md) — phased development plan
-- [Brand guidelines](brand/brand-guidelines.md) — logo, app icon, colours, and lockups
+- [Brand files](brand/brand-guidelines.md) — the logo, app icon and lockups, and how they may be used
 - [ADRs](docs/adr/) — architecture decision records, including [ADR-008: Self-Hosting + Two-Secret Account Auth](docs/adr/008-self-hosting-and-account-auth.md)
 
 ## License
 
-[AGPL-3.0-only](LICENSE), all of ldgr. Anyone who distributes a changed version, or runs a changed server for others, must offer its source. The ldgr name, mark and icon aren't part of the licence; see [TRADEMARKS.md](TRADEMARKS.md). Releases up to v1.2.0 stay available under their earlier licences (Apache-2.0, with the sync server under AGPL-3.0). Material from elsewhere, such as the brand fonts, keeps its own terms; see [THIRD_PARTY.md](THIRD_PARTY.md).
+[AGPL-3.0-only](LICENSE), all of ldgr. Anyone who distributes a changed version, or runs a changed server for others, must offer its source. The ldgr name, mark and icon aren't part of the licence; see [TRADEMARKS.md](TRADEMARKS.md). Releases up to v1.2.0 stay available under their earlier licences (Apache-2.0, with the sync server under AGPL-3.0). Material from elsewhere, such as Spec Kit, keeps its own terms; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 Why: kafkade's [licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md) and [ADR-006](docs/adr/006-licensing.md), amended on 2026-12-26.
 

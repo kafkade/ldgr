@@ -13,14 +13,6 @@ vault and sync test vectors (`tests/fixtures/vault/`,
 (`crates/ldgr-core/tests/vault_vectors.rs`, `sync_vectors.rs`), and the journals
 under `tests/` were written for ldgr.
 
-## Fonts
-
-- **IBM Plex** and **Space Grotesk**, used by `brand/build.py` for the wordmark
-  and lockups.
-- **License**: SIL Open Font License 1.1, with the licence files alongside
-  (`brand/fonts/OFL-IBMPlex.txt`, `brand/fonts/OFL-SpaceGrotesk.txt`).
-- **Files**: `brand/fonts/`
-
 ## Spec Kit
 
 - **Source**: [github/spec-kit](https://github.com/github/spec-kit) 1.5.0, a
