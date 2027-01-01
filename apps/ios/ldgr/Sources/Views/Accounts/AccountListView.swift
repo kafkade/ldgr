@@ -7,6 +7,9 @@ import LdgrSwift
 struct AccountListView: View {
     let store: VaultDataStore
     let client: LdgrClient
+    /// Set to open the new-account form (the Dashboard's empty state, spec
+    /// 008); reset once applied.
+    var addRequest: Binding<Bool>?
 
     @State private var tree = AccountTreeModel()
     @State private var collapsed: Set<String> = []
@@ -54,6 +57,11 @@ struct AccountListView: View {
         }
         .sheet(item: $sheet) { sheet in
             AccountSheetContent(sheet: sheet, client: client, store: store)
+        }
+        .task(id: addRequest?.wrappedValue) {
+            guard let addRequest, addRequest.wrappedValue else { return }
+            addRequest.wrappedValue = false
+            present(.create)
         }
         .navigationDestination(isPresented: $showCommodities) {
             CommoditiesView(store: store, client: client)

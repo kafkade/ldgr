@@ -26,6 +26,7 @@ select=(
   -skip-testing:ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit
   -skip-testing:ldgrUITests/VaultUITests/testVaultScreensPassAccessibilityAudit
   -skip-testing:ldgrUITests/AccountsUITests/testAccountsPassAccessibilityAudit
+  -skip-testing:ldgrUITests/DashboardUITests/testDashboardPassesAccessibilityAudit
 )
 case "$UI_TESTS" in
   "") echo "::error::UI_TESTS is empty: no plan for the UI tests"; exit 1 ;;

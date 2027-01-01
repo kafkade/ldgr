@@ -241,6 +241,11 @@ class LdgrUITestCase: XCTestCase {
                     log.ignored.append(text + " (under a bar's edge effect)")
                     return true
                 }
+                // Scrolled up under the status and navigation bars.
+                if !nav.isNull, frame.minY < nav.maxY {
+                    log.ignored.append(text + " (scrolled under the navigation bar)")
+                    return true
+                }
                 // Measured against the keyboard, not the screen.
                 if frame.intersects(keys) {
                     log.ignored.append(text + " (under the keyboard)")

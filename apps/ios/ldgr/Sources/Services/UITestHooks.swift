@@ -21,6 +21,8 @@ import SwiftUI
 ///   places (`commodity 1 USD`); amounts stay stored with two.
 /// - `LDGR_FIXTURE=grouping`: the demo ledger plus a reserve of 1234567.89 USD
 ///   (`groupingJournal`), so Indian grouping (`12,34,567.89`) shows.
+/// - `LDGR_FIXTURE=no-checking`: the demo ledger with Checking renamed
+///   `Assets:Bank:Current`, so the Dashboard follows no account (spec 008).
 /// - `LDGR_FIXTURE=n09`: the N-09 ledger, 50,000 transactions and 150,000
 ///   postings over ten years (`n09Journal`, the shape of the Rust
 ///   `report_performance_baseline`). Importing it takes a few seconds.
@@ -291,6 +293,10 @@ enum UITestHooks {
             precondition(wholeUSD != demoJournal, "demoJournal no longer declares USD")
             (journal, transactions) = (wholeUSD, 4)
         case "grouping": (journal, transactions) = (demoJournal + groupingJournal, 5)
+        case "no-checking":
+            let current = demoJournal.replacingOccurrences(of: "Assets:Bank:Checking", with: "Assets:Bank:Current")
+            precondition(current != demoJournal, "demoJournal no longer has Assets:Bank:Checking")
+            (journal, transactions) = (current, 4)
         case "n09": (journal, transactions) = (n09Journal(), 50_000)
         case "export-problem": (journal, transactions) = (demoJournal, 4)
         default: preconditionFailure("Unknown \(fixtureKey): \(fixture)")

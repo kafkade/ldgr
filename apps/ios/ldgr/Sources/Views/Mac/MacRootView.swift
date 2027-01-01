@@ -12,7 +12,11 @@ struct MacRootView: View {
 
     @State private var store = VaultDataStore()
     @State private var syncManager = SyncManager()
-    @State private var selection: Section? = .reports
+    @State private var selection: Section? = .dashboard
+    /// Set by the Dashboard: Transactions focuses its search field, Accounts
+    /// opens its add form (spec 008).
+    @State private var searchTransactionsRequest = false
+    @State private var addAccountRequest = false
     @State private var showNewTransaction = false
     /// The transaction inspector's edit survives switching sections.
     @State private var transactionInspector = TransactionInspectorModel()
@@ -25,14 +29,16 @@ struct MacRootView: View {
     /// Sidebar sections. Mirrors the iOS tabs so the view models and content
     /// views are shared verbatim.
     enum Section: String, CaseIterable, Identifiable {
-        case reports = "Reports"
+        case dashboard = "Dashboard"
         case transactions = "Transactions"
         case accounts = "Accounts"
+        case reports = "Reports"
 
         var id: String { rawValue }
 
         var icon: String {
             switch self {
+            case .dashboard: return "chart.bar"
             case .reports: return "chart.bar.doc.horizontal"
             case .transactions: return "list.bullet.rectangle"
             case .accounts: return "building.columns.fill"
@@ -45,7 +51,7 @@ struct MacRootView: View {
             sidebar
         } detail: {
             NavigationStack {
-                detail(for: selection ?? .reports)
+                detail(for: selection ?? .dashboard)
                     .toolbar { detailToolbar }
             }
         }
@@ -139,12 +145,17 @@ struct MacRootView: View {
     @ViewBuilder
     private func detail(for section: Section) -> some View {
         switch section {
+        case .dashboard:
+            DashboardView(store: store, client: client, actions: dashboardActions)
         case .reports:
             ReportsView(store: store, client: client)
         case .transactions:
-            TransactionListView(store: store, client: client, inspector: transactionInspector)
+            TransactionListView(
+                store: store, client: client, inspector: transactionInspector,
+                searchRequest: $searchTransactionsRequest
+            )
         case .accounts:
-            AccountListView(store: store, client: client)
+            AccountListView(store: store, client: client, addRequest: $addAccountRequest)
         }
     }
 
@@ -168,6 +179,26 @@ struct MacRootView: View {
             }
             .help("Lock Vault (⌘L)")
         }
+    }
+
+    /// The Dashboard's links into the other sections (spec 008).
+    private var dashboardActions: DashboardActions {
+        DashboardActions(
+            showTransactions: { selection = .transactions },
+            openAccounts: { add in
+                addAccountRequest = add
+                selection = .accounts
+            },
+            openTransaction: { tx in
+                selection = .transactions
+                transactionInspector.select(tx.id, store: store, client: client, transaction: tx)
+            },
+            newTransaction: { showNewTransaction = true },
+            searchTransactions: {
+                searchTransactionsRequest = true
+                selection = .transactions
+            }
+        )
     }
 
     // MARK: - Menu actions

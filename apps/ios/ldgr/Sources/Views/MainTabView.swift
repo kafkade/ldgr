@@ -10,21 +10,25 @@ struct MainTabView: View {
     let client: LdgrClient
     @State private var store = VaultDataStore()
     @State private var syncManager = SyncManager()
-    @State private var selectedTab: Tab = .reports
+    @State private var selectedTab: Tab = .dashboard
+    /// Set by the Dashboard's empty state: Accounts opens its add form.
+    @State private var addAccountRequest = false
     @State private var showSettings = false
     @State private var exporting = false
     @State private var exportAfterSettings = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     enum Tab: String, CaseIterable, Identifiable {
-        case reports = "Reports"
+        case dashboard = "Dashboard"
         case transactions = "Transactions"
         case accounts = "Accounts"
+        case reports = "Reports"
 
         var id: String { rawValue }
 
         var icon: String {
             switch self {
+            case .dashboard: return "chart.bar"
             case .reports: return "chart.bar.doc.horizontal"
             case .transactions: return "list.bullet.rectangle"
             case .accounts: return "building.columns.fill"
@@ -137,13 +141,26 @@ struct MainTabView: View {
     @ViewBuilder
     private func tabContent(for tab: Tab) -> some View {
         switch tab {
+        case .dashboard:
+            DashboardView(store: store, client: client, actions: dashboardActions)
         case .reports:
             ReportsView(store: store, client: client)
         case .transactions:
             TransactionListView(store: store, client: client)
         case .accounts:
-            AccountListView(store: store, client: client)
+            AccountListView(store: store, client: client, addRequest: $addAccountRequest)
         }
+    }
+
+    /// The Dashboard opens other tabs; it opens transactions itself (spec 008).
+    private var dashboardActions: DashboardActions {
+        DashboardActions(
+            showTransactions: { selectedTab = .transactions },
+            openAccounts: { add in
+                addAccountRequest = add
+                selectedTab = .accounts
+            }
+        )
     }
 
     // MARK: - Shared Toolbar Buttons

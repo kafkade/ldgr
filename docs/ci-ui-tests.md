@@ -20,8 +20,8 @@ transaction. Every run says which UI tests it chose, in a notice on *Detect chan
 
 ## Accessibility audits
 
-`testReportsPassAccessibilityAudit`, `testExportPassesAccessibilityAudit`, `testVaultScreensPassAccessibilityAudit` and
-`testAccountsPassAccessibilityAudit` run Apple's accessibility audit
+`testReportsPassAccessibilityAudit`, `testExportPassesAccessibilityAudit`, `testVaultScreensPassAccessibilityAudit`,
+`testAccountsPassAccessibilityAudit` and `testDashboardPassesAccessibilityAudit` run Apple's accessibility audit
 (`performAccessibilityAudit`). It's worth having, but its verdicts vary from run to run with no
 code change, so it never decides whether a pull request can merge: no pull request runs it, not
 even one that edits it, unless it's labelled `full-ui`, and then a finding shows as a red

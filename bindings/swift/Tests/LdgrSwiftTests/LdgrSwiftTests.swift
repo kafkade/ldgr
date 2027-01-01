@@ -516,10 +516,21 @@ final class LdgrSwiftTests: XCTestCase {
             name: "Assets:Bank:Euro", segment: "Euro", depth: 2, accountId: "id",
             accountType: "asset", archived: false, own: value, total: value
         )
+        let day = FfiDashboardDay(date: "2026-12-01", balance: "474.50")
+        let month = FfiDashboardMonth(
+            accountId: "id", accountName: "Assets:Bank:Euro", commodity: "EUR", otherCommodities: [],
+            opening: "474.50", days: [day], lowest: day, incomplete: false
+        )
+        let tile = FfiDashboardTile(accountId: "id", name: "Assets:Bank:Euro", accountType: "asset", balance: value)
+        let dashboard = FfiDashboard(
+            today: "2026-12-01", monthBegin: "2026-12-01", monthEnd: "2026-12-31", netWorth: value,
+            change: value, month: month, tiles: [tile], recent: [], hasAccounts: true
+        )
         var dumped = ""
         dump(line, to: &dumped)
         dump(value, to: &dumped)
-        let printed = "\(line) \(String(reflecting: value)) \(amount)"
+        dump(dashboard, to: &dumped)
+        let printed = "\(line) \(String(reflecting: value)) \(amount) \(dashboard) \(month) \(tile) \(day)"
         for text in [dumped, printed] {
             XCTAssertFalse(text.contains("Euro") || text.contains("474") || text.contains("EUR"), text)
         }
@@ -660,6 +671,54 @@ final class LdgrSwiftTests: XCTestCase {
         )
         XCTAssertEqual(String(describing: line), "FfiReconciliationLine(…)")
         XCTAssertFalse(String(reflecting: line).contains("Assets"))
+    }
+
+    func testDashboardMapsTheDemoLedger() async throws {
+        let (client, dir) = try await makeVault()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await client.importJournal(source: """
+            2026-11-01 * Opening balances
+                Assets:Bank:Checking   3358.15 USD
+                Liabilities:Visa      -1197.91 USD
+                Equity:Opening Balances
+
+            2026-12-01 * Rent
+                Expenses:Housing   1950.00 USD
+                Assets:Bank:Checking
+
+            2026-12-02 * Trader Joe's
+                Expenses:Groceries   86.42 USD
+                Liabilities:Visa
+            """)
+        let d = try await client.dashboard(today: "2026-12-02")
+        XCTAssertEqual(d.netWorth.amounts, [CommodityAmount(amount: "123.82", commodity: "USD")])
+        // 123.82 − (3358.15 − 1197.91)
+        XCTAssertEqual(d.change.amounts, [CommodityAmount(amount: "-2036.42", commodity: "USD")])
+        XCTAssertEqual(d.monthBegin, "2026-12-01")
+        XCTAssertEqual(d.monthEnd, "2026-12-31")
+        let month = try XCTUnwrap(d.month)
+        XCTAssertEqual(month.accountName, "Assets:Bank:Checking")
+        XCTAssertEqual(month.opening, "3358.15")
+        XCTAssertEqual(month.days, [
+            DashboardDay(date: "2026-12-01", balance: "1408.15"),
+            DashboardDay(date: "2026-12-02", balance: "1408.15"),
+        ])
+        XCTAssertEqual(month.lowest?.date, "2026-12-01")
+        XCTAssertFalse(month.isIncomplete)
+        XCTAssertEqual(d.tiles.map(\.name), ["Assets:Bank:Checking", "Liabilities:Visa"])
+        XCTAssertEqual(d.tiles.last?.type, .liability)
+        XCTAssertEqual(d.tiles.last?.balance.amounts, [CommodityAmount(amount: "-1284.33", commodity: "USD")])
+        XCTAssertEqual(d.recent.map(\.description), ["Trader Joe's", "Rent", "Opening balances"])
+        XCTAssertTrue(d.hasAccounts)
+
+        // No ledger data in diagnostics.
+        var dumped = ""
+        dump(d, to: &dumped)
+        let printed = "\(d) \(month) \(d.tiles) \(month.days)"
+        for text in [dumped, printed] {
+            XCTAssertFalse(text.contains("Checking"), text)
+            XCTAssertFalse(text.contains("1408"), text)
+        }
     }
 
     func testReportBalanceSheetIncomeStatementAndNetWorth() async throws {

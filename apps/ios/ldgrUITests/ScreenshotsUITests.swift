@@ -1,7 +1,7 @@
 import XCTest
 
 /// Screenshots of the transaction, unlock, vault, settings, accounts, import,
-/// report and export screens for design review (spec 005 FR-014), kept as
+/// report, export and Dashboard screens for design review (spec 005 FR-014), kept as
 /// test attachments. Opt-in: run with
 /// `TEST_RUNNER_LDGR_SCREENSHOTS=1` and export them with
 /// `xcrun xcresulttool export attachments`.
@@ -53,6 +53,7 @@ final class ScreenshotsUITests: LdgrUITestCase {
             launch(look)
             defer { app.terminate() }
             try unlock(password: Self.fixturePassword)
+            try openSection("Reports")
             try waitFor(element("reports.board"))
             shot("reports-balance", look)
             try choose("USD", in: "reports.valueIn")
@@ -214,6 +215,39 @@ final class ScreenshotsUITests: LdgrUITestCase {
     }
 
     /// Accounts, the register and the account sheets (spec 005 US3).
+    /// The Dashboard (spec 008, SC-004): the demo ledger on 2026-12-05, top
+    /// and bottom, then a new vault's empty state and the no-Checking hero.
+    @MainActor
+    func testDashboardScreens() throws {
+        for look in Look.allCases {
+            makeApp("shots-dashboard", fixture: "demo")
+            app.launchEnvironment["LDGR_TODAY"] = "2026-12-05"
+            launch(look)
+            defer { app.terminate() }
+            try unlock(password: Self.fixturePassword)
+            try waitFor(element("dashboard.chart"))
+            shot("dashboard", look)
+            let tile = element("dashboard.tile.Visa")
+            try reveal(tile)
+            shot("dashboard-bottom", look)
+        }
+        for look in Look.allCases {
+            makeApp("shots-dashboard-none", fixture: "no-checking")
+            app.launchEnvironment["LDGR_TODAY"] = "2026-12-05"
+            launch(look)
+            defer { app.terminate() }
+            try unlock(password: Self.fixturePassword)
+            try waitFor(element("dashboard.noChecking"))
+            shot("dashboard-no-checking", look)
+        }
+        makeApp("shots-dashboard-new")
+        launch(.light)
+        defer { app.terminate() }
+        try createVault()
+        try waitFor(element("dashboard.empty"))
+        shot("dashboard-empty", .light)
+    }
+
     @MainActor
     func testAccountScreens() throws {
         for look in Look.allCases {

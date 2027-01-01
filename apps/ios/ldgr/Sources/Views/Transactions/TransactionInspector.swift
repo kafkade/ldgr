@@ -14,25 +14,37 @@ final class TransactionInspectorModel {
     var isSaving = false
     /// A different transaction the user picked while the edit had changes.
     var pendingSelection: String??
+    /// The pending selection's transaction when the caller had it (the
+    /// Dashboard), for a store that hasn't read it yet.
+    private(set) var pendingTransaction: Transaction?
     private(set) var session: UInt64?
 
     /// Select `id`, or ask first when the current edit has unsaved changes.
-    func select(_ id: String?, store: VaultDataStore, client: LdgrClient) {
+    /// `transaction` is used when the store hasn't loaded it (the Dashboard
+    /// opens one before the Transactions list has, spec 008).
+    func select(
+        _ id: String?, store: VaultDataStore, client: LdgrClient, transaction: Transaction? = nil
+    ) {
         guard id != selectedId, !isSaving else { return }
         if draft.hasChanges, selectedId != nil {
             pendingSelection = .some(id)
+            pendingTransaction = transaction
             return
         }
-        open(id, store: store, client: client)
+        open(id, store: store, client: client, transaction: transaction)
     }
 
     /// Show `id` in the inspector, dropping any edit in progress.
-    func open(_ id: String?, store: VaultDataStore, client: LdgrClient) {
+    func open(
+        _ id: String?, store: VaultDataStore, client: LdgrClient, transaction: Transaction? = nil
+    ) {
         pendingSelection = nil
+        pendingTransaction = nil
         errorMessage = nil
         selectedId = id
         session = client.session
-        if let id, let tx = store.transactions.first(where: { $0.id == id }) {
+        let given = transaction.flatMap { $0.id == id ? $0 : nil }
+        if let id, let tx = store.transactions.first(where: { $0.id == id }) ?? given {
             draft = Self.draft(for: tx)
         } else {
             selectedId = nil
@@ -41,11 +53,12 @@ final class TransactionInspectorModel {
     }
 
     /// After a reload: follow the selected transaction if the edit has no
-    /// changes, or close it if it's gone.
+    /// changes, or close it if it's gone. A transaction the store hasn't read
+    /// yet (the Dashboard opened it first) stays open until the list is read.
     func refresh(store: VaultDataStore, client: LdgrClient) {
         guard let id = selectedId else { return }
         guard let tx = store.transactions.first(where: { $0.id == id }) else {
-            if !draft.hasChanges { open(nil, store: store, client: client) }
+            if !draft.hasChanges, store.transactionsAreCurrent { open(nil, store: store, client: client) }
             return
         }
         if !draft.hasChanges, tx.version != draft.storedTransaction?.version {
@@ -120,13 +133,19 @@ struct MacInspector: ViewModifier {
                 ) {
                     Button("Save") {
                         let next = inspector.pendingSelection ?? nil
+                        let nextTransaction = inspector.pendingTransaction
                         Task {
                             await inspector.save(store: store, client: client, locale: locale)
-                            if inspector.errorMessage == nil { inspector.open(next, store: store, client: client) }
+                            if inspector.errorMessage == nil {
+                                inspector.open(next, store: store, client: client, transaction: nextTransaction)
+                            }
                         }
                     }
                     Button("Discard Changes", role: .destructive) {
-                        inspector.open(inspector.pendingSelection ?? nil, store: store, client: client)
+                        inspector.open(
+                            inspector.pendingSelection ?? nil, store: store, client: client,
+                            transaction: inspector.pendingTransaction
+                        )
                     }
                     .accessibilityIdentifier("tx.discard")
                     Button("Keep Editing", role: .cancel) { inspector.pendingSelection = nil }
@@ -151,7 +170,10 @@ struct MacInspector: ViewModifier {
         .toolbar {
             ToolbarItemGroup {
                 Button("Revert") {
-                    inspector.open(inspector.selectedId, store: store, client: client)
+                    inspector.open(
+                        inspector.selectedId, store: store, client: client,
+                        transaction: inspector.draft.storedTransaction
+                    )
                 }
                 .disabled(!inspector.draft.hasChanges || inspector.isSaving)
                 Button {
