@@ -63,3 +63,34 @@ Moved on 2026-12-29 by spec [004](../004-kafkade-core-v0-3-0/spec.md): every `ka
   median on `v0.3.0`, 29.1 and 30.2 ms on `v0.2.2`.
 
 New findings: S17 to S19 above; S6 is answered.
+
+## kafkade-core v0.4.0
+
+Moved on 2026-12-31 by spec [007](../007-kafkade-core-v0-4-0/spec.md): every `kafkade-*` crate and KafkadeKit at
+`v0.4.0` (`cc5f892`), kafkade-core's specs 011 and 012. Where each finding stands (kafkade-core's SC-006 for both
+specs):
+
+| Id | Status | Replaced in ldgr by |
+| --- | --- | --- |
+| S1 | Fixed in `v0.4.0` | `KeyHeader::verify` at Face ID / Touch ID unlock, which now raises the remembered revision; the "unlock with your master password once" request is gone |
+| S2 | Fixed in `v0.4.0` | `Lease` instead of `.create.lock` and `.open.lock`; header changes serialize through the library's write lock |
+| S3 | Open | Waits for the A13 timings (#358) |
+| S4 | Fixed in `v0.4.0` | `KeyHeader::password_settings` in ldgr's tests instead of reading bytes |
+| S5 | Fixed in `v0.4.0` | `RecoveryCode ==` (constant time) instead of comparing `display()` |
+| S6 | Fixed in `v0.3.0` | `LibraryPaths` and `Leftover`; ldgr keeps `.create.pending` for its own unfinished creation |
+| S7 | Answered in docs | kafkade-core's conventions on providers in a workspace |
+| S8 | Fixed in `v0.4.0`, partly used | `NewPassword::as_str` scores an accepted password; a refused one has no `NewPassword`, so its hint keeps ldgr's NFC pass |
+| S9 | Fixed in `v0.4.0` | `opened.header.standing` judges the library after any rollback in the same open, instead of ldgr reading its progress |
+| S10 | Fixed in `v0.2.1` | — |
+| S11 | Answered in docs | ldgr keeps `userPresence` with the passcode fallback |
+| S12 | Fixed in `v0.4.0` | `coverScenesWhenInactive` on iPhone instead of ldgr's cover window |
+| S13 | Fixed in `v0.4.0` | `KeychainStore.exists` and `list` instead of ldgr's own queries; the legacy-item sweep is removed |
+| S14 | Answered in docs | Hosted tests build `KafkadeKeychain` values themselves |
+| S15 | Fixed in `v0.4.0` | `Interruption::secrets_from` adds each run's keys to the shared scan, instead of ldgr's own scan |
+| S16 | Fixed in `v0.2.2` | — |
+| S17 | Fixed in `v0.4.0` | `kafkade_store::present` in `store_state` |
+| S18 | Fixed in `v0.4.0` | `kafkade_testkit::child` instead of ldgr's child-process helper |
+| S19 | Fixed in `v0.4.0` | `kafkade_store::folder` sorts the vault folder; ldgr names only its own files |
+
+Errors keep their messages: SQLite failures map by category to ldgr's existing errors, and another connection's lock
+is busy, including during a migration step.

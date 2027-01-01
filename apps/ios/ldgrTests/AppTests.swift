@@ -531,14 +531,11 @@ final class AppTests: XCTestCase {
     static let group = "TEAMID1234.com.kafkade.ldgr"
     static let id = Data((0..<16).map { UInt8($0) })
 
-    /// A keychain over KafkadeTestSupport's double; `swept` counts sweeps.
-    final class Sweeps: @unchecked Sendable { var count = 0 }
+    /// A keychain over KafkadeTestSupport's double.
     static func doubleKeychain(
-        _ double: KeychainDouble = KeychainDouble(), group: String? = AppTests.group, sweeps: Sweeps = Sweeps()
+        _ double: KeychainDouble = KeychainDouble(), group: String? = AppTests.group
     ) -> VaultKeychain {
-        VaultKeychain(store: double, accessGroup: group,
-                      exists: { double.read($0, prompt: nil) != .missing },
-                      sweep: { sweeps.count += 1 })
+        VaultKeychain(store: double, accessGroup: group)
     }
 
     /// The two items per library: named by the library id in ldgr's group and
@@ -558,7 +555,7 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(header.service, "com.kafkade.ldgr")
         XCTAssertEqual(header.accessGroup, Self.group)
         XCTAssertEqual(header.availability, .afterFirstUnlock)
-        XCTAssertEqual(header.faceID, .none)
+        XCTAssertEqual(header.faceID, .notRequired)
 
         XCTAssertNil(keychain.vaultKeyItem(libraryID: Data(count: 15)), "a library id has 16 bytes")
         let noGroup = Self.doubleKeychain(group: nil)
@@ -661,13 +658,21 @@ final class AppTests: XCTestCase {
     }
 
     /// R-03 / FR-021: a reset deletes the library's vault key and remembered
-    /// revision, then sweeps every other ldgr item.
+    /// revision, then sweeps every other ldgr item (spec 007: listed and
+    /// deleted through `KeychainStore`).
     @MainActor
     func testResetDeletesKeychainItems() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let sweeps = Sweeps()
-        let state = AppState(vaultDirectory: directory, keychain: Self.doubleKeychain(sweeps: sweeps))
+        let double = KeychainDouble()
+        let state = AppState(vaultDirectory: directory, keychain: Self.doubleKeychain(double))
+        // Another library's item and a dormant server credential, in ldgr's service and group.
+        let other = KeychainItem(service: VaultKeychain.service, name: "vault.ffffffffffffffffffffffffffffffff",
+                                 accessGroup: Self.group, availability: .afterFirstUnlock)
+        let server = KeychainItem(service: VaultKeychain.service, name: "server-auth-token",
+                                  accessGroup: Self.group, availability: .afterFirstUnlock)
+        XCTAssertEqual(double.save(Data(repeating: 2, count: 32), as: other, replacing: true), .saved)
+        XCTAssertEqual(double.save(Data(repeating: 3, count: 8), as: server, replacing: true), .saved)
         let client = try LdgrClient(path: state.vaultPath)
         defer { client.close() }
         let pending = try await client.beginVaultCreation(password: Self.password, name: "Ledger")
@@ -684,35 +689,23 @@ final class AppTests: XCTestCase {
         XCTAssertNil(state.libraryID)
         XCTAssertNil(state.keychain.readRemembered(libraryID: libraryID))
         XCTAssertEqual(state.keychain.readVaultKey(libraryID: libraryID), .missing)
-        XCTAssertEqual(sweeps.count, 1, "other libraries', earlier builds' and server items")
+        XCTAssertEqual(double.list(service: VaultKeychain.service, accessGroup: Self.group), .listed([]),
+                       "other libraries' and server items")
     }
 
-    /// The earlier builds' items: the old vault format's biometric items and
-    /// earlier spec 003 builds' `vault-key.<hex>` and `key-header.<hex>`;
-    /// today's items and the server credentials stay.
-    func testLegacyCleanupRemovesOldKeyItems() throws {
-        var deleted: [String] = []
-        LegacyCleanup.removeLegacyKeychainItems(
-            accounts: { ["vault-key.ab", "key-header.ab", "vault.ab", "header-seen.ab", "server-auth-token"] },
-            delete: { deleted.append($0) }
-        )
-        XCTAssertEqual(deleted, ["vault-device-key-v1", "vault-session-key", "vault-key.ab", "key-header.ab"])
-
-        // Against the real Keychain, where the test host can reach it.
-        let hex = "000102030405060708090a0b0c0d0e0f"
-        let accounts = ["vault-device-key-v1", "vault-key.\(hex)", "key-header.\(hex)"]
-        for account in accounts {
-            var item = Self.itemQuery(account: account)
-            item[kSecValueData as String] = Data(repeating: 1, count: 32)
-            let added = SecItemAdd(item as CFDictionary, nil)
-            try XCTSkipIf(added == errSecMissingEntitlement, "this test host has no Keychain access")
-            XCTAssertTrue(added == errSecSuccess || added == errSecDuplicateItem)
-        }
-        LegacyCleanup.removeLegacyKeychainItems()
-        for account in accounts {
-            XCTAssertEqual(SecItemCopyMatching(Self.itemQuery(account: account) as CFDictionary, nil),
-                           errSecItemNotFound, account)
-        }
+    /// Spec 007 (S13): whether the vault key is there, never prompting; an
+    /// item the device's state hides for now still counts as there.
+    func testVaultKeyExistsWithoutAPrompt() {
+        let double = KeychainDouble()
+        let keychain = Self.doubleKeychain(double)
+        XCTAssertFalse(keychain.hasVaultKey(libraryID: Self.id))
+        XCTAssertEqual(keychain.saveVaultKey(Data(repeating: 7, count: 32), libraryID: Self.id), .saved)
+        XCTAssertTrue(keychain.hasVaultKey(libraryID: Self.id))
+        XCTAssertFalse(Self.doubleKeychain(double, group: nil).hasVaultKey(libraryID: Self.id))
+        let other = Data(repeating: 9, count: 16)
+        double.failNextExists(with: .notAvailableNow)
+        XCTAssertTrue(keychain.hasVaultKey(libraryID: other), "hidden for now isn't missing")
+        XCTAssertFalse(keychain.hasVaultKey(libraryID: other))
     }
 
     /// The real Keychain, where the test host can reach it (signed or ad-hoc
@@ -762,24 +755,14 @@ final class AppTests: XCTestCase {
         #else
         XCTAssertEqual(state.protectVaultFolder(), .notSupported)
         #endif
-        let report = FileProtector().inspect(directory)
+        guard case .inspected(let report) = FileProtector().inspect(directory) else {
+            return XCTFail("the vault folder couldn't be inspected")
+        }
         XCTAssertGreaterThan(report.count, 1)
         XCTAssertTrue(report.values.allSatisfy { !$0.excludedFromBackup }, "kept in device backups")
         #if os(iOS) && !targetEnvironment(simulator)
         XCTAssertTrue(report.values.allSatisfy { $0.protection == .complete })
         #endif
-    }
-
-    private static func itemQuery(account: String) -> [String: Any] {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.kafkade.ldgr",
-            kSecAttrAccount as String: account,
-        ]
-        #if os(macOS)
-        query[kSecUseDataProtectionKeychain as String] = true
-        #endif
-        return query
     }
 }
 

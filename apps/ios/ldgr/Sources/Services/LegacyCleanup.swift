@@ -6,13 +6,10 @@ import Foundation
 /// `group.com.kafkade.ldgr` App Group's shared preferences. The app keeps the
 /// App Group entitlement only so this cleanup can reach that container; nothing
 /// writes there any more (the widget and Siri writers are excluded from the
-/// build). It also deletes the Keychain items earlier builds used for
-/// biometric unlock (`vault-device-key-v1` and the older `vault-session-key`):
-/// they hold a key of the earlier vault format, which this build never opens
-/// (spec 003, research R11); and the per-library `vault-key.<hex>` and
-/// `key-header.<hex>` items of earlier spec 003 builds, replaced by
-/// ``VaultKeychain``'s `vault.<hex>` and `header-seen.<hex>`. An earlier
-/// build's vault files are left alone; only the explicit reset removes them.
+/// build). Earlier builds' Keychain items aren't swept (spec 007, PD2): no
+/// earlier build was installed beyond test devices, and a reset's sweep
+/// removes every ldgr item. An earlier build's vault files are left alone;
+/// only the explicit reset removes them.
 ///
 /// Idempotent; runs at every launch. Removes app-owned copies only, not
 /// historical OS backups.
@@ -35,26 +32,12 @@ enum LegacyCleanup {
     /// Run against the real App Group and Keychain.
     @discardableResult
     static func run() -> Outcome {
-        removeLegacyKeychainItems()
         let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroupId
         )
         let outcome = clean(containerURL: container, defaults: UserDefaults(suiteName: appGroupId))
         lastOutcome = outcome
         return outcome
-    }
-
-    /// Delete the earlier builds' items: the fixed legacy accounts and, of
-    /// `accounts` (every ldgr item there is), those named `vault-key.<hex>` or
-    /// `key-header.<hex>`. Listing and deleting never prompt.
-    static func removeLegacyKeychainItems(
-        accounts: () -> [String] = KeychainManager.accounts,
-        delete: (String) -> Void = { try? KeychainManager.deleteItem(account: $0) }
-    ) {
-        let perLibrary = accounts().filter { account in
-            KeychainManager.legacyAccountPrefixes.contains { account.hasPrefix($0) }
-        }
-        (KeychainManager.legacyAccounts + perLibrary).forEach(delete)
     }
 
     /// Remove the known keys from `defaults`, but only if `containerURL` shows

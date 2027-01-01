@@ -22,22 +22,13 @@ struct LdgrApp: App {
     @State private var client: LdgrClient?
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Overlay that hides content in the app switcher.
-    @State private var showPrivacyOverlay = false
     @State private var activity: ActivityMonitor?
-    #if os(iOS)
-    @State private var cover = PrivacyCover()
-    #endif
 
     var body: some Scene {
         WindowGroup(id: LdgrScene.main) {
             ZStack {
                 ContentView(appState: appState, client: $client)
 
-                if showPrivacyOverlay {
-                    PrivacyOverlayView()
-                        .transition(.opacity)
-                }
                 #if DEBUG
                 if UITestHooks.exposesExportDebug {
                     ExportDebugMarker()
@@ -49,7 +40,10 @@ struct LdgrApp: App {
                 }
                 #endif
             }
-            .animation(.easeInOut(duration: 0.15), value: showPrivacyOverlay)
+            #if os(iOS)
+            // The app-switcher cover above every sheet of the scene: kafkade-core's window (spec 007, S12).
+            .coverScenesWhenInactive { PrivacyOverlayView() }
+            #endif
             #if DEBUG
             .preferredColorScheme(UITestHooks.colorScheme)
             .onAppear { UITestHooks.applyWindowSize() }
@@ -119,21 +113,14 @@ struct LdgrApp: App {
     }
 
     #if os(iOS)
-    /// kafkade-core's `shouldCover(_:)` decides when to cover (every phase but
-    /// `.active`); ldgr keeps its own cover window, above every sheet, rather
-    /// than `coverWhenInactive`, which each sheet would need.
+    /// Locks on leaving and returning per setting (R-02). kafkade-core's
+    /// `coverScenesWhenInactive` covers the scene, sheets included, whenever
+    /// `shouldCover(_:)` says so (spec 007, S12).
     private func handleScenePhase(_ newPhase: ScenePhase) {
         if shouldCover(newPhase) {
-            // App switcher / Control Center: hide content, sheets included.
-            showPrivacyOverlay = true
-            cover.show()
             if newPhase == .background, appState.didLeaveForeground() { lockVault() }
-        } else {
-            // Lock first, then uncover: content is never shown after the
-            // limit has passed.
-            if appState.shouldLockOnReturn() { lockVault() }
-            showPrivacyOverlay = false
-            cover.hide()
+        } else if appState.shouldLockOnReturn() {
+            lockVault()
         }
     }
     #endif

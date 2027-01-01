@@ -16,7 +16,7 @@ key policy ([ADR-016](docs/adr/016-adopt-shared-kafkade-vault-format.md)): XChaC
 header and 30-character recovery code, the shared pointer instead of ADR-013's registry, and the shared backup
 file, which only its own passphrase opens. Storage and keys come in kafkade-core's Phase 1 (ldgr is the
 Protected pilot), backups in Phase 2 and sync in Phase 3. The app uses kafkade-core's keys and safe store since
-spec 003 (kafkade-core `v0.3.0` since spec 004); backups and sync are still to come. Old ldgr formats get no import or
+spec 003 (kafkade-core `v0.4.0` since spec 007); backups and sync are still to come. Old ldgr formats get no import or
 compatibility path.
 Until kafkade-core's Phase 4, use only data you can afford to lose.
 
@@ -204,12 +204,13 @@ The single `ldgr` scheme builds and runs app-hosted tests (`ldgrTests`) and XCUI
 - **Vault creation** is two steps (R-01): `begin_vault_creation` checks the passphrase policy
   (`crypto::passphrase::new_password`, feature `passphrase`) and makes the vault in memory with
   `kafkade_crypt::create_vault` at `HashingSettings::DEFAULT`; `confirm_vault_creation` writes only
-  after the recovery code is typed back. A lock discards the pending attempt. Publication is
-  lock-protected and writes `library.khdr` last; vault directories contain `.create.lock` and
-  `.open.lock` (and, transiently, `.create.pending`, `library.khdr.pending`). Backup and export must
-  skip them. Files: [ldgr's vault](docs/security/shared-vault.md).
+  after the recovery code is typed back. A lock discards the pending attempt. Publication holds
+  kafkade-store's exclusive lease on the library and writes `library.khdr` last; vault directories
+  contain the lease's file `library.db.lease` (never removed) and, transiently, `.create.pending` and
+  `library.khdr.pending`. Backup and export must skip them. Files:
+  [ldgr's vault](docs/security/shared-vault.md).
 - **Store safety (R-03):** unlocking never creates or empties a library (`kafkade_store::open`
-  never creates; the migration set must match) and holds a shared `.open.lock` lease while open;
+  never creates; the migration set must match) and holds kafkade-store's shared lease while open;
   `reset_vault` (explicit, locked, exclusive lease) is the only way to delete a vault, including a
   vault v1 from an earlier build, which is otherwise left untouched. A journal is repaired only after
   the person agrees; a stale key check is repaired after a successful open. `store_state` is advisory

@@ -1664,8 +1664,8 @@ dependencies = [
 
 [[package]]
 name = "kafkade-crypt"
-version = "0.3.0"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.3.0#b8be654690188ae69b3edbb2e179dd38abc3cae7"
+version = "0.4.0"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.4.0#cc5f8921b82878046205bb22cd342aa72a293e52"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1680,8 +1680,8 @@ dependencies = [
 
 [[package]]
 name = "kafkade-store"
-version = "0.3.0"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.3.0#b8be654690188ae69b3edbb2e179dd38abc3cae7"
+version = "0.4.0"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.4.0#cc5f8921b82878046205bb22cd342aa72a293e52"
 dependencies = [
  "kafkade-crypt",
  "rusqlite",
@@ -1690,8 +1690,8 @@ dependencies = [
 
 [[package]]
 name = "kafkade-testkit"
-version = "0.3.0"
-source = "git+https://github.com/kafkade/kafkade-core?tag=v0.3.0#b8be654690188ae69b3edbb2e179dd38abc3cae7"
+version = "0.4.0"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.4.0#cc5f8921b82878046205bb22cd342aa72a293e52"
 dependencies = [
  "aho-corasick",
  "serde_json",

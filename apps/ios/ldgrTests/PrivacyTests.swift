@@ -1,3 +1,4 @@
+import KafkadeProtection
 import SwiftUI
 import XCTest
 @testable import ldgr
@@ -10,20 +11,26 @@ import XCTest
 @MainActor
 final class PrivacyTests: XCTestCase {
     #if os(iOS)
+    /// Spec 007 (S12): the app applies kafkade-core's `coverScenesWhenInactive`,
+    /// so each scene has one cover window above alerts and sheets, hidden while
+    /// the scene is active; a cover window shows for any other phase.
     func testCoverHidesEveryScene() throws {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         XCTAssertFalse(scenes.isEmpty, "the host app has a scene")
-        let cover = PrivacyCover()
-        cover.show()
         for scene in scenes {
-            let covers = scene.windows.filter { $0.windowLevel == .alert + 1 && !$0.isHidden }
+            let covers = scene.windows.filter { $0.windowLevel == .alert + 1 }
             XCTAssertEqual(covers.count, 1, "one cover per scene, above alerts and sheets")
-            XCTAssertEqual(covers.first?.isUserInteractionEnabled, false)
+            XCTAssertEqual(covers.first?.isHidden, true, "hidden while the scene is active")
         }
-        cover.hide()
-        for scene in scenes {
-            XCTAssertTrue(scene.windows.filter { $0.windowLevel == .alert + 1 }.allSatisfy(\.isHidden))
-        }
+        let scene = try XCTUnwrap(scenes.first)
+        let cover = CoverWindow(scene: scene) { PrivacyOverlayView() }
+        defer { cover.window.isHidden = true }
+        cover.update(for: .inactive)
+        XCTAssertTrue(cover.isShowing)
+        cover.update(for: .background)
+        XCTAssertTrue(cover.isShowing)
+        cover.update(for: .active)
+        XCTAssertFalse(cover.isShowing)
     }
 
     func testLedgerFieldsKeepNothingForTheKeyboard() throws {

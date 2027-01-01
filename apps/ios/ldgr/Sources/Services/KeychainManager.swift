@@ -1,21 +1,15 @@
 import Foundation
 import KafkadeKeychain
-import LocalAuthentication
 import Security
 
-/// ldgr's own Keychain code: the dormant server credentials, the existence
-/// check and the sweeps that `KafkadeKeychain` doesn't do. The vault's items
-/// are ``VaultKeychain``'s.
+/// ldgr's own Keychain code for the dormant server credentials. The vault's
+/// items, the existence check and the reset sweep are ``VaultKeychain``'s,
+/// through kafkade-core's `KeychainStore` (spec 007).
 ///
 /// On macOS every query opts into the **data protection keychain** so items
 /// behave as on iOS (see `baseQuery`).
 enum KeychainManager {
     private static let service = VaultKeychain.service
-    /// Biometric items of earlier builds, deleted by ``LegacyCleanup``.
-    static let legacyAccounts = ["vault-device-key-v1", "vault-session-key"]
-    /// Earlier spec 003 builds' per-library items (`vault-key.<hex>`,
-    /// `key-header.<hex>`), deleted by ``LegacyCleanup``.
-    static let legacyAccountPrefixes = ["vault-key.", "key-header."]
     private static let serverAuthTokenAccount = "server-auth-token"
     private static let serverDeviceIdAccount = "server-device-id"
     private static let serverSecretKeyAccount = "server-secret-key"
@@ -42,69 +36,6 @@ enum KeychainManager {
         query[kSecUseDataProtectionKeychain as String] = true
         #endif
         return query
-    }
-
-    /// A context that never shows a prompt.
-    private static func silentContext() -> LAContext {
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        return context
-    }
-
-    // MARK: - Existence (no prompt)
-
-    /// Whether `item` is there, asking for its attributes only, never
-    /// prompting. `KafkadeKeychain` has no such query (its own probe is
-    /// internal), so ldgr keeps this one to decide whether to offer device
-    /// unlock.
-    @Sendable
-    static func itemExists(_ item: KeychainItem) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: item.service,
-            kSecAttrAccount as String: item.name,
-            kSecAttrAccessGroup as String: item.accessGroup,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecAttrSynchronizable as String: false,
-            kSecReturnAttributes as String: true,
-            kSecUseAuthenticationContext as String: silentContext(),
-        ]
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
-        // errSecInteractionNotAllowed means the item exists but needs authentication.
-        return status == errSecSuccess || status == errSecInteractionNotAllowed
-    }
-
-    /// The accounts of every ldgr item this app can reach, never prompting.
-    static func accounts() -> [String] {
-        var query = baseQuery()
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
-        query[kSecReturnAttributes as String] = true
-        query[kSecUseAuthenticationContext as String] = silentContext()
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]] else { return [] }
-        return items.compactMap { $0[kSecAttrAccount as String] as? String }
-    }
-
-    // MARK: - Delete
-
-    /// Delete every item of this app (a vault reset): the vault key and
-    /// remembered revision of every library, earlier builds' items and the
-    /// dormant server credentials. Deleting never prompts.
-    @Sendable
-    static func deleteAll() throws {
-        let status = SecItemDelete(baseQuery() as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError.deleteFailed(status)
-        }
-    }
-
-    /// Delete one item. Deleting never prompts.
-    static func deleteItem(account: String) throws {
-        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError.deleteFailed(status)
-        }
     }
 
     // MARK: - Server credentials (auth token + device id)
