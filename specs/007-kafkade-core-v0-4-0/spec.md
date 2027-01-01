@@ -100,7 +100,8 @@ and a newer valid one, and check refusal or the raised revision.
 **Acceptance Scenarios**:
 
 1. **Given** a vault whose `library.khdr` was altered, **When** the owner unlocks with Face ID, **Then** it's refused
-   as damaged.
+   and nothing changes, and the app forgets the stored key and asks for the password, whose unlock then refuses the
+   altered header as before.
 2. **Given** a vault whose password was changed on this device, **When** the owner unlocks with Face ID afterwards,
    **Then** the new header is accepted and the remembered revision is the new one.
 
@@ -321,3 +322,4 @@ implements something, use it and remove ldgr's own").
 | --- | --- | --- |
 | 2026-12-31 | Spec | Accepted by the maintainer with the recommendations (D1–D3: A). Planning authorized; implementation not yet authorized. |
 | 2026-12-31 | Spec wording | Maintainer approved the analysis fixes: FR-002 and US3 name PD1; SC-002 separates creating while another creation runs (busy) from creating over a vault (conflict); the unreadable-folder edge case and US3 scenario 1 reworded |
+| 2027-01-01 | Spec wording | Maintainer asked to apply plan revision 2: US3 scenario 1 reads "refused, and the app asks for the password" instead of "refused as damaged" |
