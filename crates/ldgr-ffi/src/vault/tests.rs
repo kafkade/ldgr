@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use kafkade_crypt::{HashingSettings, Remembered, VaultKey};
-use kafkade_store::{OpenError, Provider, Repair, UnsafeEngine};
+use kafkade_store::{LibraryPaths, OpenError, Provider, Repair, UnsafeEngine};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -107,14 +107,24 @@ fn by_key(vault: &LdgrVault, key: &[u8], allow_repair: bool) -> Result<FfiUnlock
     vault.unlock_with_vault_key(key.to_vec(), None, allow_repair, vault.lock_generation())
 }
 
-/// Every file's name and SHA-256, without ldgr's lock files.
+/// The lease's file name, as kafkade-store names it (spec 007).
+fn lease_name() -> String {
+    LibraryPaths::new(Path::new(DATABASE))
+        .unwrap()
+        .lease()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Every file's name and SHA-256, without the lease's file, which the store creates empty on first use.
 fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let lease = lease_name();
     std::fs::read_dir(dir)
         .map(|d| {
             d.filter_map(Result::ok)
                 .filter(|e| e.path().is_file())
                 .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n != OPEN_LOCK && n != CREATE_LOCK)
+                .filter(|n| *n != lease)
                 .map(|n| {
                     let digest = Sha256::digest(std::fs::read(dir.join(&n)).unwrap()).to_vec();
                     (n, digest)
@@ -446,17 +456,12 @@ fn vault_creation_checks_policy_first() {
 
 #[test]
 fn vault_uses_default_hashing_settings() {
-    let header = std::fs::read(template().dir.path().join(HEADER)).unwrap();
-    let u32_at = |i: usize| u32::from_be_bytes(header[i..i + 4].try_into().unwrap());
+    let bytes = std::fs::read(template().dir.path().join(HEADER)).unwrap();
+    let header = KeyHeader::read(&bytes, &app()).unwrap();
+    // Read through kafkade-crypt (spec 007, S4); trusted here because the template's password unlocks it.
+    let s = header.password_settings().unwrap().settings;
     let d = HashingSettings::DEFAULT;
-    assert_eq!(
-        (
-            u32_at(SETTINGS.start),
-            u32_at(SETTINGS.start + 4),
-            u32_at(SETTINGS.start + 8)
-        ),
-        (d.m_kib(), d.t(), d.p())
-    );
+    assert_eq!((s.m_kib(), s.t(), s.p()), (d.m_kib(), d.t(), d.p()));
     assert_eq!((d.m_kib(), d.t(), d.p()), (131_072, 3, 1));
 }
 
@@ -621,7 +626,9 @@ fn vault_lifecycle_create_lock_unlock() {
 }
 
 #[test]
-fn biometric_unlock_opens_and_never_raises_remembered() {
+fn biometric_unlock_verifies_and_raises_remembered() {
+    // Spec 007 (S1, FR-005): a stored vault key now proves the header with `KeyHeader::verify`, so it raises the
+    // remembered revision like a password unlock.
     let (dir, vault) = library();
     let r1 = remembered(&by_key(&vault, &template().key, false).unwrap());
     vault
@@ -638,18 +645,17 @@ fn biometric_unlock_opens_and_never_raises_remembered() {
             vault.lock_generation(),
         )
         .unwrap();
-    assert_eq!(remembered(&u), r1, "not raised");
-    assert_eq!(db_remembered(&vault), Some(r1));
-    assert!(!u.must_set_password);
-    // Lock and unlock with the password: now it is raised.
-    vault.close();
-    let u = by_password(&vault, NEW_PASSWORD).unwrap();
-    assert_eq!(u.remembered.revision, 2);
+    assert_eq!(u.remembered.revision, 2, "raised to the verified header");
     assert_eq!(db_remembered(&vault).unwrap().revision, 2);
-    // A stale key (another library's) is InvalidPassword, and changes nothing.
+    assert!(!u.must_set_password);
+    // A stale key (another library's) is InvalidPassword, and changes nothing: the app forgets it and asks for the
+    // password, which checks everything.
     vault.close();
     refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
         by_key(&vault, &other_template().key, false)
+    });
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_key(&vault, &other_template().key, true)
     });
     refused_unchanged(dir.path(), &LdgrError::InvalidInput(String::new()), || {
         by_key(&vault, &[0u8; 16], false)
@@ -657,21 +663,37 @@ fn biometric_unlock_opens_and_never_raises_remembered() {
 }
 
 #[test]
-fn biometric_unlock_with_nothing_remembered_asks_for_the_password_once() {
-    // A stored vault key proves the database key, not the header's revision (S1): with no copy remembered anywhere
-    // there is nothing proven to pin, so the unlock is refused and nothing is pinned.
+fn biometric_unlock_refuses_a_changed_or_foreign_header() {
+    // Spec 007 (FR-005, SC-003): checked before the library is opened, so nothing changes.
+    let (dir, vault) = library();
+    edit_header(dir.path(), |h| h[SALT_BYTE] ^= 1);
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_key(&vault, &template().key, false)
+    });
+    let (dir, vault) = library();
+    std::fs::copy(
+        other_template().dir.path().join(HEADER),
+        dir.path().join(HEADER),
+    )
+    .unwrap();
+    refused_unchanged(dir.path(), &LdgrError::InvalidPassword, || {
+        by_key(&vault, &template().key, false)
+    });
+}
+
+#[test]
+fn biometric_unlock_with_nothing_remembered_pins_the_header() {
+    // Spec 007 (plan PD1): with no copy remembered anywhere, a verified header is pinned, as a password unlock pins
+    // it; device unlock no longer asks for the password once first.
     let (_dir, vault) = library();
-    by_key(&vault, &template().key, false).unwrap();
+    let before = remembered(&by_key(&vault, &template().key, false).unwrap());
     clear_db_remembered(&vault);
     vault.close();
-    let err = vault
+    let u = vault
         .unlock_with_vault_key(template().key.clone(), None, false, vault.lock_generation())
-        .unwrap_err();
-    // Not InvalidPassword: the key is fine, and the app must not forget it.
-    assert!(matches!(err, LdgrError::Conflict(_)), "{err:?}");
-    // The password proves the header, and pins it again.
-    let u = by_password(&vault, PASSWORD).unwrap();
-    assert_eq!(db_remembered(&vault), Some(remembered(&u)));
+        .unwrap();
+    assert_eq!(remembered(&u), before);
+    assert_eq!(db_remembered(&vault), Some(before));
 }
 
 #[test]
@@ -1184,14 +1206,21 @@ fn refusal_l8_damaged() {
 
 #[test]
 fn refusal_l9_wrong_key_or_damage() {
+    // The header is this vault's, so a stored key passes `KeyHeader::verify` (spec 007); the database is another
+    // vault's, so without a key check the store can't tell a wrong key from damage.
     let (dir, vault) = library();
+    std::fs::copy(
+        other_template().dir.path().join(DATABASE),
+        dir.path().join(DATABASE),
+    )
+    .unwrap();
     std::fs::remove_file(dir.path().join("library.db.kchk")).unwrap();
     refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
-        by_key(&vault, &other_template().key, false)
+        by_key(&vault, &template().key, false)
     });
     std::fs::write(dir.path().join("library.db.kchk"), b"not a key check").unwrap();
     refused_unchanged(dir.path(), &LdgrError::StoreUnreadable, || {
-        by_key(&vault, &other_template().key, false)
+        by_key(&vault, &template().key, false)
     });
 }
 
@@ -1280,6 +1309,8 @@ fn refusal_l13_repaired_when_allowed() {
     let u = by_key(&vault, &template().key, true).unwrap();
     assert!(u.journal_repaired);
     assert!(vault.list_accounts(true).unwrap().is_empty());
+    // The repair ran under the exclusive lease; the session holds the shared one (spec 007, research R2).
+    assert!(another_process_finds(dir.path(), "lease-busy"));
     vault.close();
     assert!(!dir.path().join("library.db-journal").exists());
 }
@@ -1323,6 +1354,48 @@ fn refusal_l15_busy() {
     holder.execute_batch("ROLLBACK;").unwrap();
     drop(holder);
     by_key(&vault, &template().key, false).unwrap();
+}
+
+/// Spec 007 (FR-003, D3): the migration runner's busy is busy, and SQLite failures map by category to today's
+/// errors, with no new messages.
+#[test]
+fn store_failures_map_by_category() {
+    use kafkade_store::{SqliteFailure, StepId, StoreError};
+    let step = StepId {
+        set: "ldgr",
+        step: 2,
+        name: "accounts",
+    };
+    let migration = |e: StoreError| LdgrError::from(StorageError::Migration(e));
+    assert!(matches!(
+        migration(StoreError::Busy { at: None }),
+        LdgrError::StoreBusy
+    ));
+    assert!(matches!(
+        migration(StoreError::Busy { at: Some(step) }),
+        LdgrError::StoreBusy
+    ));
+    // SQLITE_CORRUPT, SQLITE_FULL, SQLITE_ERROR.
+    let failed = |code| StoreError::StepFailed {
+        at: step,
+        cause: SqliteFailure::from_code(code),
+    };
+    assert!(matches!(migration(failed(11)), LdgrError::StoreDamaged));
+    assert!(matches!(migration(failed(13)), LdgrError::IoError(_)));
+    assert!(matches!(migration(failed(1)), LdgrError::StorageError(_)));
+    assert!(matches!(
+        migration(StoreError::Database(SqliteFailure::from_code(11))),
+        LdgrError::StoreDamaged
+    ));
+    let open = |code| {
+        open_error(
+            OpenError::Database(SqliteFailure::from_code(code)),
+            UnlockedBy::Password,
+        )
+    };
+    assert!(matches!(open(11), LdgrError::StoreDamaged));
+    assert!(matches!(open(13), LdgrError::IoError(_)));
+    assert!(matches!(open(1), LdgrError::StoreUnreadable));
 }
 
 #[test]
@@ -1491,6 +1564,80 @@ fn only_confirmed_damage_routes_to_reset() {
     ));
 }
 
+/// Spec 007 (S9, FR-006, SC-004, row L29): a library that is newer than this build once its journal is rolled back
+/// is refused in the same open, with the rollback as the only change: no remembered revision raised, no key check
+/// repaired, no migration.
+#[test]
+fn a_rolled_back_library_is_judged_before_anything_changes() {
+    let (dir, vault) = library();
+    let newer = schema::MIGRATIONS.last_step() + 1;
+    let db = dir.path().join(DATABASE);
+    {
+        let conn = kafkade_store::open(&db, &template_db_key(), &app(), PROVIDER, Repair::Refuse)
+            .unwrap()
+            .library;
+        // Nothing remembered: an unlock that went on past the rollback would write it.
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = {newer}; DELETE FROM key_header_state;"
+        ))
+        .unwrap();
+    }
+    let contents = |db: &Path| {
+        let conn = kafkade_store::open(db, &template_db_key(), &app(), PROVIDER, Repair::Refuse)
+            .unwrap()
+            .library;
+        let step: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        let rows: u32 = conn
+            .query_row("SELECT COUNT(*) FROM sync_state", [], |r| r.get(0))
+            .unwrap();
+        (step, rows, read_remembered(&conn).unwrap())
+    };
+    let committed = contents(&db);
+    // A change in flight that would make it current again, left with its journal (as `hot_journal` does).
+    let work = tempfile::tempdir().unwrap();
+    copy_library(dir.path(), work.path());
+    let conn = kafkade_store::open(
+        &work.path().join(DATABASE),
+        &template_db_key(),
+        &app(),
+        PROVIDER,
+        Repair::Refuse,
+    )
+    .unwrap()
+    .library;
+    conn.execute_batch(&format!(
+        "PRAGMA cache_size = 2; BEGIN; PRAGMA user_version = {};",
+        newer - 1
+    ))
+    .unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO sync_state (key, value) SELECT 'k' || i, printf('%.500c', 'x') FROM n;",
+    )
+    .unwrap();
+    let journal = work.path().join("library.db-journal");
+    assert!(std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0));
+    std::fs::copy(work.path().join(DATABASE), &db).unwrap();
+    std::fs::copy(&journal, dir.path().join("library.db-journal")).unwrap();
+    conn.execute_batch("ROLLBACK;").unwrap();
+    let before = snapshot(dir.path());
+
+    assert!(matches!(
+        by_key(&vault, &template().key, true),
+        Err(LdgrError::StoreTooNew)
+    ));
+    assert!(!vault.is_unlocked());
+    // SQLCipher writes each page with a fresh IV, so the rolled-back file differs in bytes: compare its contents.
+    let after = snapshot(dir.path());
+    assert!(!after.contains_key("library.db-journal"));
+    for name in [HEADER, "library.db.kchk"] {
+        assert_eq!(after[name], before[name], "{name}");
+    }
+    assert_eq!(contents(&db), committed, "the rollback, and nothing else");
+}
+
 #[test]
 fn a_store_from_a_newer_build_is_refused_without_changes() {
     let (dir, vault) = library();
@@ -1524,7 +1671,11 @@ fn reset_is_explicit_and_refused_while_the_vault_is_open() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    assert_eq!(left, [CREATE_LOCK, OPEN_LOCK]);
+    assert_eq!(
+        left,
+        [lease_name()],
+        "only the lease's file, which is never removed"
+    );
     assert!(by_key(&vault, &template().key, false).is_err());
 }
 
@@ -1625,11 +1776,53 @@ fn a_foreign_store_appearing_between_the_two_steps_survives() {
 
 // ── Rows L27 and L28 (spec 004) ───────────────────────────────────────────────
 
-/// The child process of [`another_process_finds`]: its library, key and what it must find.
-const CHILD_LIBRARY: &str = "LDGR_TEST_CHILD_LIBRARY";
-const CHILD_KEY: &str = "LDGR_TEST_CHILD_KEY";
-const CHILD_ID: &str = "LDGR_TEST_CHILD_ID";
-const CHILD_EXPECT: &str = "LDGR_TEST_CHILD_EXPECT";
+/// A second process for these tests (`kafkade_testkit::child`, spec 007 S18). Its role is
+/// `<what>:<vault key hex>:<library id hex>`; its folder is the vault's. `busy` and `opens` open the library with
+/// kafkade-store and check the result before saying ready; `holds-vault` unlocks the vault through an `LdgrVault` and
+/// keeps it open; `creating` holds the library's exclusive lease, as a creation in progress does; `lease-busy` checks
+/// that it can't take that lease.
+#[test]
+fn child_process() {
+    let Some((role, dir)) = kafkade_testkit::child::role() else {
+        return;
+    };
+    let mut parts = role.split(':');
+    let what = parts.next().unwrap().to_string();
+    let key: [u8; 32] = from_hex(parts.next().unwrap());
+    let id: [u8; 16] = from_hex(parts.next().unwrap());
+    let db = dir.join(DATABASE);
+    let mut held_vault = None;
+    let mut held_lease = None;
+    match what.as_str() {
+        "busy" | "opens" => {
+            let db_key = VaultKey::from_bytes(&key)
+                .database_key(&app(), &kafkade_crypt::LibraryId::from_bytes(id));
+            let result = kafkade_store::open(&db, &db_key, &app(), PROVIDER, Repair::Refuse);
+            if what == "busy" {
+                assert_eq!(result.err(), Some(OpenError::Busy));
+            } else {
+                assert!(result.is_ok(), "{:?}", result.err());
+            }
+        }
+        "holds-vault" => {
+            let vault = handle(&dir);
+            by_key(&vault, &key, false).unwrap();
+            held_vault = Some(vault);
+        }
+        "creating" => held_lease = Some(Lease::exclusive(&db, Duration::ZERO).unwrap()),
+        "lease-busy" => assert!(matches!(
+            Lease::exclusive(&db, Duration::ZERO),
+            Err(LeaseError::Busy)
+        )),
+        other => panic!("unknown role {other}"),
+    }
+    kafkade_testkit::child::ready();
+    kafkade_testkit::child::wait_until_done();
+    if let Some(vault) = held_vault {
+        vault.close();
+    }
+    drop(held_lease);
+}
 
 fn to_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -1647,44 +1840,83 @@ fn from_hex<const N: usize>(text: &str) -> [u8; N] {
     out
 }
 
-/// Runs only as the child of [`another_process_finds`] (it does nothing in a normal run): opens the library with
-/// kafkade-store, read-only check included, and fails unless the result is the one the parent expects.
-#[test]
-fn child_process_opens_the_library() {
-    let Ok(db) = std::env::var(CHILD_LIBRARY) else {
-        return;
-    };
-    let key: [u8; 32] = from_hex(&std::env::var(CHILD_KEY).unwrap());
-    let id: [u8; 16] = from_hex(&std::env::var(CHILD_ID).unwrap());
-    let db_key =
-        VaultKey::from_bytes(&key).database_key(&app(), &kafkade_crypt::LibraryId::from_bytes(id));
-    let result = kafkade_store::open(Path::new(&db), &db_key, &app(), PROVIDER, Repair::Refuse);
-    match std::env::var(CHILD_EXPECT).unwrap().as_str() {
-        "busy" => assert_eq!(result.err(), Some(OpenError::Busy)),
-        "opens" => assert!(result.is_ok(), "{:?}", result.err()),
-        other => panic!("unknown expectation {other}"),
-    }
+/// Starts [`child_process`] as `what` on the template's vault at `dir`; it holds its role until dropped.
+fn second_process(dir: &Path, what: &str) -> kafkade_testkit::child::Child {
+    let t = template();
+    let role = format!("{what}:{}:{}", to_hex(&t.key), to_hex(&t.library_id));
+    kafkade_testkit::child::Child::start("vault::tests::child_process", &role, dir)
 }
 
-/// Whether another process opening the template's library at `dir` finds what `expect` says ("busy" or "opens").
-/// SQLite shares locks between the connections of one process, so only another process can see them dropped.
+/// Whether another process opening the template's library at `dir` finds what `expect` says ("busy" or "opens"):
+/// the child checks before it says it's ready, so a wrong result fails here. SQLite shares locks between the
+/// connections of one process, so only another process can see them dropped.
 fn another_process_finds(dir: &Path, expect: &str) -> bool {
-    let t = template();
-    std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "vault::tests::child_process_opens_the_library",
-            "--nocapture",
-        ])
-        .env(CHILD_LIBRARY, dir.join(DATABASE))
-        .env(CHILD_KEY, to_hex(&t.key))
-        .env(CHILD_ID, to_hex(&t.library_id))
-        .env(CHILD_EXPECT, expect)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success()
+    drop(second_process(dir, expect));
+    true
+}
+
+/// Spec 007 (FR-004, SC-002): the library's lease, held by another process. A vault open there can't be reset here;
+/// creating over it keeps today's conflict; a creation in progress there makes one here busy. Nothing changes.
+#[test]
+fn another_process_holding_the_vault_keeps_it() {
+    let (dir, vault) = library();
+    let before = snapshot(dir.path());
+    let holder = second_process(dir.path(), "holds-vault");
+    assert!(matches!(vault.reset_vault(), Err(LdgrError::Conflict(_))));
+    let g = vault.lock_generation();
+    assert!(matches!(
+        vault.begin_vault_creation(PASSWORD.into(), NAME.into(), g),
+        Err(LdgrError::Conflict(_))
+    ));
+    // Opening beside it works: the lease is shared while a vault is open.
+    by_key(&vault, &template().key, false).unwrap();
+    vault.close();
+    drop(holder);
+    assert_eq!(snapshot(dir.path()), before);
+
+    let empty = tempfile::tempdir().unwrap();
+    let creating = second_process(empty.path(), "creating");
+    let fresh = handle(empty.path());
+    let g = fresh.lock_generation();
+    let pending = fresh
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    let before = snapshot(empty.path());
+    assert!(matches!(
+        fresh.confirm_vault_creation(pending.attempt, pending.recovery_code.clone(), g),
+        Err(LdgrError::StoreBusy)
+    ));
+    assert_eq!(snapshot(empty.path()), before);
+    drop(creating);
+    // A refused attempt is discarded (only a mistyped code keeps it); a new one goes through.
+    let g = fresh.lock_generation();
+    let pending = fresh
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    fresh
+        .confirm_vault_creation(pending.attempt, pending.recovery_code, g)
+        .unwrap();
+}
+
+/// Spec 007 (US2): two handles in one process, as the Mac's windows are, both open the vault, and a password change
+/// in one builds on the other's (research R3).
+#[test]
+fn two_handles_share_the_vault_and_its_changes() {
+    let (dir, first) = library();
+    let second = handle(dir.path());
+    by_key(&first, &template().key, false).unwrap();
+    by_key(&second, &template().key, false).unwrap();
+    let changed = "a different passphrase for the second change, long enough";
+    let third = "yet another passphrase, for the third change, also long";
+    first
+        .change_password(PASSWORD.into(), changed.into())
+        .unwrap();
+    second
+        .change_password(changed.into(), third.into())
+        .unwrap();
+    first.close();
+    second.close();
+    by_password(&first, third).unwrap();
 }
 
 #[test]
@@ -2071,7 +2303,7 @@ fn error_texts() -> (Vec<String>, Vec<Vec<u8>>) {
         OpenError::KeyCheckNewer,
         OpenError::CantWrite,
         OpenError::File(std::io::ErrorKind::Other),
-        OpenError::Database(26),
+        OpenError::Database(kafkade_store::SqliteFailure::from_code(26)),
     ] {
         errors.push(open_error(e, UnlockedBy::Password));
     }
@@ -2105,7 +2337,9 @@ fn error_texts() -> (Vec<String>, Vec<Vec<u8>>) {
     ];
     assert!(errors.len() > 30);
     let mut texts: Vec<String> = errors.iter().map(|e| format!("{e} {e:?}")).collect();
-    // The records that cross the FFI with secrets are Swift's to redact; the others carry none.
+    // The records that cross the FFI with secrets are Swift's to redact; the others carry none. The header is put
+    // back first: a stored key now checks it (spec 007).
+    std::fs::copy(template().dir.path().join(HEADER), dir.path().join(HEADER)).unwrap();
     let unlocked = by_key(&vault, &t.key, false).unwrap();
     texts.push(format!("{unlocked:?}"));
     (texts, secrets)

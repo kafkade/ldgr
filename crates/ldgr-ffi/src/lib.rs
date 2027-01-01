@@ -135,6 +135,11 @@ impl From<StorageError> for LdgrError {
             }
             StorageError::InvalidInput(msg) => Self::InvalidInput(msg),
             StorageError::Migration(kafkade_store::StoreError::Ahead { .. }) => Self::StoreTooNew,
+            StorageError::Migration(kafkade_store::StoreError::Busy { .. }) => Self::StoreBusy,
+            StorageError::Migration(
+                e @ (kafkade_store::StoreError::StepFailed { cause: failure, .. }
+                | kafkade_store::StoreError::Database(failure)),
+            ) => vault::failure_error(failure, Self::StorageError(e.to_string())),
             StorageError::Migration(
                 kafkade_store::StoreError::UnmarkedNotEmpty
                 | kafkade_store::StoreError::UnmarkedNumbered { .. }
@@ -631,7 +636,7 @@ enum VaultState {
         nonce: [u8; 16],
         /// Shared lease on the vault directory, released after `conn` closes
         /// (fields drop in order), so a reset can't delete an open store.
-        _lease: vault::OpenLease,
+        _lease: kafkade_store::Lease,
     },
 }
 
@@ -1203,7 +1208,7 @@ impl LdgrVault {
         generation: u64,
         keys: vault::SessionKeys,
         conn: Connection,
-        lease: vault::OpenLease,
+        lease: kafkade_store::Lease,
     ) -> Result<(), LdgrError> {
         let old = {
             let mut state = self.lock_state();

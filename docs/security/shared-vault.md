@@ -42,12 +42,19 @@ The format is at version 0 until kafkade-core's Phase 4: use only data you can a
 | `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database. It appears only once fully created and migrated |
 | `library.db.kchk` | The key check |
 | `library.db.creating-…`, `library.db.kchk.tmp-…` (16 hexadecimal digits) | kafkade-store's temporary files while it creates the database or writes the key check; never a library |
-| `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files; backup and export skip them |
+| `library.db.lease` | kafkade-store's lease: held shared while a vault is open, exclusive to create, repair or reset it. Empty, never removed; backup and export skip it |
+| `.create.pending` | ldgr's proof of its own interrupted creation; backup and export skip it |
 | `vault.ldgr`, `vault.db…` | A vault from an earlier test build ([vault v1](vault-format-spec.md)). Never opened or changed; only reset removes it |
 
 Creating a vault asks kafkade-store whether any of the library's files is already there, and refuses if one is.
-Cleaning up an interrupted creation, and reset, remove only the names in this table (the vault v1 names too, for
-reset); any other file in the folder is left alone.
+Cleaning up an interrupted creation, and reset, remove only the names in this table, as kafkade-store sorts the
+folder (the vault v1 names too, for reset), never the lease's file; any other file in the folder is left alone.
+Another window or process holding the vault open makes a reset refuse and a creation at the same path wait, then
+report it's busy.
+
+Face ID / Touch ID unlock checks the key header with the stored vault key (`KeyHeader::verify`) before opening, and
+raises the remembered revision like a password unlock. A header that doesn't match makes the app forget the stored
+key and ask for the password (spec 007).
 
 ## Keychain items (device only, never synced)
 
@@ -56,16 +63,14 @@ reset); any other file in the folder is left alone.
 | `vault.<library id>` | The vault key, for Face ID / Touch ID | Face ID, Touch ID or the device passcode (user presence); needs a passcode |
 | `header-seen.<library id>` | The highest header revision and commit this device has seen | After first unlock |
 
-kafkade-core's `KafkadeKeychain` names, writes and reads both items; ldgr decides what goes in them. The vault folder
+kafkade-core's `KafkadeKeychain` names, writes and reads both items, checks whether the vault key is there without a
+prompt, and lists ldgr's items so a reset can delete them; ldgr decides what goes in them. The vault folder
 gets complete file protection through `KafkadeProtection` on iPhone and stays in device backups.
 
 The password is never stored. Reset deletes both items with the vault.
 
 ## Limits
 
-- **Face ID / Touch ID can't check the key header.** kafkade-crypt's header check needs a password or the code,
-  so this path proves the key by opening the database, and never raises the remembered revision. Reported to
-  kafkade-core.
 - **Nothing leaves the device yet.** iCloud sync, the recovery-only header in CloudKit, recovery on a new device
   and backups come with kafkade-core's Phases 2 and 3.
 - **A new recovery code doesn't change the key.** Someone who saw the old code could still open an older copy.

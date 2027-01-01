@@ -26,18 +26,9 @@ struct VaultKeychain: Sendable {
     let store: any KeychainStore
     /// `nil` when the build names no group: no item is read or written.
     let accessGroup: String?
-    /// Whether an item is there, never prompting.
-    let exists: @Sendable (KeychainItem) -> Bool
-    /// After a reset: removes what ``deleteItems(libraryID:)`` can't name.
-    let sweep: @Sendable () throws -> Void
 
     /// The device's Keychain.
-    static let system = VaultKeychain(
-        store: SystemKeychain(),
-        accessGroup: accessGroup(in: .main),
-        exists: KeychainManager.itemExists,
-        sweep: KeychainManager.deleteAll
-    )
+    static let system = VaultKeychain(store: SystemKeychain(), accessGroup: accessGroup(in: .main))
 
     static func accessGroup(in bundle: Bundle) -> String? {
         guard let group = bundle.object(forInfoDictionaryKey: accessGroupInfoKey) as? String,
@@ -61,8 +52,14 @@ struct VaultKeychain: Sendable {
 
     // MARK: - Vault key
 
+    /// Whether the vault key is there, never prompting (spec 007): an item
+    /// that needs Face ID, or that the device's state hides for now, is there.
     func hasVaultKey(libraryID: Data) -> Bool {
-        vaultKeyItem(libraryID: libraryID).map(exists) ?? false
+        guard let item = vaultKeyItem(libraryID: libraryID) else { return false }
+        switch store.exists(item) {
+        case .exists, .notAvailableNow: return true
+        case .missing, .failed: return false
+        }
     }
 
     /// Shows the Face ID / Touch ID / passcode prompt.
@@ -106,6 +103,27 @@ struct VaultKeychain: Sendable {
     func deleteItems(libraryID: Data) throws {
         for item in [vaultKeyItem(libraryID: libraryID), headerSeenItem(libraryID: libraryID)].compactMap({ $0 }) {
             if case .failed(let status) = store.delete(item) { throw KeychainError.deleteFailed(status) }
+        }
+    }
+
+    /// After a reset the person confirmed: every other item of ldgr's service
+    /// and group (other libraries', the dormant server credentials), listed
+    /// and deleted by name through kafkade-core's `list` (spec 007, S13).
+    /// Neither lists nor deletes prompt.
+    func sweep() throws {
+        guard let accessGroup else { return }
+        switch store.list(service: Self.service, accessGroup: accessGroup) {
+        case .listed(let names):
+            for name in names {
+                // A delete matches the service, name and group only.
+                let item = KeychainItem(service: Self.service, name: name, accessGroup: accessGroup,
+                                        availability: .afterFirstUnlock)
+                if case .failed(let status) = store.delete(item) { throw KeychainError.deleteFailed(status) }
+            }
+        case .notAvailableNow:
+            throw KeychainError.deleteFailed(errSecInteractionNotAllowed)
+        case .failed(let status):
+            throw KeychainError.deleteFailed(status)
         }
     }
 }

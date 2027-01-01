@@ -118,14 +118,12 @@ fn keys_from_header(dir: &Path) -> Option<(VaultKey, kafkade_crypt::DatabaseKey)
     Some((key, db_key))
 }
 
-/// C4 for the keys the interruption couldn't name: scans the run's folder for them before anything is reopened.
-fn scan_for_keys(run: &Path, key: &VaultKey, db_key: &kafkade_crypt::DatabaseKey) -> bool {
-    Scan::new()
-        .secret(key.expose())
-        .secret(db_key.expose())
-        .root(run)
-        .run()
-        .is_ok_and(|report| report.passed())
+/// C4 for the keys each run makes (spec 007, S15): the vault and database keys of the run's header, added to the
+/// interruption's own scan of the run's folder. None before a header exists.
+fn run_keys(run: &Path) -> Vec<Vec<u8>> {
+    keys_from_header(&vault_dir(run)).map_or_else(Vec::new, |(key, db_key)| {
+        vec![key.expose().to_vec(), db_key.expose().to_vec()]
+    })
 }
 
 /// Opens as the app does, asking to repair a journal only after a "needs repair", and returns the open handle.
@@ -145,10 +143,7 @@ fn reopen(dir: &Path, key: &VaultKey) -> Result<LdgrVault, &'static str> {
 /// transactions, for some `added` in `allowed`.
 fn check_marked_vault(run: &Path, allowed: &[usize]) -> Result<(), &'static str> {
     let dir = vault_dir(run);
-    let (key, db_key) = keys_from_header(&dir).ok_or("header-doesnt-unlock")?;
-    if !scan_for_keys(run, &key, &db_key) {
-        return Err("key-readable-at-rest");
-    }
+    let (key, _) = keys_from_header(&dir).ok_or("header-doesnt-unlock")?;
     let vault = reopen(&dir, &key)?;
     if vault.vault_name().map_err(|_| "no-name")? != MARKED_NAME {
         return Err("wrong-name");
@@ -274,10 +269,7 @@ fn c3_c4_an_interrupted_creation() {
             if before {
                 return Err("a-vault-before-publication");
             }
-            let (key, db_key) = keys_from_header(&dir).ok_or("header-doesnt-unlock")?;
-            if !scan_for_keys(run, &key, &db_key) {
-                return Err("key-readable-at-rest");
-            }
+            let (key, _) = keys_from_header(&dir).ok_or("header-doesnt-unlock")?;
             let vault = reopen(&dir, &key)?;
             if vault.vault_name().map_err(|_| "no-name")? != MARKED_NAME {
                 return Err("wrong-name");
@@ -286,6 +278,7 @@ fn c3_c4_an_interrupted_creation() {
         })
         .marker(MARKER)
         .secret(PASSWORD.as_bytes())
+        .secrets_from(run_keys)
         .may_be_empty()
         .expect_points(&[
             "create before marker",
@@ -315,6 +308,7 @@ fn c3_c4_an_interrupted_unlock() {
         .check(|run, _| check_marked_vault(run, &[1]))
         .marker(MARKER)
         .secret(PASSWORD.as_bytes())
+        .secrets_from(run_keys)
         .witness("vault/library.db")
         .expect_points(&[
             "unlock before open",
@@ -343,6 +337,7 @@ fn c3_c4_an_interrupted_save() {
         .check(|run, _| check_marked_vault(run, &[1, 2]))
         .marker(MARKER)
         .secret(PASSWORD.as_bytes())
+        .secrets_from(run_keys)
         .witness("vault/library.db")
         .expect_points(&["save before commit", "save committed"])
         .expect_ticks()

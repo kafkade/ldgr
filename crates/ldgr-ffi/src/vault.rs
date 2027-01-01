@@ -1,8 +1,9 @@
 //! The vault on this device, in kafkade-core's shared vault format (ADR-016, spec 003).
 //!
 //! Every key, key-header, recovery-code and key-check operation is `kafkade-crypt`'s, and every database create and
-//! open is `kafkade-store`'s (FR-001, FR-004). This module adds only what the format leaves to the app: the files in
-//! the vault directory, ldgr's passphrase policy, two-step creation, the lock files and the remembered revision.
+//! open is `kafkade-store`'s (FR-001, FR-004), and so is the library's lease (spec 007). This module adds only what the
+//! format leaves to the app: ldgr's files in the vault directory, ldgr's passphrase policy, two-step creation and the
+//! remembered revision.
 //!
 //! # Files (data-model "Library")
 //!
@@ -14,36 +15,41 @@
 //! | `library.db` (+ `-journal`, `-wal`, `-shm`) | The `SQLCipher` library, created and opened only by `kafkade-store` |
 //! | `library.db.kchk` | Its key check, written by `kafkade-store` |
 //! | `library.db.creating-<16 hex>`, `library.db.kchk.tmp-<16 hex>` | `kafkade-store`'s leftovers, never a library |
-//! | `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files (kafkade-store has no lease, S2) |
+//! | `library.db.lease` | `kafkade-store`'s lease file: empty, never removed, backed up or exported (spec 007) |
+//! | `.create.pending` | ldgr's proof of its own interrupted creation: database files without `library.khdr` are that attempt's |
 //! | `vault.ldgr`, `vault.db*`, `vault.db.plaintext.bak*`, … | Vault v1 from earlier builds: detected by name only, never opened or changed, removed only by reset |
 //!
 //! # Creating (research R3)
 //!
 //! [`LdgrVault::begin_vault_creation`] checks ldgr's policy, then `NewPassword::new`, then
 //! `kafkade_crypt::create_vault` at `HashingSettings::DEFAULT`, and keeps the new vault in memory: nothing is
-//! written. Confirming reads the typed code with `RecoveryCode::read_typed`, then, under `.create.lock`, asks
+//! written. Confirming reads the typed code with `RecoveryCode::read_typed`, then, under the library's exclusive lease,
+//! asks
 //! `kafkade_store::inspect` whether any of the library's files is there (refused if so), writes `.create.pending`,
 //! creates `library.db` with `kafkade_store::create` and the `ldgr` migration set (the library appears only once
 //! migrated), writes the name and the remembered revision, and writes `library.khdr` last (temporary file and
 //! link). A library without `library.khdr` was never finished; `.create.pending` proves which files the next
 //! creation may remove. Cleanup and reset remove files by exact name only: the library's files and leftovers as
-//! `kafkade_store::LibraryPaths` names them, and ldgr's own above (spec 004).
+//! `kafkade_store::folder` sorts them, and ldgr's own above (spec 004, spec 007); never the lease's file.
 //!
 //! # Unlocking (research R4, R5, R7)
 //!
+//! Unlocking holds the library's lease: exclusive while nothing else has the vault open (it may discard a header
+//! change that never counted, and repair a journal the person allowed), then shared for the session (spec 007).
 //! A password or a recovery code unlocks the header (`KeyHeader::unlock_with_password` / `unlock_with_code`); a
-//! vault key from the device-only biometric item is taken as it is. The database key is
+//! vault key from the device-only biometric item must pass `KeyHeader::verify`. The database key is
 //! `VaultKey::database_key`, and `kafkade_store::open` opens the library, refusing unsafe database code and never
 //! creating anything. Then the remembered revision: the higher of the database copy (`key_header_state`) and the
-//! Keychain copy Swift passes in, checked with `KeyHeader::check_not_older`. A password or code unlock raises the
-//! database copy to the header and returns it for the Keychain; a biometric unlock never raises it, because
-//! `kafkade-crypt` can't authenticate a header with a vault key alone (S1).
+//! Keychain copy Swift passes in, checked with `KeyHeader::check_not_older`. Every unlock has proven the header, so it
+//! raises the database copy to the header and returns it for the Keychain. The library is judged by the header the
+//! store read in the same open (`opened.header.standing`), before anything is written.
 //!
 //! # Changing the password or the code (research R6)
 //!
 //! A change builds the new header with `KeyHeader::with_new_password` / `with_new_code`, checks it builds on the
 //! header on disk (`check_builds_on`), writes it as `library.khdr.pending`, renames it over `library.khdr` (the
-//! moment it counts), raises `key_header_state` and returns the new remembered revision.
+//! moment it counts), raises `key_header_state` and returns the new remembered revision, all inside one write
+//! transaction on the library, which serializes changes across handles and processes.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,7 +59,8 @@ use kafkade_crypt::{
     NewVault, Password, RecoveryCode, Remembered, VaultKey,
 };
 use kafkade_store::{
-    CreateError, KeyCheckState, LibraryPaths, OpenError, Opened, Progress, Provider, Repair,
+    CreateError, ErrorCategory, KeyCheckState, Lease, LeaseError, OpenError, Opened, Progress,
+    Provider, Repair, SqliteFailure, Standing,
 };
 use ldgr_core::crypto::passphrase::{self, PassphraseError};
 use ldgr_core::storage::error::StorageError;
@@ -84,8 +91,6 @@ pub(crate) const HEADER: &str = "library.khdr";
 pub(crate) const PENDING_HEADER: &str = "library.khdr.pending";
 pub(crate) const DATABASE: &str = "library.db";
 pub(crate) const CREATE_MARKER: &str = ".create.pending";
-pub(crate) const CREATE_LOCK: &str = ".create.lock";
-pub(crate) const OPEN_LOCK: &str = ".open.lock";
 
 /// The start of the header's temporary file while it is published (`publish_new_file`), followed by 32 lowercase
 /// hexadecimal digits.
@@ -342,10 +347,26 @@ pub(crate) fn open_error(e: OpenError, by: UnlockedBy) -> LdgrError {
         ),
         // A file couldn't be read or written: often passing (disk full, file in use), so the app offers to try
         // again rather than routing to reset.
-        OpenError::File(_) | OpenError::CantWrite => {
-            LdgrError::IoError("the vault's files couldn't be read or written; try again".into())
-        }
+        OpenError::File(_) | OpenError::CantWrite => retry_io_error(),
+        OpenError::Database(failure) => failure_error(failure, LdgrError::StoreUnreadable),
         _ => LdgrError::StoreUnreadable,
+    }
+}
+
+/// A file couldn't be read or written: often passing (disk full, file in use), so the app offers to try again rather
+/// than routing to reset.
+pub(crate) fn retry_io_error() -> LdgrError {
+    LdgrError::IoError("the vault's files couldn't be read or written; try again".into())
+}
+
+/// A SQLite failure by its category (spec 007, data model "Error mapping"; D3: no new messages): damage routes to the
+/// damaged-store screen, passing file trouble to try again, anything else to `otherwise`. Busy isn't a category: the
+/// store reports it as its own error.
+pub(crate) fn failure_error(failure: SqliteFailure, otherwise: LdgrError) -> LdgrError {
+    match failure.category() {
+        ErrorCategory::Damaged => LdgrError::StoreDamaged,
+        ErrorCategory::ReadOnly | ErrorCategory::OutOfSpace | ErrorCategory::Io => retry_io_error(),
+        _ => otherwise,
     }
 }
 
@@ -426,14 +447,23 @@ pub(crate) fn raise_remembered(
     candidate: Remembered,
 ) -> Result<Remembered, LdgrError> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    let stored = read_remembered(&tx)?;
-    let highest = higher(stored, Some(candidate))?.unwrap_or(candidate);
-    if stored != Some(highest) {
-        write_remembered(&tx, highest)?;
-    }
+    let highest = raise_remembered_in(&tx, candidate)?;
     test_point("remembered before commit");
     tx.commit()?;
     test_point("remembered committed");
+    Ok(highest)
+}
+
+/// [`raise_remembered`] inside a write transaction the caller holds (spec 007, research R3).
+pub(crate) fn raise_remembered_in(
+    tx: &Connection,
+    candidate: Remembered,
+) -> Result<Remembered, LdgrError> {
+    let stored = read_remembered(tx)?;
+    let highest = higher(stored, Some(candidate))?.unwrap_or(candidate);
+    if stored != Some(highest) {
+        write_remembered(tx, highest)?;
+    }
     Ok(highest)
 }
 
@@ -459,63 +489,17 @@ fn read_vault_name(conn: &Connection) -> Result<String, LdgrError> {
     .ok_or(LdgrError::StoreUnreadable)
 }
 
-// ── Lock files (R-03; kafkade-store has none, S2) ──────────────────────────────
+// ── The library's lease (R-03; kafkade-store's, spec 007 research R2) ─────────
 
-/// A lease on the vault directory (`.open.lock`): shared while a library is open; exclusive (taken without waiting)
-/// for reset, which deletes files. Released on drop.
-pub(crate) struct OpenLease(std::fs::File);
+/// How long creating and opening wait for another process's lease: the library's busy timeout.
+const LEASE_WAIT: Duration = Duration::from_secs(5);
 
-impl OpenLease {
-    fn file(dir: &Path) -> Result<std::fs::File, LdgrError> {
-        Ok(std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(OPEN_LOCK))?)
-    }
-
-    pub(crate) fn shared(dir: &Path) -> Result<Self, LdgrError> {
-        let file = Self::file(dir)?;
-        file.lock_shared()?;
-        Ok(Self(file))
-    }
-
-    fn exclusive_now(dir: &Path) -> Result<Self, LdgrError> {
-        let file = Self::file(dir)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self(file)),
-            Err(std::fs::TryLockError::WouldBlock) => Err(LdgrError::Conflict(
-                "the vault is open elsewhere; lock it everywhere first".to_string(),
-            )),
-            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-        }
-    }
-}
-
-impl Drop for OpenLease {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
-/// Exclusive, cross-process lock on writing the library's files (creation, header changes, reset).
-pub(crate) struct CreationLock(std::fs::File);
-
-impl CreationLock {
-    pub(crate) fn acquire(dir: &Path) -> Result<Self, LdgrError> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(CREATE_LOCK))?;
-        file.lock()?;
-        Ok(Self(file))
-    }
-}
-
-impl Drop for CreationLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
+/// A lease another process holds longer than the wait is busy; a lease file that can't be opened is passing file
+/// trouble, worth trying again.
+pub(crate) fn lease_error(e: LeaseError) -> LdgrError {
+    match e {
+        LeaseError::Busy => LdgrError::StoreBusy,
+        _ => retry_io_error(),
     }
 }
 
@@ -569,23 +553,24 @@ impl LdgrVault {
         V1_FILES.iter().any(|n| self.path(n).exists())
     }
 
-    /// The library's five files, named by kafkade-store.
-    fn library_files(&self) -> Vec<PathBuf> {
-        LibraryPaths::new(&self.path(DATABASE)).map_or_else(Vec::new, |p| {
-            [
-                p.database(),
-                p.journal(),
-                p.log(),
-                p.log_index(),
-                p.key_check(),
-            ]
-            .map(Path::to_path_buf)
-            .to_vec()
-        })
+    /// The folder's names as kafkade-store sorts them (spec 007, research R5): its library files, its leftovers, the
+    /// lease's file and the rest, which are ldgr's. Empty when the folder can't be listed.
+    fn folder(&self) -> kafkade_store::FolderContents {
+        kafkade_store::folder(&self.path(DATABASE)).unwrap_or_default()
     }
 
+    /// The library's files that are there, as kafkade-store names them.
+    fn library_files(&self) -> Vec<PathBuf> {
+        self.folder()
+            .library_files
+            .into_iter()
+            .map(|name| self.vault_dir.join(name))
+            .collect()
+    }
+
+    /// Whether any of the library's files is there, without a key (S17).
     fn has_database_files(&self) -> bool {
-        self.library_files().iter().any(|p| p.exists())
+        kafkade_store::present(&self.path(DATABASE)).is_ok_and(|p| p.any_library_file())
     }
 
     /// Whether `library.khdr` is a newer key-header format than this build reads (K10), read without a key.
@@ -716,7 +701,7 @@ impl LdgrVault {
                     let matches = RecoveryCode::read_typed(typed)
                         .map_err(code_error)
                         .and_then(|code| {
-                            if *code.display() == *p.vault.code.display() {
+                            if code == p.vault.code {
                                 Ok(())
                             } else {
                                 Err(LdgrError::RecoveryCodeDoesntOpen)
@@ -748,18 +733,19 @@ impl LdgrVault {
         }
     }
 
-    /// The folder entries that are kafkade-store's or ldgr's leftovers, by exact name.
+    /// The folder entries that are kafkade-store's leftovers or ldgr's, by exact name (S19). Never the lease's file.
     fn named_leftovers(&self) -> Vec<PathBuf> {
-        let Some(paths) = LibraryPaths::new(&self.path(DATABASE)) else {
-            return Vec::new();
-        };
-        let Ok(entries) = std::fs::read_dir(&self.vault_dir) else {
-            return Vec::new();
-        };
-        entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name())
-            .filter(|name| paths.leftover(name).is_some() || is_ldgr_leftover(name))
+        let contents = self.folder();
+        contents
+            .leftovers
+            .into_iter()
+            .map(|(name, _)| name)
+            .chain(
+                contents
+                    .other
+                    .into_iter()
+                    .filter(|name| is_ldgr_leftover(name)),
+            )
             .map(|name| self.vault_dir.join(name))
             .collect()
     }
@@ -799,8 +785,9 @@ impl LdgrVault {
         generation: u64,
     ) -> Result<FfiUnlocked, LdgrError> {
         std::fs::create_dir_all(&self.vault_dir)?;
-        // Serialize creation across handles and processes; released on drop (also on error).
-        let _lock = CreationLock::acquire(&self.vault_dir)?;
+        // The library's exclusive lease serializes creation across handles and processes; released on drop (also on
+        // error).
+        let creating = Lease::exclusive(&self.path(DATABASE), LEASE_WAIT).map_err(lease_error)?;
         if self.path(HEADER).exists() {
             return Err(LdgrError::Conflict(
                 "vault already exists at this path".to_string(),
@@ -879,6 +866,8 @@ impl LdgrVault {
         .map_err(abort)?;
         sync_dir(&self.vault_dir);
         fail_after(Step::CreateHeader)?;
+        // A lease can't become shared in place: the session below takes its own.
+        drop(creating);
 
         // The vault exists: from here on, always succeed. Cleanup and the best-effort unlock are contained
         // (including panics); if they fail the vault stays locked and opens normally.
@@ -892,7 +881,7 @@ impl LdgrVault {
         let _ = catch_ldgr_panic(|| {
             let _ = std::fs::remove_file(&marker);
             self.hook("after_header");
-            let lease = OpenLease::shared(&self.vault_dir).ok()?;
+            let lease = Lease::shared(&self.path(DATABASE), LEASE_WAIT).ok()?;
             let (opened, db_key) = self
                 .open_store(&vault.header, &vault.vault_key, UnlockedBy::Password, false)
                 .ok()?;
@@ -914,11 +903,11 @@ impl LdgrVault {
 
     // ── Unlocking ───────────────────────────────────────────────────────────
 
-    /// Remove a changed header that never replaced `library.khdr` (it never counted).
+    /// Remove a changed header that never replaced `library.khdr` (it never counted). Only while holding the
+    /// exclusive lease: with another session open it may be that session's change in flight.
     fn discard_pending_header(&self) -> Result<(), LdgrError> {
         let pending = self.path(PENDING_HEADER);
         if pending.exists() {
-            let _lock = CreationLock::acquire(&self.vault_dir)?;
             match std::fs::remove_file(&pending) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -947,11 +936,16 @@ impl LdgrVault {
         };
         let mut opened = kafkade_store::open(&self.path(DATABASE), &db_key, &app, PROVIDER, repair)
             .map_err(|e| open_error(e, by))?;
+        // Judge the library as it stands after any rollback, in the same open and before anything is written (spec
+        // 007, S9, row L29): refusing now leaves the rollback as the only change.
+        match opened.header.standing(&schema::MIGRATIONS) {
+            Ok(Standing::Newer { .. }) => return Err(LdgrError::StoreTooNew),
+            Ok(Standing::PartWay { .. } | Standing::Complete { .. }) => {}
+            Ok(_) => return Err(LdgrError::StoreUnreadable),
+            Err(e) => return Err(StorageError::Migration(e).into()),
+        }
         test_point("opened");
         tick_on(&mut opened.library)?;
-        if matches!(schema::check_progress(&opened.library)?, Progress::Empty) {
-            return Err(LdgrError::StoreUnreadable);
-        }
         Ok((opened, db_key))
     }
 
@@ -1000,8 +994,26 @@ impl LdgrVault {
         if !self.path(HEADER).exists() {
             return Err(LdgrError::NotFound("there is no vault here".into()));
         }
-        let lease = OpenLease::shared(&self.vault_dir)?;
-        self.discard_pending_header()?;
+        // Exclusive while nothing else holds the vault: it may discard a header change that never counted and repair a
+        // journal the person allowed (research R2). With another session open, neither is this one's to do; a repair
+        // waits for it, as busy.
+        let db = self.path(DATABASE);
+        let wait = if allow_repair {
+            LEASE_WAIT
+        } else {
+            Duration::ZERO
+        };
+        let mut exclusive = match Lease::exclusive(&db, wait) {
+            Ok(lease) => Some(lease),
+            Err(LeaseError::Busy) if !allow_repair => None,
+            Err(e) => return Err(lease_error(e)),
+        };
+        let shared = if exclusive.is_some() {
+            self.discard_pending_header()?;
+            None
+        } else {
+            Some(Lease::shared(&db, LEASE_WAIT).map_err(lease_error)?)
+        };
         let header = self.read_header()?;
         let app = app();
         let (vault_key, by) = match credential {
@@ -1020,7 +1032,14 @@ impl LdgrVault {
             Credential::VaultKey(bytes) => {
                 let mut array = Zeroizing::new([0u8; 32]);
                 array.copy_from_slice(&bytes);
-                (VaultKey::from_bytes(&array), UnlockedBy::VaultKey)
+                let key = VaultKey::from_bytes(&array);
+                // The header must be this key's (spec 007, S1). A changed header and another vault's key fail
+                // alike: `InvalidPassword` makes the app forget the stored key and ask for the password, which checks
+                // everything, rather than route a stale key to reset (plan Revisions 2026-12-31, item 2).
+                header
+                    .verify(&key, &app)
+                    .map_err(|_| LdgrError::InvalidPassword)?;
+                (key, UnlockedBy::VaultKey)
             }
         };
         self.hook("after_kdf");
@@ -1038,25 +1057,22 @@ impl LdgrVault {
         if let Some(seen) = &effective {
             header.check_not_older(seen).map_err(crypt_error)?;
         }
-        // A stored vault key proves the database key, not the header's revision (S1): with nothing remembered there
-        // is nothing proven to pin, so ask for the password once. The key itself is fine, so it isn't
-        // `InvalidPassword` (which makes the app forget the key).
-        let seen = match (by, effective) {
-            (UnlockedBy::VaultKey, None) => {
-                return Err(LdgrError::Conflict(
-                    "unlock with your master password once to use device unlock again".into(),
-                ));
-            }
-            // Never raised past what a password or code unlock proved; a lower database copy is repaired.
-            (UnlockedBy::VaultKey, Some(seen)) => seen,
-            _ => current,
-        };
+        // Every credential has proven the header by now (a vault key with `KeyHeader::verify`, spec 007), so each
+        // unlock pins it: the remembered revision is raised to it.
+        let seen = current;
         // Raise, then check again against what is stored now: a concurrent unlock or change may have raised it since
         // the check above. All before the key check is repaired, a migration runs or the session is installed.
         self.hook("before_raise");
         let remembered = raise_remembered(&opened.library, seen)?;
         header.check_not_older(&remembered).map_err(crypt_error)?;
         let (conn, key_check_repaired, journal_repaired) = Self::finish_open(opened, &db_key)?;
+        // The session holds the shared lease; a lease can't become shared in place.
+        let lease = if let Some(lease) = shared {
+            lease
+        } else {
+            drop(exclusive.take());
+            Lease::shared(&db, LEASE_WAIT).map_err(lease_error)?
+        };
 
         self.hook("before_install");
         let must_set_password = by == UnlockedBy::RecoveryCode;
@@ -1108,12 +1124,15 @@ impl LdgrVault {
         new_header: &KeyHeader,
     ) -> Result<FfiRemembered, LdgrError> {
         use std::io::Write;
-        let _lock = CreationLock::acquire(&self.vault_dir)?;
+        // Header changes serialize through the library's write lock, across handles and processes (spec 007, research
+        // R3): the session already holds the shared lease, so an exclusive one can't serve. Held from reading the header
+        // on disk to raising the remembered revision.
+        let tx =
+            rusqlite::Transaction::new_unchecked(s.conn, rusqlite::TransactionBehavior::Immediate)?;
         let current = self.read_header()?;
         new_header.check_builds_on(&current).map_err(crypt_error)?;
-        // The header on disk must not be older than the database copy (K5) before anything is published; header
-        // changes are serialized by the creation lock, so the raise after the rename can't conflict.
-        if let Some(pin) = read_remembered(s.conn)? {
+        // The header on disk must not be older than the database copy (K5) before anything is published.
+        if let Some(pin) = read_remembered(&tx)? {
             current.check_not_older(&pin).map_err(crypt_error)?;
         }
         s.check()?;
@@ -1136,7 +1155,12 @@ impl LdgrVault {
         // The change counts from here: report success.
         fail_after(Step::ChangeRenamed)?;
         let remembered = header_remembered(new_header);
-        let remembered = raise_remembered(s.conn, remembered).unwrap_or(remembered);
+        let remembered = raise_remembered_in(&tx, remembered)
+            .and_then(|raised| {
+                tx.commit()?;
+                Ok(raised)
+            })
+            .unwrap_or(remembered);
         s.keys.header = remembered;
         Ok(remembered_to_ffi(remembered))
     }
@@ -1238,7 +1262,7 @@ impl LdgrVault {
                     let matches = RecoveryCode::read_typed(typed)
                         .map_err(code_error)
                         .and_then(|code| {
-                            if *code.display() == *p.code.display() {
+                            if code == p.code {
                                 Ok(())
                             } else {
                                 Err(LdgrError::RecoveryCodeDoesntOpen)
@@ -1288,8 +1312,15 @@ impl LdgrVault {
         if !self.vault_dir.exists() {
             return Ok(FfiStoreState::Empty);
         }
-        let _create = CreationLock::acquire(&self.vault_dir)?;
-        let _lease = OpenLease::exclusive_now(&self.vault_dir)?;
+        let _lease = match Lease::exclusive(&self.path(DATABASE), Duration::ZERO) {
+            Ok(lease) => lease,
+            Err(LeaseError::Busy) => {
+                return Err(LdgrError::Conflict(
+                    "the vault is open elsewhere; lock it everywhere first".to_string(),
+                ));
+            }
+            Err(e) => return Err(lease_error(e)),
+        };
         self.hook("reset_locked");
         let mut names: Vec<PathBuf> = V1_FILES.iter().map(|n| self.path(n)).collect();
         names.push(self.path(CREATE_MARKER));

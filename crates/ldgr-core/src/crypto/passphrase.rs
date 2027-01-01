@@ -41,21 +41,25 @@ impl std::fmt::Debug for PassphraseCheck {
     }
 }
 
-/// The shared format's verdict on a new password, if it refuses it.
-fn format_refusal(password: &str) -> Option<PassphraseError> {
-    match kafkade_crypt::NewPassword::new(password) {
-        Ok(_) => None,
-        Err(kafkade_crypt::CryptError::PasswordTooShort) => Some(PassphraseError::TooShort),
-        Err(_) => Some(PassphraseError::TooLong),
+/// Why the shared format refuses a new password.
+fn format_refusal(e: kafkade_crypt::CryptError) -> PassphraseError {
+    match e {
+        kafkade_crypt::CryptError::PasswordTooShort => PassphraseError::TooShort,
+        _ => PassphraseError::TooLong,
     }
 }
 
 /// Check `password` against the format and ldgr's policy; `vault_name` lowers
 /// the score of passwords built from it.
 pub fn check_passphrase(password: &str, vault_name: &str) -> PassphraseCheck {
-    // `kafkade-crypt` doesn't expose the normalized text, so the score and the
-    // displayed length use the same NFC form it hashes (reported, S8).
-    let normalized: String = password.nfc().collect();
+    // Score and count the NFC text `kafkade-crypt` hashes: lent by `NewPassword`
+    // when the format accepts the password (spec 007, S8); a refused one has none
+    // to lend, so its hint uses the same NFC form, computed here.
+    let new = kafkade_crypt::NewPassword::new(password);
+    let normalized: std::borrow::Cow<'_, str> = match &new {
+        Ok(p) => p.as_str().into(),
+        Err(_) => password.nfc().collect::<String>().into(),
+    };
     let length = normalized.chars().count();
     let words: Vec<String> = vault_name
         .split(|c: char| !c.is_alphanumeric())
@@ -74,7 +78,7 @@ pub fn check_passphrase(password: &str, vault_name: &str) -> PassphraseCheck {
         .feedback()
         .map(|f| f.suggestions().iter().map(ToString::to_string).collect())
         .unwrap_or_default();
-    let refusal = format_refusal(password);
+    let refusal = new.as_ref().err().copied().map(format_refusal);
     match refusal {
         Some(PassphraseError::TooShort) => {
             suggestions.insert(0, format!("Use at least {MIN_CHARS} characters."));

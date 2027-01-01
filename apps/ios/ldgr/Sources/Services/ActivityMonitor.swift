@@ -62,7 +62,7 @@ final class ActivityMonitor {
 
     #if os(iOS)
     private func attachToWindows() {
-        // The privacy cover's window is excluded: it never receives input.
+        // kafkade-core's cover window shows only while the scene is inactive, when there is no input to see.
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows
             where !(window.gestureRecognizers ?? []).contains(where: { $0 is TouchObserver }) {
@@ -74,32 +74,6 @@ final class ActivityMonitor {
 }
 
 #if os(iOS)
-#if os(iOS)
-/// A window above everything, sheets included, that hides the app's content
-/// in the app switcher (R-02).
-@MainActor
-final class PrivacyCover {
-    private var windows: [UIWindow] = []
-
-    func show() {
-        guard windows.isEmpty else { return }
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            let window = UIWindow(windowScene: scene)
-            window.windowLevel = .alert + 1
-            window.rootViewController = UIHostingController(rootView: PrivacyOverlayView())
-            window.isUserInteractionEnabled = false
-            window.isHidden = false
-            windows.append(window)
-        }
-    }
-
-    func hide() {
-        windows.forEach { $0.isHidden = true }
-        windows = []
-    }
-}
-#endif
-
 /// Sees every touch in its window and immediately fails, so it never delays,
 /// cancels or competes with any other gesture.
 private final class TouchObserver: UIGestureRecognizer {

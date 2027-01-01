@@ -32,10 +32,10 @@ keywords = ["personal-finance", "accounting", "encryption", "hledger", "bookkeep
 # Shared kafkade vault format (ADR-016, spec 003): keys and key header, and safe
 # opening of the SQLCipher library with its migration runner. Taken from the
 # release tag, never a path (kafkade-core conventions).
-kafkade-crypt = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.3.0", version = "0.3.0" }
-kafkade-store = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.3.0", version = "0.3.0" }
+kafkade-crypt = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.0", version = "0.4.0" }
+kafkade-store = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.0", version = "0.4.0" }
 # Test-only: the shared checks (spec 008 in kafkade-core), never in a shipped build.
-kafkade-testkit = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.3.0", version = "0.3.0" }
+kafkade-testkit = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.0", version = "0.4.0" }
 
 # Crypto (RustCrypto)
 aes-gcm = "0.11"

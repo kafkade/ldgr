@@ -515,7 +515,8 @@ kafkade-core's default settings: 128 MiB, 3 passes, 1 lane, within the format's 
 | --- | --- |
 | `library.khdr` | Key header (`KHDR`), complete form |
 | `library.db`, `library.db.kchk` | SQLCipher database and its key check (`KCHK`) |
-| `.create.lock`, `.create.pending`, `.open.lock` | ldgr's coordination files |
+| `library.db.lease` | kafkade-store's lease: shared while a session has the vault open, exclusive to create, repair or reset (never removed) |
+| `.create.pending`, `library.khdr.pending` | ldgr's transient creation and header-change files |
 
 ### 4.4 Recovery & Key Management
 
