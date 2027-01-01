@@ -168,7 +168,8 @@ No violations.
    header and for a stored key that isn't this vault's. `StoreDamaged` would send a stale key to the reset screen;
    `InvalidPassword` makes the app forget the key and ask for the password, whose unlock then refuses a changed header
    as today. This matches FR-005 ("refuse … like a password unlock"); spec User Story 3 scenario 1 ("refused as
-   damaged") should read "refused, and the app asks for the password", proposed for the maintainer to accept.
+   damaged") should read "refused, and the app asks for the password"; the maintainer accepted it on 2027-01-01 and the spec
+   now says so.
    `refusal_l9_wrong_key_or_damage` now reaches the store's wrong-key-or-damage case with this vault's header over
    another vault's database, since another vault's key is now caught at the header.
 3. **The rollback judgement replaces ldgr's own read; it adds no new refusal.** `open_store` already refused a newer or
