@@ -191,30 +191,31 @@ final class ReportsUITests: LdgrUITestCase {
     /// Clipped-text and inaccessible-text findings are attached for that pass
     /// instead of failing: on this screen they vary between identical runs,
     /// and those seen so far were a fully drawn account name and unlabelled
-    /// chart axis text (the chart's points carry labels). On the Mac every
-    /// finding is attached instead: all seen so far are on system-drawn parts
-    /// (split view and sidebar containers, sidebar vibrancy, pop-up menus,
-    /// the date stepper, chart axis bins), not the report's own views.
+    /// chart axis text (the chart's points carry labels).
+    ///
+    /// iPhone only. On the Mac every finding was advisory (all seen were on
+    /// system-drawn parts), so the audit checked nothing there, and it took
+    /// testmanagerd from about 1 GB to 4 GB for minutes: on a 7 GB hosted
+    /// runner the next tests hit memory pressure that killed Automation Mode.
+    #if os(iOS)
     @MainActor
     func testReportsPassAccessibilityAudit() throws {
         try start("reports")
         var issues: [String] = []
         var ignored: [String] = []
-        func runAudit(_ report: String) throws {
-            #if os(iOS)
+        func audit(_ report: String) throws {
+            let before = issues.count
             // The floating tab bar and the scroll edge effect that fades
             // content above it (about 40 pt on an iPhone 17 Pro Max): one bar
             // height above the bar covers both.
             let bar = app.tabBars.firstMatch.frame
             let overlay = CGRect(x: bar.minX, y: bar.minY - bar.height,
                                  width: bar.width, height: bar.height * 2)
-            #endif
             try app.performAccessibilityAudit { issue in
                 let element = issue.element.map {
                     "\($0.identifier) \"\(self.shown($0))\" at \($0.frame)"
                 } ?? "no element"
                 let text = "\(report): \(issue.compactDescription) on \(element)"
-                #if os(iOS)
                 // Rows under the tab bar or its edge effect are measured
                 // against the blur, not the report's background. The bar's
                 // own buttons still count.
@@ -224,9 +225,6 @@ final class ReportsUITests: LdgrUITestCase {
                     return true
                 }
                 let review = issue.auditType == .textClipped || issue.auditType == .elementDetection
-                #else
-                let review = true
-                #endif
                 if review {
                     ignored.append(text + " (for the VoiceOver pass)")
                 } else {
@@ -236,19 +234,6 @@ final class ReportsUITests: LdgrUITestCase {
                 }
                 return true
             }
-        }
-        func audit(_ report: String) throws {
-            let before = issues.count
-            #if os(macOS)
-            // Advisory on the Mac, where the audit sometimes times out.
-            do {
-                try runAudit(report)
-            } catch {
-                ignored.append("\(report): the audit didn't complete (\(error.localizedDescription))")
-            }
-            #else
-            try runAudit(report)
-            #endif
             if issues.count > before {
                 let shot = XCTAttachment(screenshot: app.screenshot())
                 shot.name = "Audit: \(report)"
@@ -272,4 +257,5 @@ final class ReportsUITests: LdgrUITestCase {
         }
         XCTAssertTrue(issues.isEmpty, issues.joined(separator: "\n"))
     }
+    #endif
 }

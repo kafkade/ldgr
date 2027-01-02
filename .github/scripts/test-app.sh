@@ -20,7 +20,7 @@ expected=(
   "AppTests testHostUsesTemporaryVaultDirectory]' passed"
 )
 # The accessibility audits run on their own (run-audits.py): their verdicts vary, so they mustn't
-# decide whether this passes. Every finding on the Mac is advisory, so there CI doesn't run them.
+# decide whether this passes. They exist on iOS only; skipping them on macOS is harmless.
 select=(
   -skip-testing:ldgrUITests/ExportUITests/testExportPassesAccessibilityAudit
   -skip-testing:ldgrUITests/ReportsUITests/testReportsPassAccessibilityAudit

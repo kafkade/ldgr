@@ -25,9 +25,9 @@ transaction. Every run says which UI tests it chose, in a notice on *Detect chan
 (`performAccessibilityAudit`). It's worth having, but its verdicts vary from run to run with no
 code change, so it never decides whether a pull request can merge: no pull request runs it, not
 even one that edits it, unless it's labelled `full-ui`, and then a finding shows as a red
-*Accessibility audits* check that doesn't block. They run on the iPhone
-only: on the Mac every finding is advisory, and the audit took so much memory that later tests
-failed. To see the Mac's findings, run the first one in Xcode.
+*Accessibility audits* check that doesn't block. They exist on the iPhone
+only: on the Mac every finding was advisory, and the audit took so much memory that later tests
+failed.
 
 [`run-audits.py`](../.github/scripts/run-audits.py) runs them after the other tests, runs those
 that fail once more, and counts only the findings both attempts report. The others show as
