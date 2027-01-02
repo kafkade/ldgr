@@ -230,8 +230,8 @@ fn c2_no_secret_in_error_text() {
 const BEFORE_PUBLICATION: [&str; 5] = [
     "create before marker#1",
     "create marker written#1",
+    "create first rows written#1",
     "create database made#1",
-    "create schema written#1",
     "create header temporary file written#1",
 ];
 
@@ -283,8 +283,8 @@ fn c3_c4_an_interrupted_creation() {
         .expect_points(&[
             "create before marker",
             "create marker written",
+            "create first rows written",
             "create database made",
-            "create schema written",
             "create header temporary file written",
             "create header published",
             "opened",

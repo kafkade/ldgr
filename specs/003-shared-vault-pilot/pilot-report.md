@@ -110,3 +110,20 @@ Moved on 2027-01-01 by spec [009](../009-kafkade-core-v0-4-1/spec.md): every `ka
   internal error.
 - Found while adopting: removal consumes the lease, so a creation that clears an interrupted attempt takes the lease
   again before writing. Nothing to report upstream.
+
+## kafkade-core v0.4.2
+
+Moved on 2027-01-02 by spec [010](../010-sync-conflict-rules/spec.md) (User Story 6): every `kafkade-*` crate and
+KafkadeKit at `v0.4.2` (`1c5ab07`). The vault's files and formats are unchanged; a vault made on `v0.4.1` opens as
+before.
+
+- **kafkade-core's SC-005 (its spec 014) for ldgr:** creating a vault uses `kafkade_store::create_with`, and its step
+  writes the `vault_metadata` row and the remembered revision, so a library at the path always has them. ldgr no
+  longer writes them after the library appears, and its interruption point between the two (`create schema written`)
+  is gone; a new point inside the step (`create first rows written`) leaves none of the library's files.
+- `.create.pending` stays, for ldgr's own gap only: a library whose creation stopped before `library.khdr` was
+  written. kafkade-core leaves files beside the library to the app (spec 010, D7 = A).
+- `CreateWithError::FirstRows` returns ldgr's own error; `CreateError::FirstRowsRefused`, which ldgr's step can't
+  cause, is an internal error.
+- Found while adopting: `rusqlite`'s progress handler needs `&mut Connection`, so the interruption checks can't tick
+  inside the step; they still tick when the new vault is first opened. Nothing to report upstream.

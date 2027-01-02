@@ -853,8 +853,8 @@ fn refusal_k10_newer_header() {
 fn interrupted_creation_after_every_step() {
     for step in [
         Step::CreateMarker,
+        Step::CreateFirstRows,
         Step::CreateDatabase,
-        Step::CreateSchema,
         Step::CreateHeaderTemp,
         Step::CreateHeader,
     ] {
@@ -901,6 +901,71 @@ fn interrupted_creation_after_every_step() {
         vault.close();
         by_code(&vault, &code).unwrap();
     }
+}
+
+/// kafkade-core v0.4.2 (spec 010, FR-024): once the library is at its path, it has the vault's name and the
+/// remembered revision. A stop right after it appears, before the key header, finds both.
+#[test]
+fn new_library_always_has_first_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    let db_key = {
+        let slot = vault.pending_slot();
+        let new = &slot.as_ref().unwrap().vault;
+        new.vault_key.database_key(&app(), &new.library_id)
+    };
+    let result = crash_after(Step::CreateDatabase, || {
+        vault.confirm_vault_creation(pending.attempt, pending.recovery_code.clone(), g)
+    });
+    assert!(result.is_err());
+    assert!(!dir.path().join(HEADER).exists());
+    let opened = kafkade_store::open(
+        &dir.path().join("library.db"),
+        &db_key,
+        &app(),
+        PROVIDER,
+        Repair::Refuse,
+    )
+    .unwrap();
+    let name: String = opened
+        .library
+        .query_row("SELECT name FROM vault_metadata WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(name, NAME);
+    let remembered = read_remembered(&opened.library).unwrap().unwrap();
+    assert_eq!(remembered.revision, 1);
+}
+
+/// kafkade-core v0.4.2 (spec 010, FR-025): a failure while the first rows are written leaves none of the library's
+/// files, and the next creation succeeds.
+#[test]
+fn first_rows_failure_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = handle(dir.path());
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    let result = crash_after(Step::CreateFirstRows, || {
+        vault.confirm_vault_creation(pending.attempt, pending.recovery_code.clone(), g)
+    });
+    assert!(matches!(result, Err(LdgrError::Internal)), "{result:?}");
+    assert!(
+        names(dir.path())
+            .iter()
+            .all(|n| !n.starts_with("library.db")),
+        "{:?}",
+        names(dir.path())
+    );
+    let (code, _) = create(&vault, NAME);
+    vault.close();
+    by_code(&vault, &code).unwrap();
 }
 
 #[test]

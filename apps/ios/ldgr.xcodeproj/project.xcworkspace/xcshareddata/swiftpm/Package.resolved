@@ -5,8 +5,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kafkade/kafkade-core",
       "state" : {
-        "revision" : "352eab8878d25a31155d3ee3b98af9db32997e87",
-        "version" : "0.4.1"
+        "revision" : "1c5ab07a1cb460c105e369c8525591a2b3346d47",
+        "version" : "0.4.2"
       }
     }
   ],
