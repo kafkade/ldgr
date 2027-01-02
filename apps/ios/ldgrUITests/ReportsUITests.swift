@@ -12,13 +12,14 @@ final class ReportsUITests: LdgrUITestCase {
         app.launchEnvironment["LDGR_TODAY"] = "2026-12-15"
         app.launch()
         try unlock(password: Self.fixturePassword)
+        // The Dashboard is the first screen since spec 008.
+        try openSection("Reports")
     }
 
-    /// Reports is the first screen after unlock, and its balance sheet shows
-    /// the demo ledger: assets 55182.63, Visa 1284.33, net worth 53898.30
-    /// (SC-006: no navigation needed).
+    /// The balance sheet is the report Reports opens on, and it shows the
+    /// demo ledger: assets 55182.63, Visa 1284.33, net worth 53898.30.
     @MainActor
-    func testBalanceSheetIsTheFirstScreen() throws {
+    func testBalanceSheetOfTheDemoLedger() throws {
         try start()
         try waitFor(element("reports.board"))
         try waitFor(element("reports.figure.Assets"), toShow: "55,182.63")

@@ -3,7 +3,7 @@
 // omit it: `print`, `String(reflecting:)` and `dump` show the type only
 // (release-alpha N-03, N-12). The vault records that carry a recovery code
 // (`FfiPendingVault`, `FfiPendingCode`) show only their attempt (spec 003,
-// FR-023). Keep this list in step with the report, export and vault
+// FR-023). Keep this list in step with the report, dashboard, export and vault
 // dictionaries in `crates/ldgr-ffi/src/ldgr.udl`.
 
 extension FfiPendingVault: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -68,6 +68,30 @@ extension FfiNetWorthPoint: CustomStringConvertible, CustomDebugStringConvertibl
 
 extension FfiNetWorthSeries: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { "FfiNetWorthSeries(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiDashboardDay: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiDashboardDay(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiDashboardMonth: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiDashboardMonth(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiDashboardTile: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiDashboardTile(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension FfiDashboard: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "FfiDashboard(…)" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

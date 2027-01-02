@@ -1,6 +1,7 @@
 import XCTest
 
-/// N-09 (SC-005): each report under 1 s on the N-09 ledger (`LDGR_FIXTURE=n09`:
+/// N-09 (SC-005; spec 008 FR-015): each report, and the Dashboard, under 1 s
+/// on the N-09 ledger (`LDGR_FIXTURE=n09`:
 /// 50,000 transactions, 150,000 postings, ten years of monthly prices), with
 /// "today" pinned to 2025-12-31. Opt-in: run with `TEST_RUNNER_LDGR_PERF=1`
 /// (see apps/ios/README.md). The first launch imports the ledger.
@@ -13,11 +14,13 @@ import XCTest
 /// - `observed`: from the UI test's action until it sees that report, an
 ///   upper bound dominated by XCUITest's own waits. Reported only.
 ///
-/// Only the native balance sheet is sampled cold: "cold" is the first report
-/// after unlock on a fresh vault, "process-cold" the same after relaunching
-/// the app (the operating system may still cache the file). The other
-/// samples are a preset or currency change ("first", "target change") or a
-/// switch between reports already loaded ("warm").
+/// Only the Dashboard, the first screen, is sampled cold: "cold" is the first
+/// screen after unlock on a fresh vault, "process-cold" the same after
+/// relaunching the app (the operating system may still cache the file). The
+/// Dashboard's time comes from its own Debug-only `dashboard.debug.shown`
+/// ("load|ms"). The balance sheet is sampled "first" when Reports opens; the
+/// other samples are a preset or currency change ("first", "target change")
+/// or a switch between reports already loaded ("warm").
 final class ReportsPerformanceUITests: LdgrUITestCase {
     private struct Shown {
         let load: Int
@@ -53,11 +56,15 @@ final class ReportsPerformanceUITests: LdgrUITestCase {
             try type(Self.fixturePassword, into: "unlock.password")
             let submit = element("unlock.submit")
             try waitFor(submit, toBe: "enabled") { $0.isEnabled }
-            try measure("balance sheet", "native", launch == 1 ? "cold" : "process-cold",
-                        expect: ("balanceSheet", "-", "2025-12-31", "2025-12-31", 0), timeout: 120) {
+            try measureDashboard(launch == 1 ? "cold" : "process-cold") {
                 open(submit)
             }
             if launch == 2 { break }
+
+            try measure("balance sheet", "native", "first",
+                        expect: ("balanceSheet", "-", "2025-12-31", "2025-12-31", 0), timeout: 120) {
+                try openSection("Reports")
+            }
 
             // One-year income statement and ten years of monthly net worth.
             try chooseReport(iPhone: "Income", mac: "Income Statement")
@@ -122,6 +129,31 @@ final class ReportsPerformanceUITests: LdgrUITestCase {
         )
         let observed = Date().timeIntervalSince(start) * 1000
         samples.append(Sample(report: report, basis: basis, mode: mode, app: shown.ms, observed: observed))
+    }
+
+    /// Run `action` and wait for the Dashboard's first figures; record both
+    /// timings.
+    @MainActor
+    private func measureDashboard(
+        _ mode: String, file: StaticString = #filePath, line: UInt = #line, _ action: () throws -> Void
+    ) throws {
+        let start = Date()
+        try action()
+        let marker = element("dashboard.debug.shown")
+        var ms: Double?
+        let deadline = Date().addingTimeInterval(120)
+        while ms == nil, Date() < deadline {
+            if marker.exists {
+                let f = shown(marker).split(separator: "|").map(String.init)
+                if f.count == 2 { ms = Double(f[1]) }
+            }
+            if ms == nil { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        guard let ms else {
+            throw failure("The Dashboard wasn't drawn within 120 s\(screenState())", file: file, line: line)
+        }
+        let observed = Date().timeIntervalSince(start) * 1000
+        samples.append(Sample(report: "dashboard", basis: "native", mode: mode, app: ms, observed: observed))
     }
 
     /// Wait for a report drawn after the last one seen that is exactly the

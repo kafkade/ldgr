@@ -13,6 +13,7 @@ final class NumberFormatUITests: LdgrUITestCase {
         app.launchArguments += ["-AppleLocale", region, "-AppleLanguages", "(en)"]
         app.launch()
         try unlock(password: Self.fixturePassword)
+        try openSection("Reports")
     }
 
     @MainActor

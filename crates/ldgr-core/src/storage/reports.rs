@@ -444,10 +444,10 @@ pub fn first_transaction_date(conn: &Connection) -> Result<Option<String>, Stora
 
 /// Exact per-commodity sums plus what's known to be missing (ledger signs).
 #[derive(Default, Clone)]
-struct Acc {
-    totals: Totals,
-    incomplete: BTreeSet<String>,
-    unknown: bool,
+pub(super) struct Acc {
+    pub(super) totals: Totals,
+    pub(super) incomplete: BTreeSet<String>,
+    pub(super) unknown: bool,
 }
 
 impl Acc {
@@ -458,7 +458,7 @@ impl Acc {
     }
 }
 
-fn fold(
+pub(super) fn fold(
     own: &mut HashMap<String, Acc>,
     postings: &[StoredPosting],
     resolved: Vec<Option<ResolvedAmount>>,
@@ -525,7 +525,7 @@ fn reduce_sheet(
 }
 
 /// Assets plus liabilities in ledger signs, reduced as in [`reduce_sheet`].
-fn net_worth_acc(accounts: &[Account], own: &HashMap<String, Acc>) -> Acc {
+pub(super) fn net_worth_acc(accounts: &[Account], own: &HashMap<String, Acc>) -> Acc {
     let mut net = section_acc(SectionKind::Assets, accounts, own);
     net.merge(&section_acc(SectionKind::Liabilities, accounts, own));
     net
@@ -613,6 +613,64 @@ fn section_acc(kind: SectionKind, accounts: &[Account], own: &HashMap<String, Ac
     total
 }
 
+/// One active or archived account's own balance in a section, in ledger
+/// signs (spec 008's tiles).
+pub(super) struct OwnBalance {
+    pub(super) account_id: String,
+    pub(super) name: String,
+    pub(super) archived: bool,
+    pub(super) value: ReportValue,
+}
+
+/// Every account of a section that isn't soft-deleted, in the section's
+/// listing order (by name, segment by segment, as [`section`] lists them),
+/// with its own balance in ledger signs.
+pub(super) fn own_balances(
+    kind: SectionKind,
+    accounts: &[Account],
+    own: &HashMap<String, Acc>,
+) -> Vec<OwnBalance> {
+    let nodes = hierarchy(kind, accounts, own);
+    let mut ordered: Vec<&Vec<Segment>> = nodes.keys().collect();
+    ordered.sort_by_cached_key(|k| listing_key(k));
+    ordered
+        .into_iter()
+        .filter_map(|key| {
+            // A historical account's node carries its id in the segment.
+            if key.last().is_some_and(|(_, id)| id.is_some()) {
+                return None;
+            }
+            let node = &nodes[key];
+            let (id, archived) = node.account.as_ref()?;
+            Some(OwnBalance {
+                account_id: id.clone(),
+                name: key
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+                archived: *archived,
+                value: value(&node.own, false, None),
+            })
+        })
+        .collect()
+}
+
+/// The order accounts are listed in: by name, segment by segment, ignoring
+/// case first.
+fn listing_key(key: &[Segment]) -> Vec<(String, String, Option<String>)> {
+    key.iter()
+        .map(|(s, id)| (s.to_lowercase(), s.clone(), id.clone()))
+        .collect()
+}
+
+/// [`listing_key`] for an account name.
+pub(super) fn name_order(name: &str) -> Vec<(String, String, Option<String>)> {
+    name.split(':')
+        .map(|s| (s.to_lowercase(), s.to_string(), None))
+        .collect()
+}
+
 fn section(
     kind: SectionKind,
     accounts: &[Account],
@@ -627,11 +685,7 @@ fn section(
         }
     }
     let mut ordered: Vec<&Vec<Segment>> = nodes.keys().collect();
-    ordered.sort_by_cached_key(|k| {
-        k.iter()
-            .map(|(s, id)| (s.to_lowercase(), s.clone(), id.clone()))
-            .collect::<Vec<_>>()
-    });
+    ordered.sort_by_cached_key(|k| listing_key(k));
 
     // Listed: a non-zero or flagged total, or a listed descendant. Walk in
     // reverse depth-first order; `below[d]` records whether something listed
@@ -684,7 +738,7 @@ fn section(
 }
 
 /// Display an accumulation, converting when a valuer is given.
-fn value(acc: &Acc, negate: bool, valuer: Option<&mut Valuer<'_>>) -> ReportValue {
+pub(super) fn value(acc: &Acc, negate: bool, valuer: Option<&mut Valuer<'_>>) -> ReportValue {
     let amounts: Vec<(String, Decimal)> = acc
         .totals
         .nonzero()
@@ -822,7 +876,7 @@ fn valuer_at<'a>(book: Option<&'a PriceBook>, date: &str) -> Option<Valuer<'a>> 
     })
 }
 
-struct Valuer<'a> {
+pub(super) struct Valuer<'a> {
     book: &'a PriceBook,
     date: String,
     used: BTreeMap<String, Valuation>,
@@ -853,7 +907,7 @@ impl Valuer<'_> {
 
 /// Every account, soft-deleted ones included: postings of live transactions
 /// may still reference them (see [`hierarchy`]).
-fn all_accounts(conn: &Connection) -> Result<Vec<Account>, StorageError> {
+pub(super) fn all_accounts(conn: &Connection) -> Result<Vec<Account>, StorageError> {
     accounts::list_accounts(
         conn,
         &ListOptions {

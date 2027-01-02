@@ -298,6 +298,42 @@ dictionary FfiNetWorthSeries {
     sequence<FfiNetWorthPoint> points;
 };
 
+// The Dashboard (spec 008; specs/008-departure-board-dashboard/contracts/ffi-dashboard.md).
+dictionary FfiDashboardDay {
+    string date;
+    string? balance;
+};
+
+dictionary FfiDashboardMonth {
+    string account_id;
+    string account_name;
+    string commodity;
+    sequence<string> other_commodities;
+    string? opening;
+    sequence<FfiDashboardDay> days;
+    FfiDashboardDay? lowest;
+    boolean incomplete;
+};
+
+dictionary FfiDashboardTile {
+    string account_id;
+    string name;
+    string account_type;
+    FfiReportValue balance;
+};
+
+dictionary FfiDashboard {
+    string today;
+    string month_begin;
+    string month_end;
+    FfiReportValue net_worth;
+    FfiReportValue change;
+    FfiDashboardMonth? month;
+    sequence<FfiDashboardTile> tiles;
+    sequence<FfiTransaction> recent;
+    boolean has_accounts;
+};
+
 // Plaintext export (R-13; specs/002-export/contracts/ffi-export.md).
 dictionary FfiExportAccount {
     string account_id;
@@ -723,6 +759,11 @@ interface LdgrVault {
 
     [Throws=LdgrError]
     string? first_transaction_date();
+
+    /// The Dashboard's figures at `today` (civil `YYYY-MM-DD`) from one
+    /// snapshot (spec 008).
+    [Throws=LdgrError]
+    FfiDashboard dashboard(string today);
 
     /// Build a plaintext export from one snapshot of the ledger (R-13). Never
     /// writes a file.

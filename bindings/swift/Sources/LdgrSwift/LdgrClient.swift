@@ -529,6 +529,85 @@ public struct NetWorthSeries: Sendable, Equatable {
     public let points: [NetWorthPoint]
 }
 
+// MARK: - Dashboard (spec 008; specs/008-departure-board-dashboard/contracts/ffi-dashboard.md)
+
+/// ``LdgrClient/dashboard(today:session:)``: where the owner stands at a
+/// civil date, from one snapshot. Amounts are exact decimal strings.
+public struct Dashboard: Sendable {
+    public let today: String
+    /// The first and last days of `today`'s month.
+    public let monthBegin: String
+    public let monthEnd: String
+    /// Net worth at `today`, with no conversion.
+    public let netWorth: ReportValue
+    /// Net worth at `today` minus at the end of the previous month, per
+    /// commodity; zero changes are kept.
+    public let change: ReportValue
+    /// The followed account's month; `nil` when no asset account is named
+    /// `…:Checking`.
+    public let month: DashboardMonth?
+    public let tiles: [DashboardTile]
+    /// At most five, newest first, whatever their date.
+    public let recent: [Transaction]
+    /// Whether any account exists, archived ones included.
+    public let hasAccounts: Bool
+}
+
+/// The followed account's balance through the month.
+public struct DashboardMonth: Sendable, Equatable {
+    public let accountId: String
+    public let accountName: String
+    /// The commodity drawn; empty when the account has never held one.
+    public let commodity: String
+    /// Other commodities the account holds, not drawn.
+    public let otherCommodities: [String]
+    /// The balance at the end of the previous month; `nil` when unknown.
+    public let opening: String?
+    /// One per day from the first of the month to `today`.
+    public let days: [DashboardDay]
+    /// The lowest of `days`, the earliest on a tie.
+    public let lowest: DashboardDay?
+    /// Some balance is unknown because an amount can't be read.
+    public let isIncomplete: Bool
+}
+
+/// An end-of-day balance; `nil` when an amount up to that day can't be read.
+public struct DashboardDay: Sendable, Equatable, Identifiable {
+    public var id: String { date }
+    public let date: String
+    public let balance: String?
+}
+
+/// One account's balance at `today`, in ledger signs (liabilities negative).
+public struct DashboardTile: Sendable, Equatable, Identifiable {
+    public var id: String { accountId }
+    public let accountId: String
+    public let name: String
+    public let type: AccountKind
+    public let balance: ReportValue
+}
+
+extension Dashboard: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "Dashboard(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension DashboardMonth: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "DashboardMonth(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension DashboardDay: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "DashboardDay(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+extension DashboardTile: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "DashboardTile(…)" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 // Ledger data never appears in descriptions, debug output or mirrors (N-12).
 extension ReportValue: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { "ReportValue(…)" }
@@ -1734,6 +1813,46 @@ public actor LdgrClient {
         session: UInt64? = nil
     ) async throws(LdgrClientError) -> String? {
         try await submit(session: session) { try $0.firstTransactionDate() }
+    }
+
+    /// The Dashboard's figures at `today` (civil `YYYY-MM-DD`) from one
+    /// snapshot (spec 008).
+    public nonisolated func dashboard(
+        today: String, session: UInt64? = nil
+    ) async throws(LdgrClientError) -> Dashboard {
+        try await submit(session: session) { vault in
+            let r = try vault.dashboard(today: today)
+            let day = { (d: FfiDashboardDay) in DashboardDay(date: d.date, balance: d.balance) }
+            return Dashboard(
+                today: r.today,
+                monthBegin: r.monthBegin,
+                monthEnd: r.monthEnd,
+                netWorth: Self.value(r.netWorth),
+                change: Self.value(r.change),
+                month: r.month.map { m in
+                    DashboardMonth(
+                        accountId: m.accountId,
+                        accountName: m.accountName,
+                        commodity: m.commodity,
+                        otherCommodities: m.otherCommodities,
+                        opening: m.opening,
+                        days: m.days.map(day),
+                        lowest: m.lowest.map(day),
+                        isIncomplete: m.incomplete
+                    )
+                },
+                tiles: r.tiles.map {
+                    DashboardTile(
+                        accountId: $0.accountId,
+                        name: $0.name,
+                        type: AccountKind(rawValue: $0.accountType) ?? .asset,
+                        balance: Self.value($0.balance)
+                    )
+                },
+                recent: r.recent.map(Self.transaction),
+                hasAccounts: r.hasAccounts
+            )
+        }
     }
 
     private static func value(_ v: FfiReportValue) -> ReportValue {

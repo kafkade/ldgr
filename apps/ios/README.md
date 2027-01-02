@@ -175,10 +175,11 @@ On the Mac, screenshots (these and the failure ones) capture the app's window on
 
 #### Report performance (N-09)
 
-`ReportsPerformanceUITests` times each report on the N-09 ledger: the balance sheet, a
-one-year income statement and ten years of monthly net worth, native and valued in USD.
-The native balance sheet is sampled cold after unlock (and after a relaunch); the others
-after a preset or currency change and while switching between reports. Each sample is
+`ReportsPerformanceUITests` times the Dashboard and each report on the N-09 ledger: the
+balance sheet, a one-year income statement and ten years of monthly net worth, native and
+valued in USD. The Dashboard, the first screen, is sampled cold after unlock (and after a
+relaunch); the balance sheet when Reports first opens, and the others after a preset or
+currency change and while switching between reports. Each sample is
 timed in the app, from the first request not yet answered to the main-queue turn after
 the update that shows the report (diagnostic; not a frame-presented signal; the test
 fails at 1 s or more), and from the UI test's action until it sees the report (an upper

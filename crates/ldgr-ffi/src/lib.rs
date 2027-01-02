@@ -24,6 +24,7 @@ use ldgr_core::crypto;
 use ldgr_core::storage::account_tree;
 use ldgr_core::storage::accounts::{self, AccountType, ListOptions, NewAccount};
 use ldgr_core::storage::commodities;
+use ldgr_core::storage::dashboard as dashboard_store;
 use ldgr_core::storage::error::StorageError;
 use ldgr_core::storage::ledger_export;
 use ldgr_core::storage::opening_balances;
@@ -504,6 +505,43 @@ pub struct FfiNetWorthSeries {
     pub interval: String,
     pub target: Option<String>,
     pub points: Vec<FfiNetWorthPoint>,
+}
+
+// ── Dashboard FFI Types (spec 008) ─────────────────────────────────────────────
+
+pub struct FfiDashboardDay {
+    pub date: String,
+    pub balance: Option<String>,
+}
+
+pub struct FfiDashboardMonth {
+    pub account_id: String,
+    pub account_name: String,
+    pub commodity: String,
+    pub other_commodities: Vec<String>,
+    pub opening: Option<String>,
+    pub days: Vec<FfiDashboardDay>,
+    pub lowest: Option<FfiDashboardDay>,
+    pub incomplete: bool,
+}
+
+pub struct FfiDashboardTile {
+    pub account_id: String,
+    pub name: String,
+    pub account_type: String,
+    pub balance: FfiReportValue,
+}
+
+pub struct FfiDashboard {
+    pub today: String,
+    pub month_begin: String,
+    pub month_end: String,
+    pub net_worth: FfiReportValue,
+    pub change: FfiReportValue,
+    pub month: Option<FfiDashboardMonth>,
+    pub tiles: Vec<FfiDashboardTile>,
+    pub recent: Vec<FfiTransaction>,
+    pub has_accounts: bool,
 }
 
 // ── Export FFI Types ───────────────────────────────────────────────────────────
@@ -2209,6 +2247,57 @@ impl LdgrVault {
             self.hook("report_mapped");
             s.check()?;
             Ok(date)
+        })
+    }
+
+    /// The Dashboard's figures at `today` from one snapshot (spec 008). Never
+    /// fails on ledger data: problems are flags. See
+    /// `ldgr_core::storage::dashboard`.
+    pub fn dashboard(&self, today: String) -> Result<FfiDashboard, LdgrError> {
+        self.with_store(|s| {
+            self.hook("dashboard_loaded");
+            let d = dashboard_store::dashboard(s.conn, &today, &|| s.check().is_err())?;
+            let day = |d: dashboard_store::Day| FfiDashboardDay {
+                date: d.date,
+                balance: d.balance.map(|b| b.to_string()),
+            };
+            let out = FfiDashboard {
+                today: d.today,
+                month_begin: d.month_begin,
+                month_end: d.month_end,
+                net_worth: ffi_value(d.net_worth),
+                change: ffi_value(d.change),
+                month: d.month.map(|m| FfiDashboardMonth {
+                    account_id: m.account_id,
+                    account_name: m.account_name,
+                    commodity: m.commodity,
+                    other_commodities: m.other_commodities,
+                    opening: m.opening.map(|b| b.to_string()),
+                    days: m.days.into_iter().map(day).collect(),
+                    lowest: m.lowest.map(day),
+                    incomplete: m.incomplete,
+                }),
+                tiles: d
+                    .tiles
+                    .into_iter()
+                    .map(|t| FfiDashboardTile {
+                        account_id: t.account_id,
+                        name: t.name,
+                        account_type: format_account_type(t.account_type),
+                        balance: ffi_value(t.balance),
+                    })
+                    .collect(),
+                recent: d
+                    .recent
+                    .into_iter()
+                    .map(to_ffi_transaction)
+                    .collect::<Result<_, _>>()?,
+                has_accounts: d.has_accounts,
+            };
+            self.hook("dashboard_mapped");
+            // Nothing read is returned once a lock was requested.
+            s.check()?;
+            Ok(out)
         })
     }
 
@@ -5036,6 +5125,120 @@ mod tests {
         }
     }
 
+    /// The app's demo fixture (`UITestHooks.demoJournal`), the Dashboard's
+    /// oracle in specs/008-departure-board-dashboard/contracts/ffi-dashboard.md.
+    const DASHBOARD_DEMO: &str = "commodity USD
+
+account Assets:Bank:Checking
+account Assets:Bank:Savings
+account Assets:Investments:Brokerage
+account Liabilities:Visa
+account Equity:Opening Balances
+account Income:Salary
+account Expenses:Housing
+account Expenses:Groceries
+
+2026-11-01 * Opening balances
+    Assets:Bank:Checking            3358.15 USD
+    Assets:Bank:Savings            18400.00 USD
+    Assets:Investments:Brokerage   31962.48 USD
+    Liabilities:Visa               -1197.91 USD
+    Equity:Opening Balances
+
+2026-12-01 * Payroll Acme Co
+    Assets:Bank:Checking            3412.00 USD
+    Income:Salary
+
+2026-12-01 * Rent
+    Expenses:Housing                1950.00 USD
+    Assets:Bank:Checking
+
+2026-12-05 * Trader Joe's
+    Expenses:Groceries                86.42 USD
+    Liabilities:Visa
+";
+
+    #[test]
+    fn dashboard_demo_oracle() {
+        let (_dir, vault) = unlocked_vault();
+        vault.import_journal(DASHBOARD_DEMO.into()).unwrap();
+        let d = vault.dashboard("2026-12-05".into()).unwrap();
+        let amounts = |v: &FfiReportValue| {
+            v.amounts
+                .iter()
+                .map(|a| format!("{} {}", a.amount, a.commodity))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(amounts(&d.net_worth), ["53898.30 USD"]);
+        assert_eq!(amounts(&d.change), ["1375.58 USD"]);
+        assert_eq!(
+            (d.month_begin.as_str(), d.month_end.as_str()),
+            ("2026-12-01", "2026-12-31")
+        );
+        let m = d.month.unwrap();
+        assert_eq!(
+            (
+                m.account_name.as_str(),
+                m.commodity.as_str(),
+                m.opening.as_deref()
+            ),
+            ("Assets:Bank:Checking", "USD", Some("3358.15"))
+        );
+        let days: Vec<_> = m
+            .days
+            .iter()
+            .map(|d| (d.date.as_str(), d.balance.as_deref()))
+            .collect();
+        assert_eq!(days.len(), 5);
+        assert!(days.iter().all(|(_, b)| *b == Some("4820.15")));
+        let lowest = m.lowest.unwrap();
+        assert_eq!(
+            (lowest.date.as_str(), lowest.balance.as_deref()),
+            ("2026-12-01", Some("4820.15"))
+        );
+        let tiles: Vec<_> = d
+            .tiles
+            .iter()
+            .map(|t| format!("{} {} {:?}", t.name, t.account_type, amounts(&t.balance)))
+            .collect();
+        assert_eq!(
+            tiles,
+            [
+                "Assets:Bank:Checking asset [\"4820.15 USD\"]",
+                "Assets:Bank:Savings asset [\"18400.00 USD\"]",
+                "Assets:Investments:Brokerage asset [\"31962.48 USD\"]",
+                "Liabilities:Visa liability [\"-1284.33 USD\"]",
+            ]
+        );
+        let recent: Vec<_> = d.recent.iter().map(|t| t.description.as_str()).collect();
+        assert_eq!(recent.len(), 4);
+        assert_eq!((recent[0], recent[3]), ("Trader Joe's", "Opening balances"));
+        assert!(d.has_accounts);
+        assert!(matches!(
+            vault.dashboard("2026-12-32".into()),
+            Err(LdgrError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn dashboard_cancelled_on_lock_and_never_returns_an_earlier_read() {
+        for hook in ["dashboard_loaded", "dashboard_mapped"] {
+            let (_dir, vault) = unlocked_vault();
+            vault.import_journal(DASHBOARD_DEMO.into()).unwrap();
+            let (reached, resume) = pause_at(&vault, hook);
+            let v = Arc::clone(&vault);
+            let read = std::thread::spawn(move || v.dashboard("2026-12-05".into()).map(|_| ()));
+            reached.recv_timeout(WAIT).unwrap();
+            let ticket = vault.request_lock();
+            resume.send(()).unwrap();
+            assert!(
+                matches!(read.join().unwrap(), Err(LdgrError::Cancelled)),
+                "{hook}"
+            );
+            vault.finish_lock(ticket);
+        }
+    }
+
     /// N-09 host baseline for reports (run with `--release --ignored
     /// --nocapture`; a regression reference, not a gate): 10 years, 50,000
     /// transactions and 150,000 postings in three commodities with monthly
@@ -5043,37 +5246,8 @@ mod tests {
     #[test]
     #[ignore = "performance measurement"]
     fn report_performance_baseline() {
-        use std::fmt::Write as _;
         let (_dir, vault) = unlocked_vault();
-        let mut journal = String::new();
-        for year in 2016..2026 {
-            for month in 1..=12 {
-                let _ = writeln!(journal, "P {year}-{month:02}-01 EUR 1.{month:02} USD");
-                let _ = writeln!(
-                    journal,
-                    "P {year}-{month:02}-01 FUND {}.50 USD",
-                    100 + month
-                );
-            }
-        }
-        journal.push('\n');
-        for i in 0..50_000u32 {
-            let day = 1 + i % 28;
-            let month = 1 + (i / 28) % 12;
-            let year = 2016 + i / 5000;
-            let (account, commodity) = match i % 3 {
-                0 => ("Assets:Checking", "USD"),
-                1 => ("Assets:Euro", "EUR"),
-                _ => ("Assets:Broker", "FUND"),
-            };
-            let _ = write!(
-                journal,
-                "{year}-{month:02}-{day:02} Payee {i}\n    Expenses:Food  {}.{:02} {commodity}\n    Expenses:Misc  1 {commodity}\n    {account}\n\n",
-                i % 200,
-                i % 100
-            );
-        }
-        vault.import_journal(journal).unwrap();
+        vault.import_journal(n09_report_journal()).unwrap();
         let time = |label: &str, f: &dyn Fn()| {
             let start = std::time::Instant::now();
             f();
@@ -5104,6 +5278,58 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// N-09 host baseline for the Dashboard (spec 008 FR-015; run with
+    /// `--release --ignored --nocapture`): the report baseline's ledger, with
+    /// `Assets:Checking` followed through December 2025.
+    #[test]
+    #[ignore = "performance measurement"]
+    fn dashboard_performance_baseline() {
+        let (_dir, vault) = unlocked_vault();
+        vault.import_journal(n09_report_journal()).unwrap();
+        for run in ["first", "second"] {
+            let start = std::time::Instant::now();
+            let d = vault.dashboard("2025-12-31".into()).unwrap();
+            println!("dashboard ({run}): {:?}", start.elapsed());
+            assert_eq!(d.month.map(|m| m.days.len()), Some(31));
+            assert_eq!(d.recent.len(), 5);
+        }
+    }
+
+    /// The N-09 report shape: 10 years, 50,000 transactions and 150,000
+    /// postings in three commodities with monthly prices.
+    fn n09_report_journal() -> String {
+        use std::fmt::Write as _;
+        let mut journal = String::new();
+        for year in 2016..2026 {
+            for month in 1..=12 {
+                let _ = writeln!(journal, "P {year}-{month:02}-01 EUR 1.{month:02} USD");
+                let _ = writeln!(
+                    journal,
+                    "P {year}-{month:02}-01 FUND {}.50 USD",
+                    100 + month
+                );
+            }
+        }
+        journal.push('\n');
+        for i in 0..50_000u32 {
+            let day = 1 + i % 28;
+            let month = 1 + (i / 28) % 12;
+            let year = 2016 + i / 5000;
+            let (account, commodity) = match i % 3 {
+                0 => ("Assets:Checking", "USD"),
+                1 => ("Assets:Euro", "EUR"),
+                _ => ("Assets:Broker", "FUND"),
+            };
+            let _ = write!(
+                journal,
+                "{year}-{month:02}-{day:02} Payee {i}\n    Expenses:Food  {}.{:02} {commodity}\n    Expenses:Misc  1 {commodity}\n    {account}\n\n",
+                i % 200,
+                i % 100
+            );
+        }
+        journal
     }
 
     #[test]

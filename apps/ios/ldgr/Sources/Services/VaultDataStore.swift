@@ -27,6 +27,12 @@ final class VaultDataStore {
     private(set) var transactionsLoaded = false
     /// Whether a read of every transaction is in flight.
     private(set) var isLoadingTransactions = false
+    /// Whether ``transactions`` reflects the ledger now: read, current, and
+    /// not being read again. A transaction missing from a list that isn't
+    /// current may just not have been read yet.
+    var transactionsAreCurrent: Bool {
+        transactionsLoaded && transactionsCurrent && !isLoadingTransactions
+    }
     var errorMessage: String?
     /// Bumped whenever the ledger may have changed (a committed write or a
     /// reload after the first), so screens with their own queries (register,

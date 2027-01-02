@@ -10,6 +10,9 @@ struct TransactionListView: View {
     /// The Mac inspector's state, owned by the window so an unsaved edit
     /// survives switching sections.
     var inspector: TransactionInspectorModel?
+    /// Set to focus the search field (the Mac Dashboard's Search, spec 008);
+    /// reset once applied.
+    var searchRequest: Binding<Bool>?
 
     @State private var searchText = ""
     @State private var statusFilter: TransactionKind?
@@ -18,6 +21,7 @@ struct TransactionListView: View {
     @State private var pendingDelete: Transaction?
     @State private var importingStatement = false
     @State private var importingJournal = false
+    @FocusState private var searchFocused: Bool
 
     enum FormPresentation: Identifiable {
         case add
@@ -73,6 +77,12 @@ struct TransactionListView: View {
         #endif
         .navigationTitle("Transactions")
         .searchable(text: $searchText, prompt: "Search transactions")
+        .searchFocused($searchFocused)
+        .task(id: searchRequest?.wrappedValue) {
+            guard let searchRequest, searchRequest.wrappedValue else { return }
+            searchFocused = true
+            searchRequest.wrappedValue = false
+        }
         .refreshable {
             await store.reload(client: client)
         }
