@@ -21,9 +21,11 @@ struct DashboardActions {
 struct DashboardView: View {
     let store: VaultDataStore
     let client: LdgrClient
+    /// Owned by the navigation shell, so returning to the Dashboard shows the
+    /// last figures at once while they reload (contracts/dashboard-ui.md).
+    let model: DashboardModel
     var actions = DashboardActions()
 
-    @State private var model = DashboardModel()
     @State private var tree = AccountTreeModel()
     @State private var editing: Transaction?
     @State private var importingStatement = false

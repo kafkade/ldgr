@@ -11,6 +11,7 @@ struct MacRootView: View {
     let client: LdgrClient
 
     @State private var store = VaultDataStore()
+    @State private var dashboard = DashboardModel()
     @State private var syncManager = SyncManager()
     @State private var selection: Section? = .dashboard
     /// Set by the Dashboard: Transactions focuses its search field, Accounts
@@ -146,7 +147,7 @@ struct MacRootView: View {
     private func detail(for section: Section) -> some View {
         switch section {
         case .dashboard:
-            DashboardView(store: store, client: client, actions: dashboardActions)
+            DashboardView(store: store, client: client, model: dashboard, actions: dashboardActions)
         case .reports:
             ReportsView(store: store, client: client)
         case .transactions:

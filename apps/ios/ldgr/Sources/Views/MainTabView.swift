@@ -9,6 +9,7 @@ struct MainTabView: View {
     @Bindable var appState: AppState
     let client: LdgrClient
     @State private var store = VaultDataStore()
+    @State private var dashboard = DashboardModel()
     @State private var syncManager = SyncManager()
     @State private var selectedTab: Tab = .dashboard
     /// Set by the Dashboard's empty state: Accounts opens its add form.
@@ -142,7 +143,7 @@ struct MainTabView: View {
     private func tabContent(for tab: Tab) -> some View {
         switch tab {
         case .dashboard:
-            DashboardView(store: store, client: client, actions: dashboardActions)
+            DashboardView(store: store, client: client, model: dashboard, actions: dashboardActions)
         case .reports:
             ReportsView(store: store, client: client)
         case .transactions:

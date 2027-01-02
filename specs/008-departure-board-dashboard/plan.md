@@ -239,6 +239,8 @@ None. There are no constitution violations.
 
 6. **Screenshot fixes** (2027-01-01): the first iOS screenshots showed the "Lowest …" label clipped at the chart's leading edge, the month's last day cut to "D", and, at the largest text size, "Today" over the chart's title. The annotations now fit inside the plot, the last day's label is anchored at the trailing edge, and at accessibility sizes the chart is taller with headroom above the plot.
 
+7. **CI fix** (2027-01-01, PR #483, Apple (macOS)): `testRecentAndTiles` timed out waiting for the Visa tile on the hosted runner. After another section has been shown, a scroll sent to the window (`LdgrUITestCase.reveal` on the Mac) moves the Dashboard 0 pt, so its lazily built tiles, below the 1024×674 window, never appeared; reproduced locally. The Dashboard tests now scroll the Dashboard's own content on the Mac. While diagnosing, returning to the Dashboard also showed "Loading…" and lost its figures, because `DashboardModel` lived in the view; the shells (`MainTabView`, `MacRootView`) now own it, as the UI contract requires (later reloads keep the last figures), and `testRecentAndTiles` asserts it.
+
 ## Approval
 
 | Date | Gate | Decision |

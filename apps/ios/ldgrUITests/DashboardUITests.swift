@@ -14,6 +14,24 @@ final class DashboardUITests: LdgrUITestCase {
         try unlock(password: Self.fixturePassword)
     }
 
+    /// Scroll until `target` can be hit. On the Mac the scroll goes to the
+    /// Dashboard's own content: one sent to the window (`reveal`) doesn't move
+    /// the Dashboard once another section has been shown (measured: 0 pt), so
+    /// its lazily built tiles never appeared on the 1024×674 hosted runner.
+    @MainActor
+    private func revealOnDashboard(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        #if os(macOS)
+        let content = element("dashboard.nextDue")
+        try waitFor(content, file: file, line: line)
+        for _ in 0..<8 where !(target.exists && target.isHittable) {
+            content.scroll(byDeltaX: 0, deltaY: -300)
+        }
+        try waitFor(target, timeout: 5, file: file, line: line)
+        #else
+        try reveal(target, file: file, line: line)
+        #endif
+    }
+
     /// US1, FR-001–FR-006, SC-002: the Dashboard is the first screen, with no
     /// tap, and its hero matches the demo ledger.
     @MainActor
@@ -83,10 +101,14 @@ final class DashboardUITests: LdgrUITestCase {
         open(all)
         try waitFor(element("tx.new"))
         try openSection("Dashboard")
+        // Coming back shows the last figures at once while they reload, not
+        // "Loading…" (the hosted Mac runner scrolled an empty screen).
+        XCTAssertTrue(element("dashboard.hero").waitForExistence(timeout: 2),
+                      "returning to the Dashboard didn't keep its figures")
 
         // Tiles in ledger signs; one opens its register.
         let visa = element("dashboard.tile.Visa")
-        try reveal(visa)
+        try revealOnDashboard(visa)
         try waitFor(visa, toShow: "Visa, \u{2212}1,284.33 USD")
         try waitFor(element("dashboard.tile.Savings"), toShow: "18,400.00 USD")
         try waitFor(element("dashboard.tile.Brokerage"), toShow: "31,962.48 USD")
