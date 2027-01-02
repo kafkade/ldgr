@@ -42,13 +42,16 @@ The format is at version 0 until kafkade-core's Phase 4: use only data you can a
 | `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database. It appears only once fully created and migrated |
 | `library.db.kchk` | The key check |
 | `library.db.creating-…`, `library.db.kchk.tmp-…` (16 hexadecimal digits) | kafkade-store's temporary files while it creates the database or writes the key check; never a library |
-| `library.db.lease` | kafkade-store's lease: held shared while a vault is open, exclusive to create, repair or reset it. Empty, never removed; backup and export skip it |
+| `library.db.lease` | kafkade-store's lease: held shared while a vault is open, exclusive to create, repair or reset it. Empty; removed with the library. Backup and export skip it |
 | `.create.pending` | ldgr's proof of its own interrupted creation; backup and export skip it |
 | `vault.ldgr`, `vault.db…` | A vault from an earlier test build ([vault v1](vault-format-spec.md)). Never opened or changed; only reset removes it |
 
 Creating a vault asks kafkade-store whether any of the library's files is already there, and refuses if one is.
-Cleaning up an interrupted creation, and reset, remove only the names in this table, as kafkade-store sorts the
-folder (the vault v1 names too, for reset), never the lease's file; any other file in the folder is left alone.
+Cleaning up an interrupted or failed creation, and reset, remove only the names in this table: ldgr's own names
+first (the vault v1 names too, for reset), then kafkade-store's shared removal (`kafkade_store::remove`) takes the
+library, with the lease's file, under the lease already held. Reset also removes the folder once it's empty; any other
+file in the folder is left alone. A reset stopped part way leaves a library nothing can open, and resetting again
+finishes it. A creation's marker goes last, so a cleanup stopped part way is finished by the next creation.
 Another window or process holding the vault open makes a reset refuse and a creation at the same path wait, then
 report it's busy.
 

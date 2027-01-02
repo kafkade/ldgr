@@ -206,13 +206,16 @@ The single `ldgr` scheme builds and runs app-hosted tests (`ldgrTests`) and XCUI
   `kafkade_crypt::create_vault` at `HashingSettings::DEFAULT`; `confirm_vault_creation` writes only
   after the recovery code is typed back. A lock discards the pending attempt. Publication holds
   kafkade-store's exclusive lease on the library and writes `library.khdr` last; vault directories
-  contain the lease's file `library.db.lease` (never removed) and, transiently, `.create.pending` and
-  `library.khdr.pending`. Backup and export must skip them. Files:
+  contain the lease's file `library.db.lease` and, transiently, `.create.pending` and
+  `library.khdr.pending`. Backup and export must skip them. An interrupted or failed creation removes
+  ldgr's own names, then hands the lease to `kafkade_store::remove` for the library. Files:
   [ldgr's vault](docs/security/shared-vault.md).
 - **Store safety (R-03):** unlocking never creates or empties a library (`kafkade_store::open`
   never creates; the migration set must match) and holds kafkade-store's shared lease while open;
   `reset_vault` (explicit, locked, exclusive lease) is the only way to delete a vault, including a
-  vault v1 from an earlier build, which is otherwise left untouched. A journal is repaired only after
+  vault v1 from an earlier build, which is otherwise left untouched. It removes ldgr's files by exact
+  name, then `kafkade_store::remove` takes the library, its lease's file and the folder when empty;
+  never delete the store's names yourself. A journal is repaired only after
   the person agrees; a stale key check is repaired after a successful open. `store_state` is advisory
   UI. ldgr's own constants from ADR-013 §4/§5 (`zxcvbn` ≥ 3 pinned `=3.1.2`, and the vault key's
   Keychain item needing user presence through `KafkadeKeychain`, which keeps the passcode fallback)

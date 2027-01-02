@@ -295,6 +295,57 @@ fn c3_c4_an_interrupted_creation() {
         .run(&this_test!());
 }
 
+/// C3 and C4 (spec 009, FR-005): a reset stopped after ldgr's own files are gone, or anywhere in kafkade-store's
+/// removal, leaves nothing that opens and refuses a new vault over what's left; resetting again leaves nothing of the
+/// vault.
+#[test]
+fn c3_c4_an_interrupted_reset() {
+    Interruption::new()
+        .setup(copy_marked_template)
+        .operation(|run| {
+            let vault = handle(&vault_dir(run));
+            vault.reset_vault().unwrap();
+        })
+        .check(|run, stop| {
+            let dir = vault_dir(run);
+            let vault = handle(&dir);
+            if matches!(stop, Stop::Point(_)) {
+                if dir.join(HEADER).exists() {
+                    return Err("header-left-after-own-files");
+                }
+                if vault.store_state().map_err(|_| "no-state")? != FfiStoreState::OrphanStore {
+                    return Err("not-an-orphan-after-own-files");
+                }
+                if by_password(&vault, PASSWORD).is_ok() {
+                    return Err("opened-after-own-files");
+                }
+                vault.close();
+                // Creation is refused, at its first step or when it would write.
+                let g = vault.lock_generation();
+                if let Ok(pending) =
+                    vault.begin_vault_creation(PASSWORD.into(), MARKED_NAME.into(), g)
+                    && vault
+                        .confirm_vault_creation(pending.attempt, pending.recovery_code, g)
+                        .is_ok()
+                {
+                    return Err("created-over-what-was-left");
+                }
+            }
+            if vault.reset_vault().map_err(|_| "second-reset-failed")? != FfiStoreState::Empty {
+                return Err("not-empty-after-second-reset");
+            }
+            if dir.exists() {
+                return Err("folder-left-after-second-reset");
+            }
+            Ok(())
+        })
+        .marker(MARKER)
+        .secret(PASSWORD.as_bytes())
+        .may_be_empty()
+        .expect_points(&["reset own files removed"])
+        .run(&this_test!());
+}
+
 /// C3 and C4: unlocking with the password (opening, the remembered revision, the key check and the migration set),
 /// stopped anywhere, leaves the vault as it was.
 #[test]

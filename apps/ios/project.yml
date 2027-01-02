@@ -16,7 +16,7 @@ packages:
   # AGPL-3.0-only, kafkade's own. KafkadeTestSupport goes only to ldgrTests.
   KafkadeKit:
     url: https://github.com/kafkade/kafkade-core
-    exactVersion: 0.4.0
+    exactVersion: 0.4.1
 
 targetTemplates:
   apple:
