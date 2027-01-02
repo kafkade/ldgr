@@ -200,7 +200,7 @@ None. There are no constitution violations.
 | SC-001 | `DashboardUITests` asserts the oracle; `ReportsUITests` (Assets `55,182.63`, net worth) and `AccountsUITests` (Checking `4,820.15`, Visa `−1,284.33`) assert the same figures on their screens | Pass | The `DashboardUITests` oracle equals the figures `ReportsUITests` and `AccountsUITests` assert; all passed on iOS and macOS |
 | SC-002 | FR-001 evidence | Pass | As FR-001 |
 | SC-003 | FR-015 commands on the owner's Mac and the iPhone Simulator; real iPhone waits for #358 | Partly | Rust baseline 168 ms on the owner's Mac; app timings and the iPhone Simulator run not yet done; a real iPhone waits for #358 |
-| SC-004 | `ScreenshotsUITests` Dashboard shots compared with `r4-forecast.html`; the maintainer records a verdict | Pending | iOS screenshots taken (session files `dashboard-screenshots/`); the maintainer's comparison with `r4-forecast.html` and the Mac screenshots are open |
+| SC-004 | `ScreenshotsUITests` Dashboard shots compared with `r4-forecast.html`; the maintainer records a verdict | Pending | iOS screenshots taken; regenerate them with `TEST_RUNNER_LDGR_SCREENSHOTS=1 xcodebuild test … -only-testing:ldgrUITests/ScreenshotsUITests` (`apps/ios/README.md`). The maintainer's comparison with `r4-forecast.html` and the Mac screenshots are open |
 | SC-005 | `testDashboardPassesAccessibilityAudit` on iOS: no findings except known tab-bar-edge contrast false positives | Pass | `testDashboardPassesAccessibilityAudit` on iOS: no findings after the 44 pt link fix; text scrolled under the navigation bar is ignored as a bar effect (Revisions 4) |
 
 ## Revisions

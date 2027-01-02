@@ -438,9 +438,9 @@ and each day, and the largest text size shows nothing clipped.
   replace the Dashboard, Budget and Investments screens…" to say that Budget and Investments
   stay out of the alpha
   - Verified: CHANGELOG Unreleased › Added entry; the Reports entry reworded; `apps/ios/README.md` N-09 text updated.
-- [ ] TV03 Update the release contract or issue checklists only as far as the evidence
+- [x] TV03 Update the release contract or issue checklists only as far as the evidence
   supports (#427's acceptance criteria; the VoiceOver pass and the SC-004 verdict are the
-  maintainer's)
+  maintainer's) (verified: #427's data, empty-state and UI-test items ticked with a comment; the layout item waits for the SC-004 verdict)
 
 ---
 
