@@ -39,11 +39,11 @@ The format is at version 0 until kafkade-core's Phase 4: use only data you can a
 | `library.khdr` | Key header, complete form. Written last when a vault is created |
 | `library.khdr.pending` | A changed header before it replaces `library.khdr`. Discarded at the next open |
 | `library.khdr.tmp-` + 32 hexadecimal digits | The header's temporary file while a new vault's header is written |
-| `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database. It appears only once fully created and migrated |
+| `library.db` (+ `-journal`, `-wal`, `-shm`) | The SQLCipher database. It appears only once fully created, migrated and given its first rows (the vault's name and the remembered revision) |
 | `library.db.kchk` | The key check |
 | `library.db.creating-…`, `library.db.kchk.tmp-…` (16 hexadecimal digits) | kafkade-store's temporary files while it creates the database or writes the key check; never a library |
 | `library.db.lease` | kafkade-store's lease: held shared while a vault is open, exclusive to create, repair or reset it. Empty; removed with the library. Backup and export skip it |
-| `.create.pending` | ldgr's proof of its own interrupted creation; backup and export skip it |
+| `.create.pending` | ldgr's proof of its own creation stopped before `library.khdr` was written; backup and export skip it |
 | `vault.ldgr`, `vault.db…` | A vault from an earlier test build ([vault v1](vault-format-spec.md)). Never opened or changed; only reset removes it |
 
 Creating a vault asks kafkade-store whether any of the library's files is already there, and refuses if one is.

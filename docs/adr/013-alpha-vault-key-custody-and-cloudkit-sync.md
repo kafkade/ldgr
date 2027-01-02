@@ -34,8 +34,9 @@ compaction), ADR-004 (revision log and sync tables), ADR-010 (database key deriv
 > - **Kept, now in the shared format:** the password-wrapped vault key; the password slot never in CloudKit;
 >   pinned headers; recovery with the code alone; no key change in place (move to a new library); streams in
 >   order.
-> - **Still ldgr's proposal (#357):** §4's `zxcvbn` policy, §5's biometric daily unlock, §8, §13 (revisions,
->   conflicts and projection, #377), §15's behaviour and §16's states, rebuilt on the shared steps.
+> - **Still ldgr's proposal (#357):** §4's `zxcvbn` policy, §5's biometric daily unlock, §8, §15's behaviour and
+>   §16's states, rebuilt on the shared steps. §13 (revisions, conflicts and projection, #377) was amended by spec 010
+>   and accepted on 2027-01-02.
 > - **Dropped:** no import, carry-over or compatibility path for vault v1, this ADR's formats or its registry.
 >   No real ldgr data exists.
 > - **When:** storage and keys in kafkade-core's Phase 1, where ldgr is the Protected pilot; backups in
@@ -368,59 +369,69 @@ nonce | ciphertext+tag            -- ciphertext = AEAD(len ‖ plaintext ‖ pad
 
 ### 13. Revisions, conflicts and projection
 
-- **Synced entity kinds:** Account, Transaction (with its postings, atomic), Commodity, Price,
-  ImportRule, CsvProfile. Budget and Goal stay defined for dormant clients but aren't produced by the
-  alpha. Import dedup identity travels in the Transaction payload.
-- **Revision** = full entity state + revision id + `parents` + **authorship basis**. Revision ids are
-  random 128-bit ids minted with the write, independent of producer ids and batch `seq`, so resealing
-  (§11) and seeding (§12) never rename a revision. The **authorship basis** is persisted with the
-  write: the seed, the applied frontier of every *other* producer, and the author's own local
-  revision prefix (every revision this install wrote before it, published or not). At sealing time
-  the basis is resolved to delivery dependencies (§11): other producers' frontiers, the author's own
-  revisions already published under a **previous** producer id as explicit `(old producer, seq)`
-  entries, and the author's unpublished revisions as earlier batches of the current stream. The
-  revision log
-  `entity_revisions` (no pruning in the alpha) is kept separately from the canonical tables, which
-  are a **deterministic projection** of it.
-- **Parent validation.** Every parent must be a revision of the same entity that is already known:
-  from the seed, from a record within the authorship basis, from this producer's earlier batches, or
-  earlier in the same batch. Otherwise the batch is an integrity error. A known revision id arriving with different
-  content is an integrity error too.
-- **Heads.** Each entity keeps its set of maximal revisions. One head → fast-forward; several →
-  conflict. **Conflict identity** = SHA-256(entity kind ‖ entity id ‖ sorted head ids), the same on
-  every device.
-- **Provisional head** for registers and reports = the head with the greatest revision id in byte
-  order (deterministic; no sender-chosen clock). It is marked conflicted, and totals that include it
-  are flagged unresolved (R-16).
-- **Resolution** = a new revision whose `parents` are **all** current heads (keep one, keep another,
-  or edit), synced like any change. Concurrent resolutions are themselves concurrent heads → a new
-  conflict with a new identity.
-- **Deletes** are tombstone revisions; delete vs concurrent edit is a conflict.
-- **Validation happens twice, with one function** (per-commodity balance; referenced accounts and
-  commodities exist; bounds), used for local writes, ingest, resolutions and seed install:
-  1. **Against the revision's authorship basis** — the state the author had: the seed, records within
-     the basis, and the author's own earlier revisions. Not the state when the batch was sealed: a
-     posting written offline before the device ingested a concurrent account deletion is valid. A
-     revision invalid against its basis is
-     malformed — a bug or a compromised device holding VK — and its batch is **quarantined**: kept in
-     the inbox, the producer's frontier doesn't advance, sync pauses for dependants with a clear
-     message, rescue as in §11. Nothing is dropped silently.
-  2. **Against the resulting projection.** Violations that only arise from *concurrency* — a posting
-     to an account deleted concurrently, two accounts renamed to the same name — are not errors: the
-     projection keeps the data and raises a flagged conflict.
-- **Account names.** Identity is the account id; a rename is a field edit. Reprojection after any
-  account change atomically recomputes every account whose old or new full name is involved, setting
-  or clearing **collision** flags; the active-name unique index covers only unflagged rows. Local
-  writes check names against *all* active rows, flagged or not. The user resolves a collision by
-  renaming (merging accounts is deferred). Hierarchy comes from colon-separated names, so cycles
-  can't occur.
-- **Accounts and postings.** Deleting an account that postings reference is refused locally;
-  concurrently it projects as archived and flagged. A posting concurrent with an archive is kept and
-  flagged.
-- **Order independence** is a test gate: collision create/resolve and delete/posting, each in both
-  delivery orders, must end in the same projection — including a posting authored offline and sealed
-  after its device ingested a concurrent deletion of the account, and a posting whose account was
-  created and published under the author's previous producer id (a reference straddling rotation).
+> **Amended 2027-01-02** by [spec 010](../../specs/010-sync-conflict-rules/spec.md) (its D6 = B), rebased on
+> kafkade-core's delivery (ADR-016): kafkade-core orders and delivers batches; ldgr owns what is inside them and the
+> rules below. Producer streams, sealing order and delivery prerequisites are kafkade-core's and no longer defined
+> here. Details: the spec's [research](../../specs/010-sync-conflict-rules/research.md) R1–R12,
+> [data model](../../specs/010-sync-conflict-rules/data-model.md) and
+> [change format](../../specs/010-sync-conflict-rules/contracts/change-format.md). **Accepted by the maintainer on
+> 2027-01-02**, as amended; the rest of this ADR stays `Proposed`.
+
+- **Synced item kinds:** Account, Transaction (with its postings and tags, atomic), Commodity definition, Price,
+  ImportRule, CsvProfile. Budget and Goal stay defined for dormant clients but aren't produced by the alpha.
+- **Revision** = full item state (canonical content: no timestamps or local counters) + a random 128-bit id +
+  `parents` (the revisions of the same item it replaces) + **basis** (for each other ldgr **author**, the highest
+  revision number of that author the writer had applied) + its own author and number. An author is one installation:
+  a random id made with the library. Revision ids never depend on kafkade-core streams, so a new stream after a join,
+  restore or reinstall renames nothing. At sealing, the basis gives kafkade-core's `needs`.
+- **Change set** = one author's consecutive revisions, the `data` of one kafkade-core batch, with ldgr's own
+  `data_version` (change format 1). It is applied all or nothing, together with the author's applied number.
+- **Baseline and roots.** The migration records which items exist (membership only). A baseline item has a root
+  revision, id `SHA-256("ldgr/v1/root" ‖ kind ‖ item id)[..16]`, whose content is materialized from its row just
+  before its first change and never changes after; that change names it as parent. Items created later have no root.
+  Nothing is back-filled; a seed carries the baseline and the roots.
+- **Current versions.** Two revisions of one item are **equivalent** when they have the same content and the same
+  parents; seeing one counts as seeing all. An item's current versions are its revisions that aren't an ancestor of
+  another (ancestry closed under equivalence). One distinct content: settled. More: **conflict**, identity
+  `SHA-256("ldgr/v1/conflict" ‖ kind ‖ item id ‖ sorted current ids)`, the same on every device. Equal content alone
+  isn't equivalence: X→Y on one device and Y→X on the other is a conflict.
+- **Provisional version** for registers, reports, the Dashboard and export: among current versions that aren't
+  deletions (or all, if all are), the one with the greatest id in byte order. No clocks. Totals that include it are
+  marked unresolved (R-16).
+- **Resolution** = a revision whose `parents` are **all** current versions, naming the conflict identity it was made
+  for; refused locally if that identity is no longer current. Keep one version or write a new one, for every kind,
+  with an edit's checks (keeping a deletion always passes), so a valid way out always exists. Different resolutions
+  that meet are a new conflict; identical ones settle.
+- **Deletes** are deletion revisions; delete against a concurrent edit is a conflict; delete against delete isn't.
+- **Local edits of a conflicted item** are refused with `Conflicted`; the owner resolves first.
+- **Projection.** The canonical tables hold each item's settled or provisional version and are recomputed for every
+  item whose revisions change, in the same transaction; `item_state` records current versions, conflict identity and
+  flags. The revision log (no pruning in the alpha) is never replayed to build the tables.
+- **Flags**, derived from the projection and the bases, clear themselves when their cause is gone:
+  - **name collision**: two non-deleted accounts with the same name ignoring case, archived included. Account
+    identity is its id; a rename is an edit. Hierarchy comes from names, so a parent's rename never breaks a child.
+    The active-name index is not unique; local writes refuse any taken name, including one in collision;
+  - **price collision**: two non-deleted prices for one commodity, currency and day with different values;
+  - **posting to an archived account**, per posting: the revision where the posting got its current account and
+    amount didn't see the start of the account's current archive period (postings keep their ids across edits; a
+    rename while archived isn't a new start, unarchiving ends the period);
+  - **duplicate import**: two transactions with the same import key (account, commodity and bank id, set only by
+    statement import), written concurrently.
+  - "Saw" is exact from the basis: r saw s when `s.number ≤ r.basis[s.author]` (r's own author: `r.number − 1`).
+- **Checking incoming revisions, with the functions local writes use** (balance per commodity, exact amounts, valid
+  names, known references):
+  1. **Where it was made**: each revision of a set, in order, against its writer's view (everything it saw, earlier
+     revisions of the set and roots included): references must exist there, and a new or changed posting's account
+     must not be archived there; parents must be known revisions or roots of the same item; a known id must have the
+     same content; a resolution's parents must be the writer's current versions. A failure **holds** the whole change
+     set: kept, not applied, not dropped; later sets from that author wait; the owner is told. A set whose basis isn't
+     applied yet, or with a newer change format, **waits**.
+  2. **Against the result**: clashes that only come from concurrency (a posting to a concurrently archived account,
+     two accounts given one name) are applied and flagged.
+- **Accounts and postings.** The app doesn't delete accounts; if it ever does, deleting one that postings reference
+  stays refused locally.
+- **Order independence** is a test gate: every fixture, in every delivery order its bases allow, ends with the same
+  projection, conflicts and flags on every simulated device.
 
 ### 14. Move to a new vault (compromise recovery and publishing a restore)
 

@@ -59,8 +59,8 @@ use kafkade_crypt::{
     NewVault, Password, RecoveryCode, Remembered, VaultKey,
 };
 use kafkade_store::{
-    CreateError, ErrorCategory, KeyCheckState, Lease, LeaseError, OpenError, Opened, Progress,
-    Provider, Repair, SqliteFailure, Standing,
+    CreateError, CreateWithError, ErrorCategory, KeyCheckState, Lease, LeaseError, OpenError,
+    Opened, Progress, Provider, Repair, SqliteFailure, Standing,
 };
 use ldgr_core::crypto::passphrase::{self, PassphraseError};
 use ldgr_core::storage::error::StorageError;
@@ -190,8 +190,8 @@ pub(crate) enum Credential {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
     CreateMarker,
+    CreateFirstRows,
     CreateDatabase,
-    CreateSchema,
     CreateHeaderTemp,
     CreateHeader,
     ChangePending,
@@ -204,8 +204,8 @@ impl Step {
     const fn point(self) -> &'static str {
         match self {
             Step::CreateMarker => "create marker written",
+            Step::CreateFirstRows => "create first rows written",
             Step::CreateDatabase => "create database made",
-            Step::CreateSchema => "create schema written",
             Step::CreateHeaderTemp => "create header temporary file written",
             Step::CreateHeader => "create header published",
             Step::ChangePending => "change pending header written",
@@ -835,37 +835,42 @@ impl LdgrVault {
             fail_after(Step::CreateMarker)?;
 
             self.hook("before_store_create");
-            // The store builds and migrates the library before it appears at its path (spec 004, research R2), and
-            // says what a failed call left (R3): only a library this call published is this attempt's to remove.
-            let library = match kafkade_store::create(
+            // The store builds and migrates the library, then writes its first rows (the name and the remembered
+            // revision) in one transaction before it appears at its path (kafkade-core v0.4.2, spec 010 FR-024), and
+            // says what a failed call left: only a library this call published is this attempt's to remove.
+            let library = match kafkade_store::create_with(
                 &self.path(DATABASE),
                 &db_key,
                 &app,
                 PROVIDER,
                 &schema::MIGRATIONS,
                 schema::MIGRATIONS.last_step(),
+                |tx| -> Result<(), LdgrError> {
+                    tx.execute(
+                        "INSERT INTO vault_metadata (id, name) VALUES (1, ?1)",
+                        [&pending.name],
+                    )?;
+                    write_remembered(tx, header)?;
+                    fail_after(Step::CreateFirstRows)
+                },
             ) {
                 Ok(library) => library,
-                Err(e) => {
+                Err(CreateWithError::FirstRows(e)) => return Err(e),
+                // ldgr's step writes rows only, so a refusal of what it changed is a bug (FR-025).
+                Err(CreateWithError::Store(CreateError::FirstRowsRefused(_))) => {
+                    return Err(LdgrError::Internal);
+                }
+                Err(CreateWithError::Store(e)) => {
                     created.set(e.published());
                     return Err(create_error(e));
                 }
             };
             created.set(true);
             fail_after(Step::CreateDatabase)?;
-
-            let mut conn = library.into_connection();
-            (|| -> Result<(), LdgrError> {
-                tick_on(&mut conn)?;
-                conn.busy_timeout(Duration::from_secs(5))?;
-                conn.execute(
-                    "INSERT INTO vault_metadata (id, name) VALUES (1, ?1)",
-                    [&pending.name],
-                )?;
-                write_remembered(&conn, header)?;
-                fail_after(Step::CreateSchema)?;
-                conn.close().map_err(|(_, e)| LdgrError::from(e))
-            })()?;
+            library
+                .into_connection()
+                .close()
+                .map_err(|(_, e)| LdgrError::from(e))?;
 
             // The header last: once it exists the library is complete. A lock requested before the link cancels.
             publish_new_file(&self.path(HEADER), &vault.header.to_bytes(), || {
