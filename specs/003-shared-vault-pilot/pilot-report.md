@@ -94,3 +94,19 @@ specs):
 
 Errors keep their messages: SQLite failures map by category to ldgr's existing errors, and another connection's lock
 is busy, including during a migration step.
+
+## kafkade-core v0.4.1
+
+Moved on 2027-01-01 by spec [009](../009-kafkade-core-v0-4-1/spec.md): every `kafkade-*` crate and KafkadeKit at
+`v0.4.1` (`352eab8`). The vault's files and formats are unchanged; a vault made on `v0.4.0` opens as before.
+
+- **kafkade-core's SC-005 for ldgr:** reset and creation cleanup remove the library through
+  `kafkade_store::remove`, which takes the library's exclusive lease. ldgr's own removal of the store's names
+  (`remove_database_files`, `library_files`, `named_leftovers`, `remove_creation_leftovers`) is deleted; ldgr
+  removes only its own names (the key header, `.create.pending`, the header's temporary files and vault v1).
+- Reset uses `FolderChoice::RemoveIfEmpty`, so the lease's file and the empty vault folder go too; creation cleanup
+  uses `Keep`.
+- `RemoveError` holds no path; ldgr shows one retry message, and `NotExclusive` (which its callers can't cause) is an
+  internal error.
+- Found while adopting: removal consumes the lease, so a creation that clears an interrupted attempt takes the lease
+  again before writing. Nothing to report upstream.

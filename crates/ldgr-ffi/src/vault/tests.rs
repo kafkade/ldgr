@@ -1665,17 +1665,9 @@ fn reset_is_explicit_and_refused_while_the_vault_is_open() {
     assert!(matches!(other.reset_vault(), Err(LdgrError::Conflict(_))));
     vault.close();
     assert_eq!(other.reset_vault().unwrap(), FfiStoreState::Empty);
-    let mut left: Vec<String> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    left.sort();
-    assert_eq!(
-        left,
-        [lease_name()],
-        "only the lease's file, which is never removed"
-    );
+    // Nothing of the vault is left, the lease's file included, and the folder went with it (spec 009, D2).
+    assert!(!dir.path().exists(), "the empty vault folder is removed");
+    assert_eq!(other.store_state().unwrap(), FfiStoreState::Empty);
     assert!(by_key(&vault, &template().key, false).is_err());
 }
 
@@ -1707,6 +1699,35 @@ fn reset_removes_library_and_v1_files() {
     kept.push("notes.txt".into());
     kept.sort();
     assert_eq!(names(dir.path()), kept);
+    // `names` leaves the lease's file out: it went too, and the folder stays for the other names (spec 009).
+    assert!(!dir.path().join(lease_name()).exists());
+}
+
+/// Spec 009 (FR-005, FR-007): kafkade-store's removal stops at a name it can't remove (here a folder where the key
+/// check would be). The error names no path or file, nothing opens, and once the obstacle is gone a reset finishes.
+#[test]
+fn reset_whose_removal_stops_reports_without_a_path() {
+    let (dir, vault) = library();
+    let kchk = dir.path().join("library.db.kchk");
+    std::fs::remove_file(&kchk).unwrap();
+    std::fs::create_dir(&kchk).unwrap();
+    std::fs::write(kchk.join("in the way"), b"made-up").unwrap();
+    let Err(LdgrError::IoError(message)) = vault.reset_vault() else {
+        panic!("a stopped removal is an I/O error");
+    };
+    for text in [
+        dir.path().to_string_lossy().as_ref(),
+        "library",
+        "kchk",
+        "lease",
+    ] {
+        assert!(!message.contains(text), "{message}");
+    }
+    assert_ne!(vault.store_state().unwrap(), FfiStoreState::Vault);
+    assert!(by_key(&vault, &template().key, false).is_err());
+    std::fs::remove_dir_all(&kchk).unwrap();
+    assert_eq!(vault.reset_vault().unwrap(), FfiStoreState::Empty);
+    assert!(!dir.path().exists(), "nothing of the vault is left");
 }
 
 /// Names that only start like the library's files or leftovers: nothing removes them (spec 004, SC-003).
@@ -1738,6 +1759,8 @@ fn creation_leftovers_are_removed_by_exact_name() {
     ] {
         std::fs::write(path(name), b"made-up").unwrap();
     }
+    // The old attempt's lease's file goes with its library (spec 009); the new attempt takes its own.
+    std::fs::write(path(&lease_name()), b"").unwrap();
     for name in LOOK_ALIKES {
         std::fs::write(path(name), b"not the vault's").unwrap();
     }
@@ -1755,8 +1778,37 @@ fn creation_leftovers_are_removed_by_exact_name() {
     expected.extend(["library.db", "library.db.kchk", HEADER].map(String::from));
     expected.sort();
     assert_eq!(names(dir.path()), expected);
+    assert!(path(&lease_name()).exists(), "the new vault's lease");
     vault.close();
     by_code(&vault, &code).unwrap();
+}
+
+/// Spec 009 (FR-008): a creation that fails after publishing the library (a lock requested before the header)
+/// removes that library through kafkade-store, the lease's file included, and its marker; the next one succeeds.
+#[test]
+fn a_failed_creation_removes_what_it_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(handle(dir.path()));
+    let g = vault.lock_generation();
+    let pending = vault
+        .begin_vault_creation(PASSWORD.into(), NAME.into(), g)
+        .unwrap();
+    let weak = Arc::downgrade(&vault);
+    vault.set_hook("before_store_create", move || {
+        weak.upgrade().unwrap().request_lock();
+    });
+    assert!(matches!(
+        vault.confirm_vault_creation(pending.attempt, pending.recovery_code, g),
+        Err(LdgrError::Cancelled)
+    ));
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert!(left.is_empty(), "{} names left", left.len());
+
+    let again = handle(dir.path());
+    assert_eq!(again.store_state().unwrap(), FfiStoreState::Empty);
+    let (code, _) = create(&again, NAME);
+    again.close();
+    by_code(&again, &code).unwrap();
 }
 
 #[test]

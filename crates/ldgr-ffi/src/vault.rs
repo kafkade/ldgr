@@ -496,6 +496,46 @@ const LEASE_WAIT: Duration = Duration::from_secs(5);
 
 /// A lease another process holds longer than the wait is busy; a lease file that can't be opened is passing file
 /// trouble, worth trying again.
+/// kafkade-store's removal stopped: no path or name (spec 009, research R3; N-03). Removing again continues.
+fn remove_error(e: kafkade_store::RemoveError) -> LdgrError {
+    match e {
+        kafkade_store::RemoveError::NotExclusive => LdgrError::Internal,
+        _ => LdgrError::IoError("the vault's files couldn't all be deleted; try again".to_string()),
+    }
+}
+
+/// Undo what a failed creation made: kafkade-store removes a library this call published, under the creation lease
+/// (spec 009, research R5). The marker goes only once that worked, so a removal stopped part way is finished by the
+/// next creation.
+fn undo_creation(creating: Lease, published: bool, marker: &Path, attempt: u64) {
+    let cleared = if published {
+        kafkade_store::remove(creating, kafkade_store::FolderChoice::Keep).is_ok()
+    } else {
+        drop(creating);
+        true
+    };
+    if cleared {
+        remove_own_marker(marker, attempt);
+    }
+}
+
+/// Remove the creation marker if it is still this attempt's: once kafkade-store's removal let the lease go, another
+/// attempt may have written its own.
+fn remove_own_marker(marker: &Path, attempt: u64) {
+    if std::fs::read_to_string(marker).is_ok_and(|text| text == attempt.to_string()) {
+        let _ = std::fs::remove_file(marker);
+    }
+}
+
+/// Remove one of ldgr's own files; one that isn't there is fine.
+fn remove_if_there(path: &Path) -> Result<(), LdgrError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub(crate) fn lease_error(e: LeaseError) -> LdgrError {
     match e {
         LeaseError::Busy => LdgrError::StoreBusy,
@@ -557,15 +597,6 @@ impl LdgrVault {
     /// lease's file and the rest, which are ldgr's. Empty when the folder can't be listed.
     fn folder(&self) -> kafkade_store::FolderContents {
         kafkade_store::folder(&self.path(DATABASE)).unwrap_or_default()
-    }
-
-    /// The library's files that are there, as kafkade-store names them.
-    fn library_files(&self) -> Vec<PathBuf> {
-        self.folder()
-            .library_files
-            .into_iter()
-            .map(|name| self.vault_dir.join(name))
-            .collect()
     }
 
     /// Whether any of the library's files is there, without a key (S17).
@@ -722,53 +753,25 @@ impl LdgrVault {
         self.publish_new_vault(pending, generation)
     }
 
-    /// Remove what an interrupted creation left (proved by `.create.pending`), by exact name only: the library's
-    /// files, kafkade-store's leftovers and ldgr's own (spec 004, research R5). Never `library.khdr`.
-    fn remove_creation_leftovers(&self) {
-        for path in self.library_files() {
-            let _ = std::fs::remove_file(path);
+    /// Remove ldgr's own leftovers beside the library (`library.khdr.pending`, `library.khdr.tmp-…`) by exact name,
+    /// before kafkade-store removes the library (spec 009, research R1).
+    fn remove_ldgr_leftovers(&self) -> Result<(), LdgrError> {
+        for name in self.folder().other {
+            if is_ldgr_leftover(&name) {
+                remove_if_there(&self.vault_dir.join(name))?;
+            }
         }
-        for path in self.named_leftovers() {
-            let _ = std::fs::remove_file(path);
-        }
+        Ok(())
     }
 
-    /// The folder entries that are kafkade-store's leftovers or ldgr's, by exact name (S19). Never the lease's file.
-    fn named_leftovers(&self) -> Vec<PathBuf> {
-        let contents = self.folder();
-        contents
-            .leftovers
-            .into_iter()
-            .map(|(name, _)| name)
-            .chain(
-                contents
-                    .other
-                    .into_iter()
-                    .filter(|name| is_ldgr_leftover(name)),
-            )
-            .map(|name| self.vault_dir.join(name))
-            .collect()
-    }
-
-    fn remove_database_files(&self) {
-        for path in self.library_files() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    /// Make the place for a new library empty, under the creation lock: an interrupted attempt's files go (proved by
-    /// the marker), then kafkade-store decides (spec 004, research R4). Any of the library's files refuses; its
-    /// leftovers don't count, and `create` removes them.
+    /// Check the place for a new library is empty, under the creation lease, once `creation_lease` has removed an
+    /// interrupted attempt's files: kafkade-store decides (spec 004, research R4). Any of the library's files refuses;
+    /// its leftovers don't count, and `create` removes them.
     fn ensure_empty_for_creation(
         &self,
         db_key: &DatabaseKey,
         app: &AppId,
     ) -> Result<(), LdgrError> {
-        if self.path(CREATE_MARKER).exists() {
-            // Without a header nothing can open these files (the vault key was never kept), so they are the
-            // interrupted attempt's to discard.
-            self.remove_creation_leftovers();
-        }
         let inspection = kafkade_store::inspect(&self.path(DATABASE), db_key, app, PROVIDER)
             .map_err(|e| open_error(e, UnlockedBy::Password))?;
         if inspection.present.any_library_file() {
@@ -779,6 +782,27 @@ impl LdgrVault {
         Ok(())
     }
 
+    /// The library's exclusive lease for creating it, with no header there. What an interrupted attempt left (proved
+    /// by `.create.pending`) goes first: without a header nothing can open its files (the vault key was never kept).
+    /// ldgr's leftovers go by exact name, then kafkade-store removes the library under the lease, which it lets go, so
+    /// the lease is taken again; the marker stays until this attempt rewrites it (spec 009, research R5).
+    fn creation_lease(&self) -> Result<Lease, LdgrError> {
+        let mut creating =
+            Lease::exclusive(&self.path(DATABASE), LEASE_WAIT).map_err(lease_error)?;
+        if !self.path(HEADER).exists() && self.path(CREATE_MARKER).exists() {
+            self.remove_ldgr_leftovers()?;
+            kafkade_store::remove(creating, kafkade_store::FolderChoice::Keep)
+                .map_err(remove_error)?;
+            creating = Lease::exclusive(&self.path(DATABASE), LEASE_WAIT).map_err(lease_error)?;
+        }
+        if self.path(HEADER).exists() {
+            return Err(LdgrError::Conflict(
+                "vault already exists at this path".to_string(),
+            ));
+        }
+        Ok(creating)
+    }
+
     fn publish_new_vault(
         &self,
         pending: PendingCreation,
@@ -787,12 +811,7 @@ impl LdgrVault {
         std::fs::create_dir_all(&self.vault_dir)?;
         // The library's exclusive lease serializes creation across handles and processes; released on drop (also on
         // error).
-        let creating = Lease::exclusive(&self.path(DATABASE), LEASE_WAIT).map_err(lease_error)?;
-        if self.path(HEADER).exists() {
-            return Err(LdgrError::Conflict(
-                "vault already exists at this path".to_string(),
-            ));
-        }
+        let creating = self.creation_lease()?;
         if self.has_v1_files() {
             return Err(LdgrError::Conflict(
                 "the vault folder holds data from an earlier build; reset it first".to_string(),
@@ -812,58 +831,55 @@ impl LdgrVault {
         test_point("create before marker");
         std::fs::write(&marker, pending.attempt.to_string())?;
         let created = std::cell::Cell::new(false);
-        // Undo only what this attempt created; a crash (in tests) leaves everything as it is.
-        let abort = |e: LdgrError| {
-            if !crashed() {
-                if created.get() {
-                    self.remove_database_files();
+        let written = (|| -> Result<(), LdgrError> {
+            fail_after(Step::CreateMarker)?;
+
+            self.hook("before_store_create");
+            // The store builds and migrates the library before it appears at its path (spec 004, research R2), and
+            // says what a failed call left (R3): only a library this call published is this attempt's to remove.
+            let library = match kafkade_store::create(
+                &self.path(DATABASE),
+                &db_key,
+                &app,
+                PROVIDER,
+                &schema::MIGRATIONS,
+                schema::MIGRATIONS.last_step(),
+            ) {
+                Ok(library) => library,
+                Err(e) => {
+                    created.set(e.published());
+                    return Err(create_error(e));
                 }
-                let _ = std::fs::remove_file(&marker);
+            };
+            created.set(true);
+            fail_after(Step::CreateDatabase)?;
+
+            let mut conn = library.into_connection();
+            (|| -> Result<(), LdgrError> {
+                tick_on(&mut conn)?;
+                conn.busy_timeout(Duration::from_secs(5))?;
+                conn.execute(
+                    "INSERT INTO vault_metadata (id, name) VALUES (1, ?1)",
+                    [&pending.name],
+                )?;
+                write_remembered(&conn, header)?;
+                fail_after(Step::CreateSchema)?;
+                conn.close().map_err(|(_, e)| LdgrError::from(e))
+            })()?;
+
+            // The header last: once it exists the library is complete. A lock requested before the link cancels.
+            publish_new_file(&self.path(HEADER), &vault.header.to_bytes(), || {
+                fail_after(Step::CreateHeaderTemp)?;
+                self.check_unlock(generation)
+            })
+        })();
+        if let Err(e) = written {
+            // A crash (in tests) leaves everything as it is.
+            if !crashed() {
+                undo_creation(creating, created.get(), &marker, pending.attempt);
             }
-            e
-        };
-        fail_after(Step::CreateMarker).map_err(abort)?;
-
-        self.hook("before_store_create");
-        // The store builds and migrates the library before it appears at its path (spec 004, research R2), and says
-        // what a failed call left (R3): only a library this call published is this attempt's to remove.
-        let library = match kafkade_store::create(
-            &self.path(DATABASE),
-            &db_key,
-            &app,
-            PROVIDER,
-            &schema::MIGRATIONS,
-            schema::MIGRATIONS.last_step(),
-        ) {
-            Ok(library) => library,
-            Err(e) => {
-                created.set(e.published());
-                return Err(abort(create_error(e)));
-            }
-        };
-        created.set(true);
-        fail_after(Step::CreateDatabase).map_err(abort)?;
-
-        let mut conn = library.into_connection();
-        (|| -> Result<(), LdgrError> {
-            tick_on(&mut conn)?;
-            conn.busy_timeout(Duration::from_secs(5))?;
-            conn.execute(
-                "INSERT INTO vault_metadata (id, name) VALUES (1, ?1)",
-                [&pending.name],
-            )?;
-            write_remembered(&conn, header)?;
-            fail_after(Step::CreateSchema)?;
-            conn.close().map_err(|(_, e)| LdgrError::from(e))
-        })()
-        .map_err(abort)?;
-
-        // The header last: once it exists the library is complete. A lock requested before the link cancels.
-        publish_new_file(&self.path(HEADER), &vault.header.to_bytes(), || {
-            fail_after(Step::CreateHeaderTemp)?;
-            self.check_unlock(generation)
-        })
-        .map_err(abort)?;
+            return Err(e);
+        }
         sync_dir(&self.vault_dir);
         fail_after(Step::CreateHeader)?;
         // A lease can't become shared in place: the session below takes its own.
@@ -1299,8 +1315,10 @@ impl LdgrVault {
 
     // ── Reset ───────────────────────────────────────────────────────────────
 
-    /// Delete the library and every vault v1 file (R-03's explicit reset). Refused while this or any other handle
-    /// has the vault open.
+    /// Delete the library and every vault v1 file (R-03's explicit reset), then the vault folder if nothing else is in
+    /// it. Refused while this or any other handle has the vault open. ldgr's own files go first, by exact name, then
+    /// kafkade-store removes the library under the exclusive lease, the lease's file last (spec 009). A reset stopped
+    /// part way leaves nothing that opens, and resetting again finishes it.
     pub(crate) fn reset(&self) -> Result<FfiStoreState, LdgrError> {
         if self.life().phase != Phase::Locked {
             return Err(LdgrError::Conflict(
@@ -1312,7 +1330,7 @@ impl LdgrVault {
         if !self.vault_dir.exists() {
             return Ok(FfiStoreState::Empty);
         }
-        let _lease = match Lease::exclusive(&self.path(DATABASE), Duration::ZERO) {
+        let lease = match Lease::exclusive(&self.path(DATABASE), Duration::ZERO) {
             Ok(lease) => lease,
             Err(LeaseError::Busy) => {
                 return Err(LdgrError::Conflict(
@@ -1322,25 +1340,14 @@ impl LdgrVault {
             Err(e) => return Err(lease_error(e)),
         };
         self.hook("reset_locked");
-        let mut names: Vec<PathBuf> = V1_FILES.iter().map(|n| self.path(n)).collect();
-        names.push(self.path(CREATE_MARKER));
-        names.push(self.path(HEADER));
-        // By exact name only (spec 004, research R5): a file nobody named stays, and blocks nothing.
-        names.extend(self.library_files());
-        names.extend(self.named_leftovers());
-        let mut failed = 0usize;
-        for path in names {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => failed += 1,
-            }
+        // ldgr's own files, by exact name only (spec 004, research R5): a file nobody named stays, and blocks nothing.
+        for name in V1_FILES.iter().chain([&CREATE_MARKER, &HEADER]) {
+            remove_if_there(&self.path(name))?;
         }
-        if failed > 0 {
-            return Err(LdgrError::IoError(format!(
-                "{failed} file(s) in the vault folder couldn't be deleted"
-            )));
-        }
+        self.remove_ldgr_leftovers()?;
+        test_point("reset own files removed");
+        kafkade_store::remove(lease, kafkade_store::FolderChoice::RemoveIfEmpty)
+            .map_err(remove_error)?;
         self.classify()
     }
 }
