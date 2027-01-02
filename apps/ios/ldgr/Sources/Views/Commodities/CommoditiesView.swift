@@ -129,6 +129,7 @@ struct CommoditiesView: View {
                 } label: {
                     row(commodity)
                 }
+                .accessibilityIdentifier("commodity.\(commodity.symbol)")
                 .contextMenu { actions(commodity) }
                 #if os(iOS)
                 .swipeActions {
@@ -253,11 +254,12 @@ struct CommodityDetailView: View {
                 }
             } header: {
                 Text("Definition")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("The display precision rounds amounts on screen only; stored amounts never change.")
                     .foregroundStyle(Color("LedgerMuted"))
             }
-            Section("Prices") {
+            Section {
                 let prices = model.prices(of: symbol)
                 if prices.isEmpty {
                     Text("No prices").foregroundStyle(Color("LedgerMuted"))
@@ -287,6 +289,9 @@ struct CommodityDetailView: View {
                 }
                 Button("Add Price…", systemImage: "plus") { present(.addPrice(commodity: symbol)) }
                     .foregroundStyle(Color("LedgerInk"))
+            } header: {
+                Text("Prices")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
             if let actionError {
                 EmberMessage(actionError)

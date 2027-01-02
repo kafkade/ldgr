@@ -245,8 +245,10 @@ struct JournalImportView: View {
                 }
             } header: {
                 Text(preview.issues.count == 1 ? "Problem" : "Problems")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("Fix these lines in the file, then import it again. Nothing is imported until the whole journal checks out.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
     }
@@ -265,6 +267,7 @@ struct JournalImportView: View {
                 .accessibilityIdentifier("journal.duplicates")
             } footer: {
                 Text("Same date, payee and amounts as transactions in the ledger. Importing adds them again.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
     }
@@ -272,11 +275,14 @@ struct JournalImportView: View {
     @ViewBuilder
     private func accounts(_ preview: JournalPreview) -> some View {
         if !preview.newAccounts.isEmpty {
-            Section("New Accounts") {
+            Section {
                 ForEach(preview.newAccounts, id: \.name) { account in
                     accountRow(account, note: account.spellings.isEmpty
                         ? nil : "Also written as \(account.spellings.joined(separator: ", "))")
                 }
+            } header: {
+                Text("New Accounts")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
         if !preview.matchedAccounts.isEmpty {
@@ -286,8 +292,10 @@ struct JournalImportView: View {
                 }
             } header: {
                 Text("Existing Accounts")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("The journal spells these differently; its postings go to the existing accounts.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
     }
@@ -313,7 +321,7 @@ struct JournalImportView: View {
     @ViewBuilder
     private func commodities(_ preview: JournalPreview) -> some View {
         if !preview.commodities.isEmpty {
-            Section("Commodities") {
+            Section {
                 ForEach(preview.commodities, id: \.symbol) { commodity in
                     LabeledContent(
                         commodity.symbol,
@@ -322,12 +330,15 @@ struct JournalImportView: View {
                             : (commodity.precision == 1 ? "1 decimal" : "\(commodity.precision) decimals")
                     )
                 }
+            } header: {
+                Text("Commodities")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
     }
 
     private func details(_ preview: JournalPreview) -> some View {
-        Section("Details") {
+        Section {
             if let first = preview.firstDate, let last = preview.lastDate {
                 LabeledContent(
                     "Dates",
@@ -343,6 +354,9 @@ struct JournalImportView: View {
                     ? "\(preview.pricesAdded) new · \(preview.pricesExisting) already there"
                     : "\(preview.pricesAdded) new"
             )
+        } header: {
+            Text("Details")
+                .foregroundStyle(Color("LedgerMuted"))
         }
     }
 

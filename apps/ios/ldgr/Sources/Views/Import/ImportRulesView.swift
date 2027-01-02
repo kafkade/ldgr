@@ -166,13 +166,17 @@ struct ImportRuleForm: View {
                     )
                 } footer: {
                     Text("Case and spacing don't matter. When several rules match, the most specific wins.")
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
-                Section("Use Account") {
+                Section {
                     Picker("Account", selection: $accountId) {
                         Text("Choose…").tag(String?.none)
                         ForEach(store.activeAccounts.sorted { $0.name < $1.name }) { Text($0.name).tag(Optional($0.id)) }
                     }
                     .accessibilityIdentifier("rule.account")
+                } header: {
+                    Text("Use Account")
+                        .foregroundStyle(Color("LedgerMuted"))
                 }
                 if let errorMessage {
                     Section {

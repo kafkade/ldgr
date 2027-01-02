@@ -160,6 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Section headings and notes on the statement import, journal import, payee rule, commodity and register screens are easier to read (N-10, #474): they use ldgr's muted grey, as Settings and Export do, instead of the system grey, which barely met the contrast minimum on the grey background
 - On the Mac in dark mode, the default button of the commodity, export, change-password and report-help sheets, and the selected option of the export and statement-import choices, are navy with a readable white label instead of light blue (#432)
 - On the Mac, the unlock screen no longer shows the window title in dark text on the navy, where it was hard to read; the ldgr wordmark names the app (N-10, spec [005-design-conformance](specs/005-design-conformance/spec.md))
 - Errors in the account and commodity forms read as plain sentences ("Invalid account name: empty segment …") instead of the technical `InvalidInput(message: …)` text, and "Use Recovery Code" on the unlock screen is easier to tap (spec [005-design-conformance](specs/005-design-conformance/spec.md))

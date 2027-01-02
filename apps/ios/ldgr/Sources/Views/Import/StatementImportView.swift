@@ -223,8 +223,10 @@ struct StatementImportView: View {
                 }
             } header: {
                 Text("Import Into")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("Duplicates are checked against this account in this currency.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
             if model.kind == .csv {
                 csvSections
@@ -238,7 +240,7 @@ struct StatementImportView: View {
     @ViewBuilder
     private var csvSections: some View {
         if !model.profiles.isEmpty {
-            Section("Profile") {
+            Section {
                 Picker("Profile", selection: Binding(
                     get: { model.profileId },
                     set: { id in
@@ -252,6 +254,9 @@ struct StatementImportView: View {
                     Text("New Mapping").tag(String?.none)
                     ForEach(model.profiles) { Text($0.name).tag(Optional($0.id)) }
                 }
+            } header: {
+                Text("Profile")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
         Section {
@@ -278,10 +283,12 @@ struct StatementImportView: View {
             }
         } header: {
             Text("Columns")
+                .foregroundStyle(Color("LedgerMuted"))
         } footer: {
             Text("A bank ID column lets a re-import find every row exactly.")
+                .foregroundStyle(Color("LedgerMuted"))
         }
-        Section("Format") {
+        Section {
             Picker("Date Format", selection: $model.mapping.dateFormat) {
                 ForEach(dateFormats) { option in
                     Text(fits(option) ? "\(option.example)  ✓" : option.example).tag(option.format)
@@ -291,15 +298,21 @@ struct StatementImportView: View {
             Toggle("Decimal Comma (1.234,56)", isOn: $model.mapping.decimalComma)
             Toggle("Spending Shown as Positive", isOn: $model.mapping.flipSign)
             Stepper("Heading Rows: \(model.mapping.headerRows)", value: $model.mapping.headerRows, in: 0...10)
+        } header: {
+            Text("Format")
+                .foregroundStyle(Color("LedgerMuted"))
         }
         if !model.sampleRows.isEmpty {
-            Section("First Rows") {
+            Section {
                 ForEach(Array(model.sampleRows.prefix(3).enumerated()), id: \.offset) { _, row in
                     Text(row.joined(separator: " · "))
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(Color("LedgerMuted"))
                         .lineLimit(2)
                 }
+            } header: {
+                Text("First Rows")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
     }
@@ -417,14 +430,19 @@ struct StatementImportView: View {
                 ForEach(uncertain) { uncertainRow($0) }
             } header: {
                 Text(uncertain.count == 1 ? "Possible Duplicate" : "Possible Duplicates")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("Each looks like a transaction already in the ledger. Choose whether to import it.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
         let fresh = model.rows(.new)
         if !fresh.isEmpty {
-            Section("New") {
+            Section {
                 ForEach(fresh) { rowView($0) }
+            } header: {
+                Text("New")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
         let duplicates = model.rows(.duplicate)
@@ -433,8 +451,10 @@ struct StatementImportView: View {
                 ForEach(duplicates) { rowView($0) }
             } header: {
                 Text("Already Imported")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("These match transactions in the ledger and are skipped unless you check them.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
         if let errors = model.preview?.errors, !errors.isEmpty {
@@ -450,8 +470,10 @@ struct StatementImportView: View {
                 }
             } header: {
                 Text("Rows That Can't Be Read")
+                    .foregroundStyle(Color("LedgerMuted"))
             } footer: {
                 Text("These rows aren't imported. If there are many, go back and check the columns.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
         if model.kind == .csv {
@@ -467,6 +489,7 @@ struct StatementImportView: View {
                 }
             } footer: {
                 Text("A profile remembers the columns and account for this bank's next statement.")
+                    .foregroundStyle(Color("LedgerMuted"))
             }
         }
     }

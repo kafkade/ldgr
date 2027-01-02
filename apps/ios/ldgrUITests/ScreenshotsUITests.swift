@@ -42,6 +42,25 @@ final class ScreenshotsUITests: LdgrUITestCase {
             try waitFor(element("import.summary"))
             shot("import-review", look)
         }
+        // hledger journal review (J6): one that can be imported, one with problems.
+        for (fixture, name) in [("journal", "journal-review"), ("journal-bad", "journal-problems")] {
+            for look in [Look.light, .dark] {
+                makeApp("shots-journal", fixture: "demo")
+                app.launchEnvironment["LDGR_IMPORT_FIXTURE"] = fixture
+                launch(look)
+                defer { app.terminate() }
+                try unlock(password: Self.fixturePassword)
+                try openSection("Transactions")
+                open(element("tx.import"))
+                open(element("tx.importJournal"))
+                try waitFor(element("import.summary"))
+                shot(name, look)
+                if fixture == "journal" {
+                    try reveal(app.staticTexts["Balance Assertions Checked"].firstMatch)
+                    shot("\(name)-bottom", look)
+                }
+            }
+        }
     }
 
     /// Reports (J7): balance sheet valued in USD, income statement, net worth.
@@ -211,6 +230,10 @@ final class ScreenshotsUITests: LdgrUITestCase {
             open(rules)
             try waitFor(element("rule.add"))
             shot("payee-rules", look)
+            open(element("rule.add"))
+            try waitFor(element("rule.pattern"))
+            shot("payee-rule-form", look)
+            open(dialogButton("Cancel"))
         }
     }
 
@@ -329,6 +352,11 @@ final class ScreenshotsUITests: LdgrUITestCase {
             sleep(2)
             shot("add-price", look)
             open(dialogButton("Cancel"))
+
+            // A commodity's definition and prices.
+            open(element("commodity.EUR"))
+            sleep(2)
+            shot("commodity-detail", look)
         }
     }
 

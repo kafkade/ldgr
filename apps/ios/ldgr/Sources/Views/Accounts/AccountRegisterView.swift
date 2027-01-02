@@ -155,7 +155,12 @@ struct AccountRegisterView: View {
         List {
             Section { header }
             if model.limitDates {
-                Section("Dates") { dateRange }
+                Section {
+                    dateRange
+                } header: {
+                    Text("Dates")
+                        .foregroundStyle(Color("LedgerMuted"))
+                }
             }
             Section {
                 if model.rows.isEmpty {
